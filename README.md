@@ -30,10 +30,11 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 ```powershell
 git clone https://github.com/Dannyz15/lumenix
 cd lumenix
-cargo run
+cargo run                # open the flyout and control your monitors
+cargo run -- --fake      # try the flyout with two simulated monitors
 ```
 
-You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
+You need [Rust](https://rustup.rs) (stable, MSVC toolchain). The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
 
 ## Command line
 

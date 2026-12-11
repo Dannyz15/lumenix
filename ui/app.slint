@@ -1,48 +1,6 @@
-// Lumenix main window (placeholder).
-// The real Windows 11 style flyout is built in milestone 2.
-
-import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
-
-export struct MonitorRow {
-    name: string,
-    badge: string,
-    brightness: string,
-}
-
-export component AppWindow inherits Window {
-    title: "Lumenix";
-    preferred-width: 360px;
-    preferred-height: 260px;
-
-    in property <[MonitorRow]> monitors;
-    in property <string> status;
-
-    VerticalBox {
-        Text {
-            text: "Lumenix";
-            font-size: 22px;
-            font-weight: 700;
-        }
-        Text {
-            text: "One app to control all your displays.";
-            opacity: 0.7;
-        }
-        ScrollView {
-            VerticalLayout {
-                spacing: 6px;
-                for row in root.monitors: HorizontalBox {
-                    Text { text: row.name; vertical-alignment: center; horizontal-stretch: 1; }
-                    Text { text: row.badge; opacity: 0.6; vertical-alignment: center; }
-                    Text { text: row.brightness; vertical-alignment: center; }
-                }
-            }
-        }
-        Text {
-            text: root.status;
-            opacity: 0.6;
-            font-size: 11px;
-        }
-    }
-}
+// Lumenix flyout.
+//
+// The UI logic lives in `src/app.rs`; this file only compiles the flyout and
+// exports its types to Rust.
 
 export { Flyout, CardData } from "flyout.slint";
