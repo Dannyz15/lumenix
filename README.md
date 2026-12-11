@@ -1,5 +1,7 @@
 # Lumenix
 
+[![CI](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml/badge.svg)](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml) [![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licence)
+
 **One app to control all your displays.**
 
 Lumenix is a display control app for Windows. It controls brightness, colour, input and HDR for monitors of any brand, from a small Windows 11 style tray flyout.
