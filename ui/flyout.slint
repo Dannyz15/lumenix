@@ -1,0 +1,745 @@
+// Lumenix tray flyout: Windows 11 style design preview.
+//
+// This file is the visual design only. The `cards` property carries the data
+// that the worker will provide in the next issue, and its default value is
+// sample data so `slint-viewer ui/flyout.slint` shows a realistic flyout.
+
+import { Palette } from "std-widgets.slint";
+
+export struct CardData {
+    name: string,
+    badge: string,
+    brightness: int,
+    brightness-max: int,
+    has-colour: bool,
+    contrast: int,
+    contrast-max: int,
+    presets: [string],
+    preset-index: int,
+    gains-enabled: bool,
+    red: int,
+    green: int,
+    blue: int,
+    gain-max: int,
+    error: string,
+}
+
+// Colours shared by the flyout. Text colours are picked to keep WCAG AA
+// contrast on both the light and dark Fluent palettes.
+global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <brush> accent: #7C3AED;
+    out property <brush> accent-text: dark ? #C4B5FD : #6D28D9;
+    out property <brush> accent-soft: dark ? #7C3AED40 : #7C3AED1A;
+    out property <brush> secondary-text: Palette.foreground.with-alpha(0.72);
+    out property <brush> disabled-text: Palette.foreground.with-alpha(0.38);
+    out property <brush> card: dark ? #FFFFFF0A : #00000006;
+    out property <brush> card-stroke: dark ? #FFFFFF14 : #00000014;
+    out property <brush> rail: dark ? #FFFFFF26 : #00000026;
+    out property <brush> error-text: dark ? #FCA5A5 : #B91C1C;
+    out property <brush> red: dark ? #F87171 : #DC2626;
+    out property <brush> green: dark ? #4ADE80 : #16A34A;
+    out property <brush> blue: dark ? #60A5FA : #2563EB;
+}
+
+// A small, theme-aware icon button used by the header.
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked;
+
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    Image {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: Palette.foreground;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// A slider with a violet accent and an optional per-instance tint. It keeps
+// the fluent slider interaction model (click, drag, arrow keys, Home/End).
+component TintedSlider inherits Rectangle {
+    in-out property <float> value: 0;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    in property <brush> tint: Theme.accent;
+    in property <string> accessible-label-text;
+
+    callback changed(value: float);
+    callback released(value: float);
+
+    height: 28px;
+    min-width: 40px;
+    horizontal-stretch: 1;
+
+    property <bool> handle-pressed;
+    property <length> thumb-size: 16px;
+    property <float> progress: maximum > minimum
+        ? clamp((value - minimum) / (maximum - minimum), 0, 1)
+        : 0;
+
+    accessible-role: slider;
+    accessible-label: accessible-label-text;
+    accessible-enabled: enabled;
+    accessible-value: value;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: min(step, (maximum - minimum) / 100);
+    accessible-action-set-value(v) => {
+        if (v.is-float()) {
+            root.set-value(v.to-float());
+            root.emit-released();
+        }
+    }
+    accessible-action-increment => {
+        root.increment();
+        root.emit-released();
+    }
+    accessible-action-decrement => {
+        root.decrement();
+        root.emit-released();
+    }
+    forward-focus: focus-scope;
+
+    rail := Rectangle {
+        x: root.thumb-size / 2;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - root.thumb-size;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.rail;
+    }
+
+    fill := Rectangle {
+        x: rail.x;
+        y: rail.y;
+        width: rail.width * root.progress;
+        height: rail.height;
+        border-radius: rail.border-radius;
+        background: root.enabled ? root.tint : Theme.rail;
+    }
+
+    thumb := Rectangle {
+        x: root.progress * (parent.width - root.thumb-size);
+        y: (parent.height - self.height) / 2;
+        width: root.thumb-size;
+        height: root.thumb-size;
+        border-radius: root.thumb-size / 2;
+        background: root.enabled ? Palette.background : Theme.card;
+        border-width: 2px;
+        border-color: root.enabled ? root.tint : Theme.rail;
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        x: thumb.x - 3px;
+        y: thumb.y - 3px;
+        width: thumb.width + 6px;
+        height: thumb.height + 6px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: root.enabled ? root.tint : Theme.rail;
+        background: transparent;
+    }
+
+    touch-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+
+        property <float> pressed-value;
+
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+
+            if (event.kind == PointerEventKind.up) {
+                if (root.handle-pressed) {
+                    root.released(root.value);
+                }
+                root.handle-pressed = false;
+                return;
+            }
+
+            if (event.kind == PointerEventKind.cancel) {
+                root.handle-pressed = false;
+                return;
+            }
+
+            if (!root.handle-pressed) {
+                root.set-value(root.value-at(touch-area.mouse-x));
+                self.pressed-value = root.value;
+                focus-scope.focus();
+                root.handle-pressed = true;
+            }
+        }
+
+        moved => {
+            if (!root.enabled || !root.handle-pressed || root.width <= root.thumb-size) {
+                return;
+            }
+            root.set-value(self.pressed-value
+                + ((touch-area.mouse-x - touch-area.pressed-x) / (root.width - root.thumb-size))
+                    * (root.maximum - root.minimum));
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (!self.enabled || root.step <= 0) {
+                return reject;
+            }
+
+            if (event.text == Key.RightArrow) {
+                root.increment();
+                return accept;
+            } else if (event.text == Key.LeftArrow) {
+                root.decrement();
+                return accept;
+            } else if (event.text == Key.Home) {
+                root.set-value(root.minimum);
+                return accept;
+            } else if (event.text == Key.End) {
+                root.set-value(root.maximum);
+                return accept;
+            }
+
+            return reject;
+        }
+
+        key-released(event) => {
+            if (!self.enabled) {
+                return reject;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.LeftArrow
+                || event.text == Key.Home || event.text == Key.End) {
+                root.released(root.value);
+            }
+            return accept;
+        }
+    }
+
+    pure function value-at(mouse-x: length) -> float {
+        if (root.width <= root.thumb-size) {
+            return root.minimum;
+        }
+        let travel = root.width - root.thumb-size;
+        let normalized = clamp((mouse-x - root.thumb-size / 2) / travel, 0, 1);
+        return root.minimum + normalized * (root.maximum - root.minimum);
+    }
+
+    public function set-value(new-value: float) {
+        if (!root.enabled) {
+            return;
+        }
+        let clamped = max(root.minimum, min(root.maximum, new-value));
+        if (root.value == clamped) {
+            return;
+        }
+        root.value = clamped;
+        root.changed(root.value);
+    }
+
+    public function increment() {
+        root.set-value(root.value + root.step);
+    }
+
+    public function decrement() {
+        root.set-value(root.value - root.step);
+    }
+
+    public function emit-released() {
+        if (root.enabled) {
+            root.released(root.value);
+        }
+    }
+}
+
+// Label + slider + value, used for contrast and the RGB gains.
+component SliderRow inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> use-icon: false;
+    in property <int> value;
+    in property <int> maximum;
+    in property <brush> tint: Theme.accent;
+    in property <bool> enabled: true;
+    in property <string> accessible-label-text;
+    callback changed(value: int);
+
+    height: 28px;
+    spacing: 10px;
+
+    if (root.use-icon) : Image {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        colorize: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+        accessible-role: none;
+    }
+
+    if (!root.use-icon) : Text {
+        text: root.label;
+        width: 58px;
+        font-size: 12px;
+        color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    slider := TintedSlider {
+        value: root.value;
+        maximum: root.maximum;
+        tint: root.tint;
+        enabled: root.enabled;
+        accessible-label-text: root.accessible-label-text;
+        horizontal-stretch: 1;
+        changed(value) => { root.changed(round(value)); }
+    }
+
+    Text {
+        text: round(slider.value);
+        width: 34px;
+        font-size: 12px;
+        color: root.enabled ? Palette.foreground : Theme.disabled-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// One segment of the colour-temperature preset picker.
+component SegmentButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    background: selected
+        ? Theme.accent
+        : (touch.has-hover ? Palette.control-background : transparent);
+    border-width: 1px;
+    border-color: selected ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    Text {
+        text: root.text;
+        width: 100%;
+        height: 100%;
+        color: root.selected ? #FFFFFF : Palette.foreground;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// The "Colour" section header. Closed by default.
+component DisclosureButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> expanded: false;
+    callback clicked;
+
+    height: 30px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: text;
+    accessible-expanded: expanded;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        spacing: 6px;
+        padding-left: 2px;
+        padding-right: 2px;
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.secondary-text;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Image {
+            source: root.expanded
+                ? @image-url("icons/chevron-up.svg")
+                : @image-url("icons/chevron-down.svg");
+            width: 10px;
+            height: 10px;
+            colorize: Theme.secondary-text;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One monitor card. All of the controls live here; Flyout only forwards the
+// callbacks and the monitor index to the application.
+component MonitorCard inherits VerticalLayout {
+    in property <CardData> card;
+    callback brightness-changed(value: int);
+    callback contrast-changed(value: int);
+    callback preset-selected(preset: int);
+    callback gain-changed(channel: int, value: int);
+
+    property <bool> colour-open: false;
+    property <int> selected-preset: card.preset-index;
+
+    padding: 0;
+    spacing: 4px;
+
+    card-surface := Rectangle {
+        height: content.preferred-height;
+        border-radius: 8px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+
+        content := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+
+                Image {
+                    source: @image-url("icons/monitor.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: Theme.secondary-text;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: root.card.name;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    height: 20px;
+                    border-radius: 4px;
+                    background: Theme.accent-soft;
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+
+                        Text {
+                            text: root.card.badge;
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: Theme.accent-text;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+
+            SliderRow {
+                use-icon: true;
+                icon: @image-url("icons/sun.svg");
+                value: root.card.brightness;
+                maximum: root.card.brightness-max;
+                tint: Theme.accent;
+                accessible-label-text: "Brightness, " + root.card.name;
+                changed(value) => { root.brightness-changed(value); }
+            }
+
+            if (root.card.has-colour) : DisclosureButton {
+                text: "Colour";
+                expanded: root.colour-open;
+                clicked => { root.colour-open = !root.colour-open; }
+            }
+
+            if (root.card.has-colour && root.colour-open) : VerticalLayout {
+                padding-top: 2px;
+                spacing: 8px;
+
+                SliderRow {
+                    label: "Contrast";
+                    value: root.card.contrast;
+                    maximum: root.card.contrast-max;
+                    tint: Theme.accent;
+                    accessible-label-text: "Contrast, " + root.card.name;
+                    changed(value) => { root.contrast-changed(value); }
+                }
+
+                if (root.card.presets.length > 0) : VerticalLayout {
+                    spacing: 6px;
+
+                    Text {
+                        text: "Presets";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.secondary-text;
+                        accessible-role: none;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+
+                        for preset[preset-index] in root.card.presets : SegmentButton {
+                            text: preset;
+                            selected: preset-index == root.selected-preset;
+                            clicked => {
+                                root.selected-preset = preset-index;
+                                root.preset-selected(preset-index);
+                            }
+                        }
+                    }
+                }
+
+                SliderRow {
+                    label: "Red";
+                    value: root.card.red;
+                    maximum: root.card.gain-max;
+                    tint: Theme.red;
+                    enabled: root.card.gains-enabled;
+                    accessible-label-text: "Red gain, " + root.card.name;
+                    changed(value) => { root.gain-changed(0, value); }
+                }
+
+                SliderRow {
+                    label: "Green";
+                    value: root.card.green;
+                    maximum: root.card.gain-max;
+                    tint: Theme.green;
+                    enabled: root.card.gains-enabled;
+                    accessible-label-text: "Green gain, " + root.card.name;
+                    changed(value) => { root.gain-changed(1, value); }
+                }
+
+                SliderRow {
+                    label: "Blue";
+                    value: root.card.blue;
+                    maximum: root.card.gain-max;
+                    tint: Theme.blue;
+                    enabled: root.card.gains-enabled;
+                    accessible-label-text: "Blue gain, " + root.card.name;
+                    changed(value) => { root.gain-changed(2, value); }
+                }
+            }
+        }
+    }
+
+    if (root.card.error != "") : Text {
+        text: root.card.error;
+        font-size: 11px;
+        color: Theme.error-text;
+        wrap: word-wrap;
+    }
+}
+
+export component Flyout inherits Window {
+    title: "Lumenix";
+    preferred-width: 360px;
+    background: Palette.background;
+    default-font-size: 13px;
+
+    in property <[CardData]> cards: [
+        {
+            name: "MSI PRO MP251",
+            badge: "DDC",
+            brightness: 72,
+            brightness-max: 100,
+            has-colour: true,
+            contrast: 50,
+            contrast-max: 100,
+            presets: ["sRGB", "Warm", "Cool", "User"],
+            preset-index: 0,
+            gains-enabled: true,
+            red: 100,
+            green: 96,
+            blue: 90,
+            gain-max: 100,
+            error: "",
+        },
+        {
+            name: "Laptop display",
+            badge: "Laptop",
+            brightness: 45,
+            brightness-max: 100,
+            has-colour: false,
+            contrast: 0,
+            contrast-max: 0,
+            presets: [],
+            preset-index: -1,
+            gains-enabled: false,
+            red: 0,
+            green: 0,
+            blue: 0,
+            gain-max: 0,
+            error: "",
+        },
+    ];
+
+    callback brightness-changed(index: int, value: int);
+    callback contrast-changed(index: int, value: int);
+    callback preset-selected(index: int, preset: int);
+    callback gain-changed(index: int, channel: int, value: int);
+    callback settings-clicked;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            height: 34px;
+            spacing: 10px;
+
+            Image {
+                source: @image-url("icons/lumenix-small.svg");
+                width: 32px;
+                height: 32px;
+                accessible-role: none;
+            }
+
+            Text {
+                text: "Lumenix";
+                font-size: 20px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+
+            IconButton {
+                icon: @image-url("icons/settings.svg");
+                label: "Settings";
+                clicked => { root.settings-clicked(); }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+
+            for card[index] in root.cards : MonitorCard {
+                card: card;
+                brightness-changed(value) => { root.brightness-changed(index, value); }
+                contrast-changed(value) => { root.contrast-changed(index, value); }
+                preset-selected(preset) => { root.preset-selected(index, preset); }
+                gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+            }
+        }
+    }
+}
