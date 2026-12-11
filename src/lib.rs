@@ -3,5 +3,6 @@
 //! The library holds all logic so it can be unit-tested; `main.rs` only wires
 //! up the UI. See `docs/architecture.md` (coming later) and `AGENTS.md`.
 
+pub mod cli;
 pub mod monitors;
 pub mod worker;

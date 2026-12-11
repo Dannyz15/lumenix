@@ -35,6 +35,19 @@ cargo run
 
 You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
 
+## Command line
+
+Lumenix can check monitors from a terminal before the window exists:
+
+```powershell
+lumenix --list                        # monitors, brightness and supported VCP codes
+lumenix --get 1 0x10                  # read brightness of monitor 1 as current/max
+lumenix --set 1 0x10 40               # set it, then print the value read back
+lumenix --set "DISPLAY\..." 0x12 75   # select a monitor by the ID shown in --list
+```
+
+Add `--fake` to any command to use simulated monitors instead of real hardware. Monitors are selected by their 1-based position in `--list` or by ID. VCP codes are hexadecimal (`0x10` or `10`), values are decimal, and factory reset (`0x04`) is always refused. The command exits with code 1 on errors.
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the planned **Report my monitor** button (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.
