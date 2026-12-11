@@ -1,0 +1,387 @@
+//! Monitor card data and colour rules.
+//!
+//! Turns a [`MonitorState`] from the worker into the data the flyout draws on
+//! one monitor card, and keeps the rules for colour presets and RGB gains in
+//! one testable place. No I/O happens here.
+
+use crate::monitors::{MonitorId, VcpCode, VcpValue, vcp};
+use crate::worker::{Command, MonitorState};
+
+/// One colour temperature preset a monitor offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preset {
+    /// The MCCS value written to [`vcp::COLOR_PRESET`].
+    pub value: u16,
+    /// Human-readable label, e.g. `6500K` or `User`.
+    pub label: String,
+}
+
+/// Everything the flyout needs to draw one monitor card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub id: MonitorId,
+    pub name: String,
+    pub badge: &'static str,
+    pub brightness: Option<VcpValue>,
+    pub contrast: Option<VcpValue>,
+    /// Presets from the monitor's capabilities, in the order it declared them.
+    pub presets: Vec<Preset>,
+    /// The current [`vcp::COLOR_PRESET`] value, when the monitor reports one.
+    pub preset: Option<u16>,
+    /// Red, green and blue gain, when the monitor reports all three.
+    pub gains: Option<[VcpValue; 3]>,
+    /// Whether the RGB gains apply: only in the User preset.
+    pub gains_enabled: bool,
+}
+
+/// Build a card from the worker's view of a monitor.
+pub fn card(state: &MonitorState) -> Card {
+    let presets = state
+        .caps
+        .as_ref()
+        .and_then(|caps| caps.allowed_values(vcp::COLOR_PRESET))
+        .map(|values| {
+            values
+                .iter()
+                .map(|&value| Preset {
+                    value,
+                    label: preset_label(value),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let preset = state
+        .values
+        .get(&vcp::COLOR_PRESET)
+        .map(|value| value.current);
+    let gains = match (
+        state.values.get(&vcp::RED_GAIN),
+        state.values.get(&vcp::GREEN_GAIN),
+        state.values.get(&vcp::BLUE_GAIN),
+    ) {
+        (Some(&red), Some(&green), Some(&blue)) => Some([red, green, blue]),
+        _ => None,
+    };
+
+    Card {
+        id: state.info.id.clone(),
+        name: state.info.name.clone(),
+        badge: state.info.kind.badge(),
+        brightness: state.brightness,
+        contrast: state.values.get(&vcp::CONTRAST).copied(),
+        presets,
+        preset,
+        gains,
+        gains_enabled: preset == Some(vcp::PRESET_USER_1),
+    }
+}
+
+/// The label shown for a colour preset value.
+fn preset_label(value: u16) -> String {
+    match value {
+        0x01 => "sRGB".to_owned(),
+        0x04 => "5000K".to_owned(),
+        0x05 => "6500K".to_owned(),
+        0x06 => "7500K".to_owned(),
+        0x08 => "9300K".to_owned(),
+        0x0B => "User".to_owned(),
+        other => format!("Preset 0x{other:02X}"),
+    }
+}
+
+/// The commands that write one RGB gain.
+///
+/// Gains only apply in the User preset, so when another preset is active and
+/// the monitor offers User, the preset is switched first. The worker's write
+/// queue already writes `0x14` before `0x16`–`0x1A`.
+pub fn gain_commands(card: &Card, code: VcpCode, value: u16) -> Vec<Command> {
+    let mut commands = Vec::with_capacity(2);
+    if card.preset != Some(vcp::PRESET_USER_1) && offers_user(card) {
+        commands.push(Command::SetVcp {
+            id: card.id.clone(),
+            code: vcp::COLOR_PRESET,
+            value: vcp::PRESET_USER_1,
+        });
+    }
+    commands.push(Command::SetVcp {
+        id: card.id.clone(),
+        code,
+        value,
+    });
+    commands
+}
+
+fn offers_user(card: &Card) -> bool {
+    card.presets
+        .iter()
+        .any(|preset| preset.value == vcp::PRESET_USER_1)
+}
+
+/// Update a card from a value the worker reported.
+///
+/// Values for controls the card doesn't show are ignored, so a stale event
+/// can't add a control the monitor doesn't support.
+pub fn apply(card: &mut Card, code: VcpCode, value: VcpValue) {
+    match code {
+        vcp::BRIGHTNESS => card.brightness = Some(value),
+        vcp::CONTRAST => card.contrast = Some(value),
+        vcp::COLOR_PRESET => {
+            card.preset = Some(value.current);
+            card.gains_enabled = value.current == vcp::PRESET_USER_1;
+        }
+        vcp::RED_GAIN => set_gain(card, 0, value),
+        vcp::GREEN_GAIN => set_gain(card, 1, value),
+        vcp::BLUE_GAIN => set_gain(card, 2, value),
+        _ => {}
+    }
+}
+
+/// Replace one channel of the gains, when the card has all three.
+fn set_gain(card: &mut Card, channel: usize, value: VcpValue) {
+    let Some(gains) = &mut card.gains else {
+        return;
+    };
+    if let Some(slot) = gains.get_mut(channel) {
+        *slot = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::error::Error as StdError;
+
+    use super::*;
+    use crate::monitors::Backend;
+    use crate::monitors::caps;
+    use crate::monitors::fake::{FakeBackend, FakeMonitor};
+
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
+
+    /// The controls the worker reads for a card.
+    const CARD_CODES: [VcpCode; 5] = [
+        vcp::CONTRAST,
+        vcp::COLOR_PRESET,
+        vcp::RED_GAIN,
+        vcp::GREEN_GAIN,
+        vcp::BLUE_GAIN,
+    ];
+
+    /// Read a monitor from the fake backend the way the worker's refresh does.
+    fn read_state(backend: &mut FakeBackend, id: &MonitorId) -> TestResult<MonitorState> {
+        let info = backend
+            .enumerate()?
+            .into_iter()
+            .find(|monitor| &monitor.id == id)
+            .ok_or("the fake monitor is missing")?;
+        let brightness = backend.get_brightness(id).ok();
+        let caps = match backend.capabilities(id)? {
+            Some(text) => caps::parse(&text).ok(),
+            None => None,
+        };
+        let mut values = BTreeMap::new();
+        if let Some(caps) = &caps {
+            for code in CARD_CODES {
+                if !caps.supports(code) {
+                    continue;
+                }
+                if let Ok(value) = backend.get_vcp(id, code) {
+                    values.insert(code, value);
+                }
+            }
+        }
+        Ok(MonitorState {
+            info,
+            brightness,
+            caps,
+            values,
+        })
+    }
+
+    fn msi_state() -> TestResult<MonitorState> {
+        let mut backend = FakeBackend::user_setup();
+        let id = FakeMonitor::msi_mp251().info.id;
+        read_state(&mut backend, &id)
+    }
+
+    fn laptop_state() -> TestResult<MonitorState> {
+        let mut backend = FakeBackend::user_setup();
+        let id = FakeMonitor::laptop_panel().info.id;
+        read_state(&mut backend, &id)
+    }
+
+    fn value(current: u16, max: u16) -> VcpValue {
+        VcpValue { current, max }
+    }
+
+    #[test]
+    fn msi_card_has_brightness_contrast_presets_and_gains() -> TestResult {
+        let state = msi_state()?;
+
+        let card = card(&state);
+
+        assert_eq!(card.id, state.info.id);
+        assert_eq!(card.name, "MSI PRO MP251");
+        assert_eq!(card.badge, "Fake");
+        assert_eq!(card.brightness, Some(value(50, 100)));
+        assert_eq!(card.contrast, Some(value(70, 100)));
+        assert_eq!(
+            card.presets
+                .iter()
+                .map(|preset| preset.value)
+                .collect::<Vec<_>>(),
+            [0x04, 0x05, 0x08, 0x0B]
+        );
+        assert_eq!(
+            card.presets
+                .iter()
+                .map(|preset| preset.label.as_str())
+                .collect::<Vec<_>>(),
+            ["5000K", "6500K", "9300K", "User"]
+        );
+        assert_eq!(card.preset, Some(0x05));
+        assert_eq!(
+            card.gains,
+            Some([value(50, 100), value(50, 100), value(50, 100)])
+        );
+        assert!(!card.gains_enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn laptop_card_has_brightness_only() -> TestResult {
+        let state = laptop_state()?;
+
+        let mut card = card(&state);
+
+        assert_eq!(card.brightness, Some(value(80, 100)));
+        assert_eq!(card.contrast, None);
+        assert!(card.presets.is_empty());
+        assert_eq!(card.preset, None);
+        assert_eq!(card.gains, None);
+        assert!(!card.gains_enabled);
+
+        // A gain event can't add controls the laptop doesn't have.
+        apply(&mut card, vcp::RED_GAIN, value(10, 100));
+        assert_eq!(card.gains, None);
+        Ok(())
+    }
+
+    #[test]
+    fn gain_commands_switch_to_user_first() -> TestResult {
+        let state = msi_state()?;
+        let card = card(&state);
+        assert_eq!(card.preset, Some(0x05));
+
+        let commands = gain_commands(&card, vcp::RED_GAIN, 60);
+
+        assert_eq!(
+            commands,
+            vec![
+                Command::SetVcp {
+                    id: card.id.clone(),
+                    code: vcp::COLOR_PRESET,
+                    value: vcp::PRESET_USER_1,
+                },
+                Command::SetVcp {
+                    id: card.id.clone(),
+                    code: vcp::RED_GAIN,
+                    value: 60,
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gain_commands_do_not_switch_when_already_user() -> TestResult {
+        let state = msi_state()?;
+        let mut card = card(&state);
+        apply(
+            &mut card,
+            vcp::COLOR_PRESET,
+            value(vcp::PRESET_USER_1, 0x0B),
+        );
+        assert!(card.gains_enabled);
+
+        let commands = gain_commands(&card, vcp::BLUE_GAIN, 40);
+
+        assert_eq!(
+            commands,
+            vec![Command::SetVcp {
+                id: card.id.clone(),
+                code: vcp::BLUE_GAIN,
+                value: 40,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gain_commands_do_not_switch_when_user_is_not_offered() -> TestResult {
+        let state = laptop_state()?;
+        let card = card(&state);
+
+        let commands = gain_commands(&card, vcp::RED_GAIN, 10);
+
+        assert_eq!(
+            commands,
+            vec![Command::SetVcp {
+                id: card.id.clone(),
+                code: vcp::RED_GAIN,
+                value: 10,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_of_user_preset_enables_gains() -> TestResult {
+        let state = msi_state()?;
+        let mut card = card(&state);
+        assert!(!card.gains_enabled);
+
+        apply(
+            &mut card,
+            vcp::COLOR_PRESET,
+            value(vcp::PRESET_USER_1, 0x0B),
+        );
+        assert_eq!(card.preset, Some(vcp::PRESET_USER_1));
+        assert!(card.gains_enabled);
+
+        apply(&mut card, vcp::COLOR_PRESET, value(0x05, 0x0B));
+        assert_eq!(card.preset, Some(0x05));
+        assert!(!card.gains_enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_updates_the_card_controls() -> TestResult {
+        let state = msi_state()?;
+        let mut card = card(&state);
+
+        apply(&mut card, vcp::BRIGHTNESS, value(35, 100));
+        apply(&mut card, vcp::CONTRAST, value(80, 100));
+        apply(&mut card, vcp::GREEN_GAIN, value(65, 100));
+        apply(&mut card, vcp::INPUT_SOURCE, value(0x01, 0x11));
+
+        assert_eq!(card.brightness, Some(value(35, 100)));
+        assert_eq!(card.contrast, Some(value(80, 100)));
+        assert_eq!(
+            card.gains,
+            Some([value(50, 100), value(65, 100), value(50, 100)])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preset_labels_follow_the_mccs_values() {
+        assert_eq!(preset_label(0x01), "sRGB");
+        assert_eq!(preset_label(0x04), "5000K");
+        assert_eq!(preset_label(0x05), "6500K");
+        assert_eq!(preset_label(0x06), "7500K");
+        assert_eq!(preset_label(0x08), "9300K");
+        assert_eq!(preset_label(0x0B), "User");
+        assert_eq!(preset_label(0x0E), "Preset 0x0E");
+    }
+}

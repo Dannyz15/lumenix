@@ -4,5 +4,6 @@
 //! up the UI. See `docs/architecture.md` (coming later) and `AGENTS.md`.
 
 pub mod cli;
+pub mod controls;
 pub mod monitors;
 pub mod worker;

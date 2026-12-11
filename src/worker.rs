@@ -16,7 +16,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, TryRe
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::monitors::{Backend, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue, vcp};
+use crate::monitors::{
+    Backend, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
+    caps::{self, Capabilities},
+    vcp,
+};
 
 /// Minimum time between two writes to the same monitor feature.
 ///
@@ -68,7 +72,23 @@ pub struct MonitorState {
     pub info: MonitorInfo,
     /// The brightness, when the monitor reports one.
     pub brightness: Option<VcpValue>,
+    /// The monitor's parsed capabilities, when it reports any.
+    pub caps: Option<Capabilities>,
+    /// Current values of the card controls the capabilities list:
+    /// contrast, colour preset and the RGB gains. Unsupported or unreadable
+    /// controls are left out.
+    pub values: BTreeMap<VcpCode, VcpValue>,
 }
+
+/// The controls shown on a monitor card, besides brightness. Only the ones a
+/// monitor's capabilities list are read.
+const CARD_CODES: [VcpCode; 5] = [
+    vcp::CONTRAST,
+    vcp::COLOR_PRESET,
+    vcp::RED_GAIN,
+    vcp::GREEN_GAIN,
+    vcp::BLUE_GAIN,
+];
 
 /// The UI's end of the worker thread.
 ///
@@ -236,7 +256,14 @@ impl Worker {
                     slot.insert(index);
                     let brightness =
                         call_with_retry(backend.as_mut(), |b| b.get_brightness(&info.id)).ok();
-                    monitors.push(MonitorState { info, brightness });
+                    let caps = read_caps(backend.as_mut(), &info.id);
+                    let values = read_card_values(backend.as_mut(), &info.id, caps.as_ref());
+                    monitors.push(MonitorState {
+                        info,
+                        brightness,
+                        caps,
+                        values,
+                    });
                 }
             }
         }
@@ -319,6 +346,36 @@ fn call_with_retry<T>(
         Err(Error::NoResponse(_)) => call(backend),
         result => result,
     }
+}
+
+/// Read and parse a monitor's capabilities. A backend without them (a laptop
+/// panel) or a string that doesn't parse both mean no capabilities.
+fn read_caps(backend: &mut dyn Backend, id: &MonitorId) -> Option<Capabilities> {
+    let text = call_with_retry(backend, |b| b.capabilities(id))
+        .ok()
+        .flatten()?;
+    caps::parse(&text).ok()
+}
+
+/// Read the card controls the monitor's capabilities list. A failed read is
+/// left out, which hides that control instead of showing a wrong value.
+fn read_card_values(
+    backend: &mut dyn Backend,
+    id: &MonitorId,
+    caps: Option<&Capabilities>,
+) -> BTreeMap<VcpCode, VcpValue> {
+    let Some(caps) = caps else {
+        return BTreeMap::new();
+    };
+    CARD_CODES
+        .iter()
+        .filter(|code| caps.supports(**code))
+        .filter_map(|code| {
+            call_with_retry(backend, |b| b.get_vcp(id, *code))
+                .ok()
+                .map(|value| (*code, value))
+        })
+        .collect()
 }
 
 /// What woke the worker thread.
@@ -534,6 +591,72 @@ mod tests {
         VcpValue { current, max: 100 }
     }
 
+    fn msi_caps() -> Capabilities {
+        match caps::parse(crate::monitors::fake::MSI_MP251_CAPS) {
+            Ok(caps) => caps,
+            Err(error) => panic!("the MSI capabilities fixture should parse: {error}"),
+        }
+    }
+
+    /// The card controls the simulated MSI monitor reports.
+    fn msi_values() -> BTreeMap<VcpCode, VcpValue> {
+        BTreeMap::from([
+            (
+                vcp::CONTRAST,
+                VcpValue {
+                    current: 70,
+                    max: 100,
+                },
+            ),
+            (
+                vcp::COLOR_PRESET,
+                VcpValue {
+                    current: 0x05,
+                    max: 0x0B,
+                },
+            ),
+            (
+                vcp::RED_GAIN,
+                VcpValue {
+                    current: 50,
+                    max: 100,
+                },
+            ),
+            (
+                vcp::GREEN_GAIN,
+                VcpValue {
+                    current: 50,
+                    max: 100,
+                },
+            ),
+            (
+                vcp::BLUE_GAIN,
+                VcpValue {
+                    current: 50,
+                    max: 100,
+                },
+            ),
+        ])
+    }
+
+    fn msi_state() -> MonitorState {
+        MonitorState {
+            info: msi(),
+            brightness: Some(brightness(50)),
+            caps: Some(msi_caps()),
+            values: msi_values(),
+        }
+    }
+
+    fn laptop_state() -> MonitorState {
+        MonitorState {
+            info: laptop(),
+            brightness: Some(brightness(80)),
+            caps: None,
+            values: BTreeMap::new(),
+        }
+    }
+
     /// Start a worker with the given write interval on one shared backend.
     fn start(backends: Vec<Box<dyn Backend>>, write_interval: Duration) -> WorkerHandle {
         Worker::spawn_with_write_interval(backends, write_interval)
@@ -625,17 +748,41 @@ mod tests {
 
         assert_eq!(
             next_event(&handle)?,
-            Event::Monitors(vec![
-                MonitorState {
-                    info: msi(),
-                    brightness: Some(brightness(50)),
-                },
-                MonitorState {
-                    info: laptop(),
-                    brightness: Some(brightness(80)),
-                },
-            ])
+            Event::Monitors(vec![msi_state(), laptop_state()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_fills_capabilities_and_card_values() -> TestResult {
+        let (handle, _fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        handle.send(Command::Refresh)?;
+
+        let Event::Monitors(monitors) = next_event(&handle)? else {
+            return Err("expected the monitor list".into());
+        };
+
+        let msi = monitors
+            .iter()
+            .find(|state| state.info.id == msi_id())
+            .ok_or("the MSI monitor is missing")?;
+        let caps = msi
+            .caps
+            .as_ref()
+            .ok_or("the MSI monitor has no capabilities")?;
+        assert!(caps.supports(vcp::CONTRAST));
+        assert_eq!(
+            caps.allowed_values(vcp::COLOR_PRESET),
+            Some(&[0x04u16, 0x05, 0x08, 0x0B][..])
+        );
+        assert_eq!(msi.values, msi_values());
+
+        let laptop = monitors
+            .iter()
+            .find(|state| state.info.id == laptop().id)
+            .ok_or("the laptop panel is missing")?;
+        assert_eq!(laptop.caps, None);
+        assert!(laptop.values.is_empty());
         Ok(())
     }
 
@@ -679,16 +826,7 @@ mod tests {
         handle.send(Command::Refresh)?;
         assert_eq!(
             next_event(&handle)?,
-            Event::Monitors(vec![
-                MonitorState {
-                    info: msi(),
-                    brightness: Some(brightness(50)),
-                },
-                MonitorState {
-                    info: laptop(),
-                    brightness: Some(brightness(80)),
-                },
-            ])
+            Event::Monitors(vec![msi_state(), laptop_state()])
         );
 
         handle.send(Command::SetBrightness {
@@ -840,13 +978,7 @@ mod tests {
 
         // After a refresh the worker has forgotten the monitor too.
         handle.send(Command::Refresh)?;
-        assert_eq!(
-            next_event(&handle)?,
-            Event::Monitors(vec![MonitorState {
-                info: laptop(),
-                brightness: Some(brightness(80)),
-            }])
-        );
+        assert_eq!(next_event(&handle)?, Event::Monitors(vec![laptop_state()]));
         handle.send(Command::GetVcp {
             id: msi_id(),
             code: vcp::CONTRAST,
