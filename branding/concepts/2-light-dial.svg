@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Lumenix concept 2: Light dial">
+  <title>Lumenix: Light dial</title>
+  <defs>
+    <linearGradient id="ld-grad" gradientUnits="userSpaceOnUse" x1="0" y1="256" x2="256" y2="0">
+      <stop offset="0" stop-color="#A855F7"/>
+      <stop offset="0.5" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="ld-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <!-- tick ring: 270 degree sweep, ticks get brighter clockwise (dim -> bright) -->
+  <g stroke="url(#ld-grad)" stroke-width="10" stroke-linecap="round" filter="url(#ld-glow)">
+    <g transform="rotate(-135 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.25"/></g>
+    <g transform="rotate(-108 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.32"/></g>
+    <g transform="rotate(-81 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.4"/></g>
+    <g transform="rotate(-54 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.5"/></g>
+    <g transform="rotate(-27 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.6"/></g>
+    <g transform="rotate(0 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.7"/></g>
+    <g transform="rotate(27 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.8"/></g>
+    <g transform="rotate(54 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.88"/></g>
+    <g transform="rotate(81 128 128)"><line x1="128" y1="22" x2="128" y2="42" opacity="0.95"/></g>
+    <g transform="rotate(108 128 128)"><line x1="128" y1="22" x2="128" y2="42"/></g>
+    <g transform="rotate(135 128 128)"><line x1="128" y1="22" x2="128" y2="42"/></g>
+  </g>
+  <!-- knob -->
+  <circle cx="128" cy="128" r="62" fill="#14142A" stroke="url(#ld-grad)" stroke-width="8"/>
+  <!-- indicator pointing towards bright -->
+  <g filter="url(#ld-glow)">
+    <g transform="rotate(60 128 128)">
+      <line x1="128" y1="128" x2="128" y2="80" stroke="url(#ld-grad)" stroke-width="12" stroke-linecap="round"/>
+    </g>
+  </g>
+  <circle cx="128" cy="128" r="10" fill="url(#ld-grad)"/>
+</svg>
