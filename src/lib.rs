@@ -7,4 +7,5 @@ pub mod app;
 pub mod cli;
 pub mod controls;
 pub mod monitors;
+pub mod window_style;
 pub mod worker;

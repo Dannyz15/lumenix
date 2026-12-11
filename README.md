@@ -36,6 +36,8 @@ cargo run -- --fake      # try the flyout with two simulated monitors
 
 You need [Rust](https://rustup.rs) (stable, MSVC toolchain). The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
 
+The flyout opens without a frame in the bottom-right corner of the primary screen, next to the taskbar. Press **Esc** or click anywhere else to close it.
+
 ## Command line
 
 Lumenix can check monitors from a terminal before the window exists:
