@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in Lumenix doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lumenix version
+      placeholder: e.g. 0.1.0
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: e.g. Windows 11 24H2
+  - type: textarea
+    id: monitors
+    attributes:
+      label: Monitors and connection
+      description: Brand/model of each screen and how it's connected (HDMI, DisplayPort, USB-C hub, DisplayLink dock…)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report (optional)
+      description: Lumenix shows you a redacted report you can paste here.
+      render: text

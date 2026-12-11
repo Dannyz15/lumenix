@@ -1,0 +1,41 @@
+name: Monitor report
+description: Tell us how Lumenix works with your monitor, so we can add or fix support
+labels: [monitor-report, quirks]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Lumenix's **Report my monitor** button fills this in for you automatically (personal info and serial numbers removed).
+  - type: input
+    id: model
+    attributes:
+      label: Monitor brand and model
+      placeholder: e.g. Dell U2723QE
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection
+      options:
+        - HDMI (direct)
+        - DisplayPort (direct)
+        - USB-C / Thunderbolt (direct or hub)
+        - MST hub / daisy chain
+        - DisplayLink dock
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: works
+    attributes:
+      label: What works and what doesn't?
+      description: e.g. brightness works, colour presets don't change, contrast missing…
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report data (from the Report my monitor button)
+      description: Capabilities string, probe results, EDID IDs and versions.
+      render: text

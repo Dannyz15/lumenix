@@ -1,0 +1,15 @@
+# Rust build output
+/target/
+
+# Private, local-only files (never pushed)
+/Memory Monitor APP/
+/.claude/
+/CLAUDE.local.md
+/FB_IMG_*.jpg
+/.worker-logs/
+
+# Editor / OS
+.vscode/
+*.swp
+Thumbs.db
+Desktop.ini

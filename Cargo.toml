@@ -1,0 +1,22 @@
+[package]
+name = "lumenix"
+version = "0.0.1"
+edition = "2024"
+description = "Display control app for Windows: brightness, colour, input and HDR for monitors of any brand."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Dannyz15/lumenix"
+readme = "README.md"
+keywords = ["monitor", "brightness", "ddc", "display", "windows"]
+categories = ["gui", "hardware-support"]
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+dbg_macro = "deny"
+todo = "warn"

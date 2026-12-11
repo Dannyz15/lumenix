@@ -1,0 +1,49 @@
+# Lumenix
+
+**One app to control all your displays.**
+
+Lumenix is a display control app for Windows. It controls brightness, colour, input and HDR for monitors of any brand, from a small Windows 11 style tray flyout.
+
+> 🚧 **Early development.** Lumenix doesn't do anything useful yet. The first usable release (`v0.1.0`) is planned for January 2027. Watch the repo to follow along.
+
+## Planned features
+
+- **Brightness for every screen:** external monitors over DDC/CI, laptop panels, and USB monitors (Apple Studio Display, LG UltraFine)
+- **Hardware colour controls:** contrast, colour temperature presets, and R/G/B gain, using the monitor's own settings
+- **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
+- **Auto brightness:** a schedule, or follow sunrise/sunset
+- **Profiles and hotkeys**, plus per-app profiles (for example, switch automatically when a game opens)
+- **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
+- **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
+- **HDR aware:** adjusts Windows SDR content brightness when HDR is on
+- **Private by design:** no telemetry. The only network call is the update check, and you can turn it off.
+
+## Requirements
+
+- Windows 10 or 11
+- For hardware control of an external monitor, **DDC/CI must be enabled** in the monitor's on-screen menu (often under *System* or *Settings*)
+
+## Building from source
+
+```powershell
+git clone https://github.com/Dannyz15/lumenix
+cd lumenix
+cargo run
+```
+
+You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the planned **Report my monitor** button (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.
+
+## Licence
+
+Lumenix is dual-licensed under either of the following, at your option:
+
+- [MIT licence](LICENSE-MIT)
+- [Apache License 2.0](LICENSE-APACHE)
+
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Lumenix is dual-licensed as above, without any additional terms or conditions.
+
+The UI is built with [Slint](https://slint.dev), used under its Royalty-free licence.

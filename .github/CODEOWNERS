@@ -1,0 +1,8 @@
+# Sensitive files need the maintainer's review.
+/.github/      @Dannyz15
+/scripts/      @Dannyz15
+/Cargo.toml    @Dannyz15
+/Cargo.lock    @Dannyz15
+/deny.toml     @Dannyz15
+/AGENTS.md     @Dannyz15
+/CLAUDE.md     @Dannyz15
