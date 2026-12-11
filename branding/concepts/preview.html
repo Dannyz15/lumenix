@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lumenix: logo concepts</title>
+<style>
+  :root { --night:#0B0B14; --mist:#F5F3FF; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif; background:#111122; color:#E9E7FF; }
+  header { padding:28px 32px 8px; }
+  h1 { margin:0; font-size:26px; background:linear-gradient(90deg,#A855F7,#6366F1,#22D3EE); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header p { margin:6px 0 0; opacity:.75; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(520px,1fr)); gap:20px; padding:20px 32px 40px; }
+  .card { border-radius:14px; overflow:hidden; border:1px solid #2A2A48; }
+  .card h2 { margin:0; padding:14px 18px; font-size:17px; background:#181830; }
+  .card h2 small { font-weight:400; opacity:.65; margin-left:8px; }
+  .row { display:flex; flex-wrap:wrap; align-items:flex-end; gap:26px; padding:20px 18px; }
+  .dark { background:var(--night); }
+  .light { background:var(--mist); color:#1E1B3A; }
+  .size { display:flex; flex-direction:column; align-items:center; gap:6px; font-size:11px; opacity:.85; }
+  .taskbar { display:flex; align-items:center; gap:10px; padding:8px 14px; border-radius:8px; font-size:12px; }
+  .taskbar.dark-tb { background:#202020; color:#fff; }
+  .taskbar.light-tb { background:#F3F3F3; color:#000; }
+  .bars { display:flex; flex-direction:column; gap:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Lumenix: logo concepts</h1>
+  <p>Pick one (or ask for changes). Each is shown at 256 / 64 / 32 / 16 px on dark and light backgrounds, plus in a Windows taskbar.</p>
+</header>
+<main class="grid" id="grid"></main>
+<script>
+  const concepts = [
+    ["1-eclipse.svg", "1 · Eclipse", "half lit, half dark: dim → bright"],
+    ["2-light-dial.svg", "2 · Light dial", "a knob with glowing ticks: you control the light"],
+    ["3-abstract-orb.svg", "3 · Abstract orb", "glowing neon orb with an orbit ring"],
+    ["4-combo.svg", "4 · Combo", "eclipse orb inside a light-dial ring"],
+  ];
+  const sizes = [256, 64, 32, 16];
+  const grid = document.getElementById("grid");
+  for (const [file, name, desc] of concepts) {
+    const imgs = sizes.map(s => `<div class="size"><img src="${file}" width="${s}" height="${s}" alt="${name} ${s}px">${s}px</div>`).join("");
+    grid.insertAdjacentHTML("beforeend", `
+      <section class="card">
+        <h2>${name}<small>${desc}</small></h2>
+        <div class="row dark">${imgs}</div>
+        <div class="row light">${imgs}
+          <div class="bars">
+            <div class="taskbar dark-tb"><img src="${file}" width="16" height="16" alt="">Lumenix · dark taskbar</div>
+            <div class="taskbar light-tb"><img src="${file}" width="16" height="16" alt="">Lumenix · light taskbar</div>
+          </div>
+        </div>
+      </section>`);
+  }
+</script>
+</body>
+</html>

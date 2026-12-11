@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Lumenix concept 1: Eclipse">
+  <title>Lumenix: Eclipse</title>
+  <defs>
+    <linearGradient id="lx-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A855F7"/>
+      <stop offset="0.5" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="lx-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="lx-disc"><circle cx="128" cy="128" r="92"/></clipPath>
+  </defs>
+  <!-- lit disc -->
+  <circle cx="128" cy="128" r="92" fill="url(#lx-grad)" filter="url(#lx-glow)"/>
+  <!-- shadow: an offset dark disc gives the dim -> bright crescent -->
+  <circle cx="162" cy="112" r="80" fill="#0B0B14" clip-path="url(#lx-disc)"/>
+  <!-- thin rim so the dark side still reads on dark backgrounds -->
+  <circle cx="128" cy="128" r="92" fill="none" stroke="url(#lx-grad)" stroke-width="6"/>
+</svg>

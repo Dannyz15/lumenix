@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Lumenix concept 4: Combo (eclipse orb in a light-dial ring)">
+  <title>Lumenix: Combo</title>
+  <defs>
+    <linearGradient id="cb-grad" gradientUnits="userSpaceOnUse" x1="0" y1="256" x2="256" y2="0">
+      <stop offset="0" stop-color="#A855F7"/>
+      <stop offset="0.5" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <radialGradient id="cb-orb" cx="0.35" cy="0.35" r="0.8">
+      <stop offset="0" stop-color="#F5F3FF"/>
+      <stop offset="0.2" stop-color="#22D3EE"/>
+      <stop offset="0.6" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </radialGradient>
+    <filter id="cb-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="cb-disc"><circle cx="128" cy="128" r="62"/></clipPath>
+  </defs>
+  <!-- dial ring: 270 degree tick sweep, dim -> bright -->
+  <g stroke="url(#cb-grad)" stroke-width="9" stroke-linecap="round" filter="url(#cb-glow)">
+    <g transform="rotate(-135 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.25"/></g>
+    <g transform="rotate(-105 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.35"/></g>
+    <g transform="rotate(-75 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.45"/></g>
+    <g transform="rotate(-45 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.55"/></g>
+    <g transform="rotate(-15 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.65"/></g>
+    <g transform="rotate(15 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.75"/></g>
+    <g transform="rotate(45 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.85"/></g>
+    <g transform="rotate(75 128 128)"><line x1="128" y1="16" x2="128" y2="34" opacity="0.95"/></g>
+    <g transform="rotate(105 128 128)"><line x1="128" y1="16" x2="128" y2="34"/></g>
+    <g transform="rotate(135 128 128)"><line x1="128" y1="16" x2="128" y2="34"/></g>
+  </g>
+  <!-- eclipse orb -->
+  <circle cx="128" cy="128" r="62" fill="url(#cb-orb)" filter="url(#cb-glow)"/>
+  <circle cx="152" cy="116" r="52" fill="#0B0B14" clip-path="url(#cb-disc)"/>
+  <circle cx="128" cy="128" r="62" fill="none" stroke="url(#cb-grad)" stroke-width="5"/>
+</svg>
