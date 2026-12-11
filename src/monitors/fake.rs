@@ -1,0 +1,263 @@
+//! In-memory test backend.
+//!
+//! [`FakeBackend`] simulates monitors so logic can be tested without touching
+//! real screens (CI never has real screens). It can simulate:
+//! - an MSI PRO MP251-like DDC monitor (with its real capabilities string),
+//! - a laptop panel (brightness only, no capabilities),
+//! - unsupported codes, slow replies and injected failures.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use super::{
+    Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue, check_write,
+    vcp,
+};
+
+/// Real capabilities string reported by an MSI PRO MP251 E14L (read 2026-12-11).
+pub const MSI_MP251_CAPS: &str = "(prot(monitor)type(LCD)model(CND)cmds(01 02 03 07 0C E3 F3)vcp(04 10 12 14(04 05 08 0B) 16 18 1A 60(01 11) CC(01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0F 12 13 14 18 19 1A 1D 1E 21 23 24 25 30 31 32) D6(05))mswhql(1)asset_eep(40)mccs_ver(2.2))";
+
+/// One simulated monitor.
+#[derive(Debug, Clone)]
+pub struct FakeMonitor {
+    pub info: MonitorInfo,
+    pub caps: Option<String>,
+    /// Supported codes with their `(current, max)` values.
+    pub values: HashMap<VcpCode, VcpValue>,
+}
+
+impl FakeMonitor {
+    /// A DDC monitor matching the user's MSI PRO MP251 E14L.
+    pub fn msi_mp251() -> Self {
+        let mut values = HashMap::new();
+        let mut set = |code: VcpCode, current: u16, max: u16| {
+            values.insert(code, VcpValue { current, max });
+        };
+        set(vcp::BRIGHTNESS, 50, 100);
+        set(vcp::CONTRAST, 70, 100);
+        set(vcp::COLOR_PRESET, 0x05, 0x0B);
+        set(vcp::RED_GAIN, 50, 100);
+        set(vcp::GREEN_GAIN, 50, 100);
+        set(vcp::BLUE_GAIN, 50, 100);
+        set(vcp::INPUT_SOURCE, 0x11, 0x11);
+        set(vcp::POWER_MODE, 0x01, 0x05);
+        Self {
+            info: MonitorInfo {
+                id: MonitorId(r"DISPLAY\CND60D2\FAKE".into()),
+                name: "MSI PRO MP251".into(),
+                kind: BackendKind::Fake,
+            },
+            caps: Some(MSI_MP251_CAPS.into()),
+            values,
+        }
+    }
+
+    /// A laptop panel: brightness only, no capabilities string.
+    pub fn laptop_panel() -> Self {
+        let mut values = HashMap::new();
+        values.insert(
+            vcp::BRIGHTNESS,
+            VcpValue {
+                current: 80,
+                max: 100,
+            },
+        );
+        Self {
+            info: MonitorInfo {
+                id: MonitorId(r"DISPLAY\CMN1621\FAKE".into()),
+                name: "Laptop screen".into(),
+                kind: BackendKind::Fake,
+            },
+            caps: None,
+            values,
+        }
+    }
+}
+
+/// In-memory [`Backend`] for tests and for running the UI without real monitors.
+#[derive(Debug, Default)]
+pub struct FakeBackend {
+    monitors: Vec<FakeMonitor>,
+    /// Number of upcoming calls that will fail with [`Error::NoResponse`].
+    fail_next: u32,
+    /// Artificial delay per call, to simulate slow DDC/CI.
+    delay: Option<Duration>,
+    /// Every successful write, in order: `(monitor, code, value)`.
+    pub writes: Vec<(MonitorId, VcpCode, u16)>,
+}
+
+impl FakeBackend {
+    pub fn new(monitors: Vec<FakeMonitor>) -> Self {
+        Self {
+            monitors,
+            ..Self::default()
+        }
+    }
+
+    /// The user's real setup: MSI PRO MP251 + laptop panel.
+    pub fn user_setup() -> Self {
+        Self::new(vec![FakeMonitor::msi_mp251(), FakeMonitor::laptop_panel()])
+    }
+
+    /// Make the next `n` calls fail with [`Error::NoResponse`].
+    pub fn fail_next(&mut self, n: u32) {
+        self.fail_next = n;
+    }
+
+    /// Add an artificial delay to every call.
+    pub fn set_delay(&mut self, delay: Option<Duration>) {
+        self.delay = delay;
+    }
+
+    /// Simulate unplugging a monitor.
+    pub fn unplug(&mut self, id: &MonitorId) {
+        self.monitors.retain(|m| &m.info.id != id);
+    }
+
+    /// Simulate plugging a monitor in.
+    pub fn plug(&mut self, monitor: FakeMonitor) {
+        self.monitors.push(monitor);
+    }
+
+    fn before_call(&mut self, id: Option<&MonitorId>) -> Result<()> {
+        if let Some(d) = self.delay {
+            std::thread::sleep(d);
+        }
+        if self.fail_next > 0 {
+            self.fail_next -= 1;
+            return Err(Error::NoResponse(
+                id.cloned().unwrap_or_else(|| MonitorId("*".into())),
+            ));
+        }
+        Ok(())
+    }
+
+    fn monitor_mut(&mut self, id: &MonitorId) -> Result<&mut FakeMonitor> {
+        self.monitors
+            .iter_mut()
+            .find(|m| &m.info.id == id)
+            .ok_or_else(|| Error::NotFound(id.clone()))
+    }
+}
+
+impl Backend for FakeBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Fake
+    }
+
+    fn enumerate(&mut self) -> Result<Vec<MonitorInfo>> {
+        self.before_call(None)?;
+        Ok(self.monitors.iter().map(|m| m.info.clone()).collect())
+    }
+
+    fn capabilities(&mut self, id: &MonitorId) -> Result<Option<String>> {
+        self.before_call(Some(id))?;
+        Ok(self.monitor_mut(id)?.caps.clone())
+    }
+
+    fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
+        self.before_call(Some(id))?;
+        self.monitor_mut(id)?
+            .values
+            .get(&code)
+            .copied()
+            .ok_or(Error::Unsupported(code))
+    }
+
+    fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
+        self.before_call(Some(id))?;
+        let monitor = self.monitor_mut(id)?;
+        let entry = monitor
+            .values
+            .get_mut(&code)
+            .ok_or(Error::Unsupported(code))?;
+        check_write(code, value, entry.max)?;
+        entry.current = value;
+        self.writes.push((id.clone(), code, value));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msi_id() -> MonitorId {
+        FakeMonitor::msi_mp251().info.id
+    }
+
+    #[test]
+    fn enumerates_user_setup() {
+        let mut b = FakeBackend::user_setup();
+        let names: Vec<String> = b
+            .enumerate()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, vec!["MSI PRO MP251", "Laptop screen"]);
+    }
+
+    #[test]
+    fn read_write_round_trip() -> Result<()> {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+        b.set_brightness(&id, 30)?;
+        assert_eq!(
+            b.get_brightness(&id)?,
+            VcpValue {
+                current: 30,
+                max: 100
+            }
+        );
+        assert_eq!(b.writes, vec![(id, vcp::BRIGHTNESS, 30)]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_out_of_range_and_unsupported() {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+        assert!(matches!(
+            b.set_vcp(&id, vcp::BRIGHTNESS, 101),
+            Err(Error::OutOfRange { .. })
+        ));
+        assert_eq!(
+            b.get_vcp(&id, vcp::DISPLAY_MODE),
+            Err(Error::Unsupported(vcp::DISPLAY_MODE))
+        );
+        assert!(b.writes.is_empty());
+    }
+
+    #[test]
+    fn laptop_has_no_caps_and_brightness_only() -> Result<()> {
+        let mut b = FakeBackend::user_setup();
+        let id = FakeMonitor::laptop_panel().info.id;
+        assert_eq!(b.capabilities(&id)?, None);
+        assert_eq!(
+            b.get_vcp(&id, vcp::CONTRAST),
+            Err(Error::Unsupported(vcp::CONTRAST))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn injected_failures_then_recovery() {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+        b.fail_next(2);
+        assert_eq!(b.get_brightness(&id), Err(Error::NoResponse(id.clone())));
+        assert_eq!(b.get_brightness(&id), Err(Error::NoResponse(id.clone())));
+        assert!(b.get_brightness(&id).is_ok());
+    }
+
+    #[test]
+    fn unplug_and_replug() {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+        b.unplug(&id);
+        assert_eq!(b.get_brightness(&id), Err(Error::NotFound(id.clone())));
+        b.plug(FakeMonitor::msi_mp251());
+        assert!(b.get_brightness(&id).is_ok());
+    }
+}

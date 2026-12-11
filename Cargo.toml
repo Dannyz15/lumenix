@@ -11,6 +11,10 @@ categories = ["gui", "hardware-support"]
 publish = false
 
 [dependencies]
+slint = "1.19"
+
+[build-dependencies]
+slint-build = "1.19"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
