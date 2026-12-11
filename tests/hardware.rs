@@ -11,7 +11,9 @@
 //! The writes here only ever send back a value that was just read, so they
 //! leave the monitor's settings as they are.
 
-use lumenix::monitors::{Backend, Error, MonitorId, ddc::DdcBackend, vcp};
+use lumenix::monitors::{
+    Backend, BackendKind, Error, MonitorId, ddc::DdcBackend, vcp, wmi::WmiBackend,
+};
 
 /// Lets tests use `?` on both backend and assertion errors.
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -68,5 +70,49 @@ fn factory_reset_is_refused() -> TestResult {
         backend.set_vcp(&id, vcp::FACTORY_RESET, 1),
         Err(Error::Refused(_))
     ));
+    Ok(())
+}
+
+/// Lists the panels and returns the first one WMI reports.
+fn first_wmi_monitor(backend: &mut WmiBackend) -> Result<MonitorId, Box<dyn std::error::Error>> {
+    let monitors = backend.enumerate()?;
+    eprintln!("WMI monitors: {monitors:?}");
+    let id = monitors
+        .into_iter()
+        .find(|monitor| monitor.kind == BackendKind::Laptop)
+        .map(|monitor| monitor.id)
+        .ok_or("no laptop panel reported brightness over WMI")?;
+    Ok(id)
+}
+
+#[test]
+#[ignore = "needs a real laptop panel"]
+fn wmi_lists_the_laptop_panel() -> TestResult {
+    let mut backend = WmiBackend::new();
+
+    let monitors = backend.enumerate()?;
+    eprintln!("WMI monitors: {monitors:?}");
+
+    assert!(
+        monitors
+            .iter()
+            .any(|monitor| monitor.kind == BackendKind::Laptop && monitor.name == "Laptop screen"),
+        "WMI did not list a laptop panel"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a real laptop panel"]
+fn wmi_writing_back_brightness_keeps_the_setting() -> TestResult {
+    let mut backend = WmiBackend::new();
+    let id = first_wmi_monitor(&mut backend)?;
+
+    let before = backend.get_brightness(&id)?;
+    // Exactly the value that was just read, so the setting cannot change.
+    backend.set_brightness(&id, before.current)?;
+    let after = backend.get_brightness(&id)?;
+
+    assert_eq!(after, before);
     Ok(())
 }
