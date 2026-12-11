@@ -22,6 +22,11 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Display",
 ] }
 
+# WMI access for the laptop panel backend (`root\wmi`, brightness only) and the
+# derive macros for its query results. Target-specific, like `windows`.
+wmi = { version = "0.18", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
 [build-dependencies]
 slint-build = "1.19"
 
