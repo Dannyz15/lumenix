@@ -11,15 +11,22 @@ categories = ["gui", "hardware-support"]
 publish = false
 
 [dependencies]
-slint = "1.19"
+# `raw-window-handle-06` lets `window_style.rs` get the native HWND of the
+# flyout so it can be styled and positioned like a Windows 11 flyout.
+slint = { version = "1.19", features = ["raw-window-handle-06"] }
 
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
-# display enumeration). Target-specific: other systems use the stub backend.
+# display enumeration), plus the DWM and shell calls that style the flyout.
+# Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Devices_Display",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # WMI access for the laptop panel backend (`root\wmi`, brightness only) and the

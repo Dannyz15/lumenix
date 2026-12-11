@@ -1,0 +1,414 @@
+//! Windows 11 styling for the flyout window.
+//!
+//! Slint creates the native window; [`apply`] then turns it into a Windows 11
+//! flyout: rounded corners, an Acrylic backdrop, dark mode when the UI is dark,
+//! no taskbar or Alt+Tab entry, and a spot at the taskbar's edge.
+//!
+//! The positioning maths in [`position`] is pure and tested for every taskbar
+//! edge. On other systems the module compiles to no-ops.
+
+use slint::Window;
+
+/// Distance between the flyout and the work-area edges, in physical pixels.
+pub const MARGIN: i32 = 12;
+
+/// The screen edge that the taskbar occupies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarEdge {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+/// A rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// The size of the flyout in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub width: i32,
+    pub height: i32,
+}
+
+/// The top-left corner of the flyout in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Where to place a flyout of `size` inside `work_area`, next to the taskbar.
+///
+/// The flyout sits at the end of the taskbar: bottom-right for a bottom
+/// taskbar, top-right for a top one, bottom-left for a left one and
+/// bottom-right for a right one. It keeps `margin` pixels from the work-area
+/// edges, and never leaves the work area, even when the flyout is larger than
+/// it.
+pub fn position(work_area: Rect, edge: TaskbarEdge, size: Size, margin: i32) -> Position {
+    let left = work_area.left + margin;
+    let top = work_area.top + margin;
+    let right = (work_area.right - margin - size.width).max(left);
+    let bottom = (work_area.bottom - margin - size.height).max(top);
+
+    match edge {
+        TaskbarEdge::Left => Position { x: left, y: bottom },
+        TaskbarEdge::Top => Position { x: right, y: top },
+        TaskbarEdge::Right | TaskbarEdge::Bottom => Position {
+            x: right,
+            y: bottom,
+        },
+    }
+}
+
+/// Style the flyout and place it at the taskbar edge.
+///
+/// Returns the native window handle for [`is_foreground`], or `None` when the
+/// window has no Win32 handle yet.
+#[cfg(windows)]
+pub fn apply(window: &Window, dark: bool) -> Option<isize> {
+    platform::apply(window, dark)
+}
+
+/// Style the flyout and place it at the taskbar edge.
+///
+/// This is a no-op on other systems and always returns `None`.
+#[cfg(not(windows))]
+pub fn apply(_window: &Window, _dark: bool) -> Option<isize> {
+    None
+}
+
+/// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
+#[cfg(windows)]
+pub fn reposition(hwnd: isize) {
+    platform::reposition(hwnd);
+}
+
+/// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
+///
+/// This is a no-op on other systems, where [`apply`] returns `None`.
+#[cfg(not(windows))]
+pub fn reposition(_hwnd: isize) {}
+
+/// Whether `hwnd` (returned by [`apply`]) is the foreground window.
+#[cfg(windows)]
+pub fn is_foreground(hwnd: isize) -> bool {
+    platform::is_foreground(hwnd)
+}
+
+/// Whether `hwnd` (returned by [`apply`]) is the foreground window.
+///
+/// Always false on other systems, where [`apply`] returns `None`.
+#[cfg(not(windows))]
+pub fn is_foreground(_hwnd: isize) -> bool {
+    false
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::Window;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Shell::{
+        ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA, SHAppBarMessage,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, SPI_GETWORKAREA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        SystemParametersInfoW, WS_EX_TOOLWINDOW,
+    };
+    use windows::core::BOOL;
+
+    use super::{MARGIN, Rect, Size, TaskbarEdge, position};
+
+    /// Apply the Windows 11 look to the Slint window and return its HWND.
+    ///
+    /// Every call is best effort: older Windows versions don't know some DWM
+    /// attributes and simply keep the default look.
+    pub fn apply(window: &Window, dark: bool) -> Option<isize> {
+        let handle = window.window_handle();
+        let handle = handle.window_handle().ok()?;
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+            return None;
+        };
+        let hwnd = HWND(raw.hwnd.get() as *mut c_void);
+
+        // `hwnd` is the live top-level window owned by `window`, which
+        // outlives this call. Each function below only reads or changes that
+        // window's own style and position.
+        hide_from_taskbar(hwnd);
+        set_rounded_corners(hwnd);
+        set_backdrop(hwnd);
+        set_dark_mode(hwnd, dark);
+        place_at_taskbar(hwnd);
+
+        // SAFETY: `hwnd` is our own visible window. Windows may refuse to
+        // change the foreground window, in which case the flyout stays open
+        // until the user clicks it and then clicks elsewhere.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+
+        Some(raw.hwnd.get())
+    }
+
+    /// Move an existing window back to the taskbar corner.
+    pub fn reposition(hwnd: isize) {
+        // SAFETY: the caller passes a handle returned by `apply`, for a window
+        // that is still alive. Only the position changes.
+        place_at_taskbar(HWND(hwnd as *mut c_void));
+    }
+
+    /// Whether the window still has the foreground, used to close the flyout
+    /// when the user clicks elsewhere.
+    pub fn is_foreground(hwnd: isize) -> bool {
+        // SAFETY: comparing window handles is safe. A stale handle simply
+        // never matches the foreground window.
+        unsafe { GetForegroundWindow() == HWND(hwnd as *mut c_void) }
+    }
+
+    /// Remove the window from the taskbar and from Alt+Tab.
+    fn hide_from_taskbar(hwnd: HWND) {
+        // SAFETY: `hwnd` is a valid window handle for the rest of this call.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        let style = style | WS_EX_TOOLWINDOW.0 as isize;
+
+        // SAFETY: same handle; the extended style is valid for any top-level
+        // window. Returning the previous style is not needed.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        }
+
+        // SAFETY: ask Windows to recalculate the frame so the new extended
+        // style takes effect. No size or position changes.
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            )
+        };
+    }
+
+    /// Round the window corners like every Windows 11 top-level window.
+    fn set_rounded_corners(hwnd: HWND) {
+        set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+    }
+
+    /// Give the window an Acrylic backdrop, as Windows 11 flyouts have.
+    fn set_backdrop(hwnd: HWND) {
+        set_dwm_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_TRANSIENTWINDOW);
+    }
+
+    /// Tell DWM whether the window is dark, to match the UI's palette.
+    fn set_dark_mode(hwnd: HWND, dark: bool) {
+        set_dwm_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
+    }
+
+    /// Set one DWM window attribute, ignoring unsupported attributes.
+    fn set_dwm_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
+        // SAFETY: `value` points to a live value of the type the attribute
+        // expects; DWM copies `size_of::<T>()` bytes from it before returning.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                value as *const T as *const c_void,
+                size_of::<T>() as u32,
+            )
+        };
+    }
+
+    /// Move the window into the corner next to the taskbar.
+    fn place_at_taskbar(hwnd: HWND) {
+        let Some(work_area) = work_area() else {
+            return;
+        };
+        let Some(size) = window_size(hwnd) else {
+            return;
+        };
+        let target = position(work_area, taskbar_edge(), size, MARGIN);
+
+        // SAFETY: `hwnd` is valid and `target` is a plain screen position.
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                target.x,
+                target.y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            )
+        };
+    }
+
+    /// The physical size of the window, including any frame.
+    fn window_size(hwnd: HWND) -> Option<Size> {
+        let mut rect = RECT::default();
+        // SAFETY: `GetWindowRect` writes the window's screen rectangle into the
+        // RECT we pass by pointer.
+        unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+        Some(Size {
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        })
+    }
+
+    /// The work area of the primary monitor, without the taskbar.
+    fn work_area() -> Option<Rect> {
+        let mut rect = RECT::default();
+        // SAFETY: SPI_GETWORKAREA writes one RECT through the pointer we pass.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut rect as *mut RECT as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .ok()?;
+        Some(Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        })
+    }
+
+    /// The edge of the primary monitor that the taskbar occupies.
+    fn taskbar_edge() -> TaskbarEdge {
+        let mut data = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `ABM_GETTASKBARPOS` reads `cbSize` and writes the taskbar
+        // rectangle and edge into `data`.
+        let found = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) } != 0;
+        if !found {
+            return TaskbarEdge::Bottom;
+        }
+
+        match data.uEdge {
+            ABE_TOP => TaskbarEdge::Top,
+            ABE_LEFT => TaskbarEdge::Left,
+            ABE_RIGHT => TaskbarEdge::Right,
+            _ => TaskbarEdge::Bottom,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: Size = Size {
+        width: 360,
+        height: 600,
+    };
+
+    fn work_area() -> Rect {
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        }
+    }
+
+    #[test]
+    fn bottom_taskbar_places_the_flyout_bottom_right() {
+        assert_eq!(
+            position(work_area(), TaskbarEdge::Bottom, SIZE, MARGIN),
+            Position { x: 1548, y: 428 }
+        );
+    }
+
+    #[test]
+    fn top_taskbar_places_the_flyout_top_right() {
+        assert_eq!(
+            position(work_area(), TaskbarEdge::Top, SIZE, MARGIN),
+            Position { x: 1548, y: 12 }
+        );
+    }
+
+    #[test]
+    fn left_taskbar_places_the_flyout_bottom_left() {
+        assert_eq!(
+            position(work_area(), TaskbarEdge::Left, SIZE, MARGIN),
+            Position { x: 12, y: 428 }
+        );
+    }
+
+    #[test]
+    fn right_taskbar_places_the_flyout_bottom_right() {
+        assert_eq!(
+            position(work_area(), TaskbarEdge::Right, SIZE, MARGIN),
+            Position { x: 1548, y: 428 }
+        );
+    }
+
+    #[test]
+    fn position_follows_a_work_area_with_a_negative_origin() {
+        // A monitor left of the primary one has a negative x origin, and one
+        // above it a negative y origin.
+        let area = Rect {
+            left: -1920,
+            top: -200,
+            right: 0,
+            bottom: 840,
+        };
+
+        assert_eq!(
+            position(area, TaskbarEdge::Left, SIZE, MARGIN),
+            Position { x: -1908, y: 228 }
+        );
+        assert_eq!(
+            position(area, TaskbarEdge::Right, SIZE, MARGIN),
+            Position { x: -372, y: 228 }
+        );
+        assert_eq!(
+            position(area, TaskbarEdge::Top, SIZE, MARGIN),
+            Position { x: -372, y: -188 }
+        );
+    }
+
+    #[test]
+    fn oversized_flyout_stays_inside_the_work_area() {
+        let area = Rect {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        };
+        let size = Size {
+            width: 500,
+            height: 400,
+        };
+
+        assert_eq!(
+            position(area, TaskbarEdge::Bottom, size, MARGIN),
+            Position { x: 12, y: 12 }
+        );
+        assert_eq!(
+            position(area, TaskbarEdge::Top, size, MARGIN),
+            Position { x: 12, y: 12 }
+        );
+    }
+}

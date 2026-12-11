@@ -654,8 +654,20 @@ component MonitorCard inherits VerticalLayout {
 export component Flyout inherits Window {
     title: "Lumenix";
     preferred-width: 360px;
-    background: Palette.background;
+    preferred-height: max(content.preferred-height, 300px);
+    no-frame: true;
+    // The DWM Acrylic backdrop shows through the surface below.
+    background: transparent;
     default-font-size: 13px;
+
+    // Lets Rust style the native window with the same light/dark choice.
+    out property <bool> dark: Theme.dark;
+
+    // Lets Rust grow or shrink the window when the content does.
+    out property <length> content-height: content.preferred-height;
+
+    // Drives the slide-up and fade-in; Rust sets it once the window is shown.
+    in-out property <bool> shown: false;
 
     in property <[CardData]> cards: [
         {
@@ -699,46 +711,73 @@ export component Flyout inherits Window {
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
     callback settings-clicked;
+    callback close-requested;
 
-    VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
+    // The window-sized focus scope keeps Esc working even before a control
+    // has focus. Key events from the sliders bubble up to it.
+    focus-scope := FocusScope {
+        init => { self.focus(); }
 
-        HorizontalLayout {
-            height: 34px;
-            spacing: 10px;
-
-            Image {
-                source: @image-url("icons/lumenix-small.svg");
-                width: 32px;
-                height: 32px;
-                accessible-role: none;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
             }
-
-            Text {
-                text: "Lumenix";
-                font-size: 20px;
-                font-weight: 700;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-
-            IconButton {
-                icon: @image-url("icons/settings.svg");
-                label: "Settings";
-                clicked => { root.settings-clicked(); }
-            }
+            return reject;
         }
 
-        VerticalLayout {
-            spacing: 12px;
+        // Semi-transparent so the Windows 11 Acrylic backdrop shows through.
+        surface := Rectangle {
+            y: root.shown ? 0px : 16px;
+            opacity: root.shown ? 1 : 0;
+            background: Palette.background.with-alpha(0.85);
+            border-radius: 8px;
+            clip: true;
 
-            for card[index] in root.cards : MonitorCard {
-                card: card;
-                brightness-changed(value) => { root.brightness-changed(index, value); }
-                contrast-changed(value) => { root.contrast-changed(index, value); }
-                preset-selected(preset) => { root.preset-selected(index, preset); }
-                gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+            animate y { duration: 150ms; easing: ease-out; }
+            animate opacity { duration: 150ms; easing: ease-out; }
+
+            content := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 10px;
+
+                    Image {
+                        source: @image-url("icons/lumenix-small.svg");
+                        width: 32px;
+                        height: 32px;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        text: "Lumenix";
+                        font-size: 20px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+
+                    IconButton {
+                        icon: @image-url("icons/settings.svg");
+                        label: "Settings";
+                        clicked => { root.settings-clicked(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 12px;
+
+                    for card[index] in root.cards : MonitorCard {
+                        card: card;
+                        brightness-changed(value) => { root.brightness-changed(index, value); }
+                        contrast-changed(value) => { root.contrast-changed(index, value); }
+                        preset-selected(preset) => { root.preset-selected(index, preset); }
+                        gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+                    }
+                }
             }
         }
     }
