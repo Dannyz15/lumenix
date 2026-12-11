@@ -13,6 +13,15 @@ publish = false
 [dependencies]
 slint = "1.19"
 
+# Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
+# display enumeration). Target-specific: other systems use the stub backend.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Devices_Display",
+] }
+
 [build-dependencies]
 slint-build = "1.19"
 
