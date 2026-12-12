@@ -16,7 +16,9 @@ use slint::{
     ComponentHandle, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::autostart;
 use crate::cli;
+use crate::config::{self, Config, SaveDebounce};
 use crate::controls::{self, Card};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::tray::{Action as TrayAction, Tray};
@@ -59,18 +61,23 @@ const MIN_FLYOUT_HEIGHT: f32 = 300.0;
 
 /// Start the tray app and control the monitors until the user quits.
 ///
-/// The flyout starts hidden unless `show` is set. All monitor I/O runs on the
-/// worker thread; this only sends commands and polls its events. Tray clicks
-/// and menu items are polled by a `slint::Timer`, never from another thread.
-pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
+/// The config is loaded once. The flyout opens at startup when `show` is set,
+/// or when `tray_only` is not set and the config doesn't ask for a hidden
+/// start. All monitor I/O runs on the worker thread; this only sends commands
+/// and polls its events. Tray clicks and menu items are polled by a
+/// `slint::Timer`, never from another thread.
+pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::PlatformError> {
     let Some(_instance) = SingleInstance::acquire().map_err(single_instance_error)? else {
         // Another Lumenix already owns the tray icon.
         return Ok(());
     };
 
-    let tray = Rc::new(Tray::new().map_err(|error| {
-        slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
-    })?);
+    let settings = Rc::new(RefCell::new(Settings::load()));
+    let tray = Rc::new(
+        Tray::new(settings.borrow().config.settings.autostart).map_err(|error| {
+            slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
+        })?,
+    );
     let window = Flyout::new()?;
 
     let worker = Rc::new(Worker::spawn(cli::create_backends(fake)));
@@ -104,8 +111,10 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         let worker = Rc::clone(&worker);
         let model = Rc::clone(&model);
         let cards = Rc::clone(&cards);
+        let settings = Rc::clone(&settings);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
-            drain_events(&worker, &model, &cards);
+            drain_events(&worker, &model, &cards, &settings);
+            settings.borrow_mut().save_when_due();
         });
     }
 
@@ -166,6 +175,7 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         let weak = window.as_weak();
         let tray = Rc::clone(&tray);
         let state = Rc::clone(&state);
+        let settings = Rc::clone(&settings);
         let style_timer = Rc::clone(&style_timer);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
@@ -186,8 +196,14 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
+                    TrayAction::SetAutostart(enabled) => {
+                        if !settings.borrow_mut().set_autostart(enabled) {
+                            tray.set_autostart(!enabled);
+                        }
+                    }
                     TrayAction::Quit => {
                         hide_flyout(&window, &state);
+                        settings.borrow_mut().save_now();
                         let _ = slint::quit_event_loop();
                         return;
                     }
@@ -196,6 +212,7 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         });
     }
 
+    let show = show || (!tray_only && !settings.borrow().config.settings.start_hidden);
     if show && let Err(error) = show_flyout(&window, &tray, &state, &style_timer) {
         eprintln!("lumenix: cannot show the flyout: {error}");
     }
@@ -206,6 +223,9 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
     size_timer.stop();
     timer.stop();
     tray_timer.stop();
+    // "Quit" already saved, but a save still pending from the last slider
+    // move must not be lost if the loop ends some other way.
+    settings.borrow_mut().save_now();
     // The worker normally exits when its handle is dropped, but stopping it
     // here also writes any slider value still queued before the app quit.
     let _ = worker.send(Command::Shutdown);
@@ -506,8 +526,77 @@ struct CardError {
     until: Instant,
 }
 
+/// The config file and the debounce that controls when it is written.
+#[derive(Debug)]
+struct Settings {
+    config: Config,
+    save: SaveDebounce,
+}
+
+impl Settings {
+    /// Load the config once and make its autostart flag mirror the registry.
+    fn load() -> Self {
+        let mut settings = Self {
+            config: config::load(),
+            save: SaveDebounce::default(),
+        };
+        let enabled = autostart::is_enabled();
+        if settings.config.settings.autostart != enabled {
+            settings.config.settings.autostart = enabled;
+            settings.save_now();
+        }
+        settings
+    }
+
+    /// Remember a value from the worker and restart the save delay.
+    fn remember(&mut self, id: &MonitorId, code: VcpCode, value: u16) {
+        self.config.remember(id, code, value);
+        self.save.touch(Instant::now());
+    }
+
+    /// Save the config once the last change is [`config::SAVE_DELAY`] old.
+    fn save_when_due(&mut self) {
+        if self.save.take_due(Instant::now()) {
+            self.save_config();
+        }
+    }
+
+    /// Write the config now, e.g. when the user quits.
+    fn save_now(&mut self) {
+        self.save = SaveDebounce::default();
+        self.save_config();
+    }
+
+    /// Change the Run value and keep the config in step.
+    ///
+    /// Returns `false` when the registry change failed, so the menu can show
+    /// the old state again.
+    fn set_autostart(&mut self, enabled: bool) -> bool {
+        let result = std::env::current_exe().and_then(|exe| autostart::set_enabled(enabled, &exe));
+        if let Err(error) = result {
+            eprintln!("lumenix: cannot change Start with Windows: {error}");
+            return false;
+        }
+        self.config.settings.autostart = enabled;
+        self.save_now();
+        true
+    }
+
+    /// Write the config, reporting a failure without stopping the app.
+    fn save_config(&self) {
+        if let Err(error) = config::save(&self.config) {
+            eprintln!("lumenix: cannot save the settings: {error}");
+        }
+    }
+}
+
 /// Drain every event the worker has sent and update the card model.
-fn drain_events(worker: &WorkerHandle, model: &VecModel<CardData>, cards: &RefCell<Cards>) {
+fn drain_events(
+    worker: &WorkerHandle,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+) {
     let mut cards = cards.borrow_mut();
 
     while let Ok(event) = worker.events().try_recv() {
@@ -517,6 +606,7 @@ fn drain_events(worker: &WorkerHandle, model: &VecModel<CardData>, cards: &RefCe
                 set_all_rows(model, &cards);
             }
             Event::Value { id, code, value } => {
+                settings.borrow_mut().remember(&id, code, value.current);
                 let Some(row) = cards.row(&id) else {
                     continue;
                 };
