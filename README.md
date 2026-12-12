@@ -6,14 +6,18 @@
 
 Lumenix is a display control app for Windows. It controls brightness, colour, input and HDR for monitors of any brand, from a small Windows 11 style tray flyout.
 
-> **Early version (0.x).** `v0.1.0` is out and works for everyday brightness and colour control. More features arrive milestone by milestone until `v1.0.0`.
+> **Early version (0.x).** `v0.2.0` adds profiles, hotkeys, auto brightness and signed in-app updates. More features arrive milestone by milestone until `v1.0.0`.
 
-## What works now (v0.1.0)
+## What works now (v0.2.0)
 
-- **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout above the tray icon
+- **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Tray app:** light/dark tray icon, runs as a single instance, optional **Start with Windows**
 - **Remembers** each monitor's last values in a small settings file
+- **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
+- **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile
+- **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
+- **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
 - **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
 
