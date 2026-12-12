@@ -78,7 +78,7 @@ impl SaveDebounce {
 }
 
 /// Everything Lumenix remembers between runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Version of the file format; [`VERSION`] for files written by this build.
     #[serde(default = "default_version")]
@@ -89,6 +89,9 @@ pub struct Config {
     /// Global hotkey strings.
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
+    /// Approximate place for sunrise/sunset mode, when one was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<StoredLocation>,
     /// Remembered display values, keyed by [`MonitorId`] text.
     #[serde(default)]
     pub monitors: BTreeMap<String, MonitorValues>,
@@ -107,6 +110,7 @@ impl Default for Config {
             version: VERSION,
             settings: Settings::default(),
             hotkeys: HotkeyConfig::default(),
+            location: None,
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
         }
@@ -134,6 +138,20 @@ impl Config {
             _ => {}
         }
     }
+}
+
+/// An approximate place remembered for sunrise/sunset mode.
+///
+/// The coordinates are already rounded to two decimals (about 1 km) by
+/// [`crate::location`], so the file never holds a precise position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StoredLocation {
+    /// Degrees north of the equator; negative is south.
+    pub latitude: f64,
+    /// Degrees east of the prime meridian; negative is west.
+    pub longitude: f64,
+    /// When it was saved, as Unix seconds.
+    pub updated: u64,
 }
 
 /// App-level settings.
@@ -446,6 +464,60 @@ contrast = 80
         let text = fs::read_to_string(&path)?;
         assert!(!text.contains("profiles"));
         assert!(!text.contains("active_profile"));
+        Ok(())
+    }
+
+    #[test]
+    fn location_round_trips() -> TestResult {
+        let dir = TempDir::new("location")?;
+        let path = dir.config_path();
+        let config = Config {
+            location: Some(StoredLocation {
+                latitude: -33.87,
+                longitude: 151.21,
+                updated: 1_700_000_000,
+            }),
+            ..Config::default()
+        };
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[location]"));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_file_without_location_has_none() -> TestResult {
+        let dir = TempDir::new("old-file-location")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.location, None);
+        Ok(())
+    }
+
+    #[test]
+    fn no_location_is_left_out_of_the_file() -> TestResult {
+        let dir = TempDir::new("no-location")?;
+        let path = dir.config_path();
+
+        save_to(&Config::default(), &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(!text.contains("location"));
         Ok(())
     }
 

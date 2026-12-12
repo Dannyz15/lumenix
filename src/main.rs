@@ -1,8 +1,8 @@
 //! Lumenix entry point.
 //!
 //! Starts in the notification area; `--show` opens the flyout at startup and
-//! `--tray` keeps it hidden. With `--list`, `--get` or `--set` it runs the
-//! command-line check instead; see `cli.rs`. Run with `--fake` to use
+//! `--tray` keeps it hidden. With `--list`, `--get`, `--set` or `--locate` it
+//! runs the command-line check instead; see `cli.rs`. Run with `--fake` to use
 //! simulated monitors instead of real ones.
 //!
 //! On Windows the exe is a GUI program (no terminal window opens, and closing
