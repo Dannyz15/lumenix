@@ -23,7 +23,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Auto brightness:** a schedule, or follow sunrise/sunset
-- **Profiles**, plus per-app profiles (for example, switch automatically when a game opens)
+- **Per-app profiles** (for example, switch automatically when a game opens)
 - **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
@@ -69,11 +69,25 @@ You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
 
 Lumenix starts in the notification area. The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
 
-Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Start with Windows** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
+Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Profiles**, **Start with Windows** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
 
 **Start with Windows** is a per-user setting, so it needs no admin rights: it writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Lumenix` with the app path and `--tray`, and removes that value when turned off. Lumenix also remembers the last brightness, contrast, colour preset and RGB gain values in `%APPDATA%\Lumenix\config.toml`, saving about a second after the last change. The remembered values are only a record for now; Lumenix doesn't apply them to monitors at startup. To open the flyout at startup instead of staying in the tray, set `start_hidden = false` in the file's `[settings]` table.
 
-Global hotkeys work while Lumenix is in the tray. The `[hotkeys]` table sets `brightness_up`, `brightness_down` and `next_profile`; they default to `Ctrl+Alt+Up`, `Ctrl+Alt+Down` and `Ctrl+Alt+P`, and an empty string turns one off. Brightness changes every screen by 10. `next_profile` is wired up together with profiles. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
+### Profiles and hotkeys
+
+Save the current monitor values as a named profile from the profile dropdown in the flyout header. The save panel asks for a name and has an **Include colour settings** checkbox: leave it off to save brightness only. The same dropdown can rename or delete the active profile, and switch between profiles. The **Profiles** submenu in the tray menu does the same, with a check mark on the active profile.
+
+After a profile is applied, changing a slider marks the header as **Custom**: the values no longer match the profile, but it stays remembered as the starting point for the next-profile hotkey.
+
+Profiles are stored in `config.toml`, so they survive restarts. Global hotkeys work while Lumenix is in the tray:
+
+| Action | Default key | `config.toml` key |
+| --- | --- | --- |
+| Brightness up | `Ctrl+Alt+Up` | `[hotkeys] brightness_up` |
+| Brightness down | `Ctrl+Alt+Down` | `[hotkeys] brightness_down` |
+| Apply the next profile | `Ctrl+Alt+P` | `[hotkeys] next_profile` |
+
+Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns one off. Brightness changes every screen by 10. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
 
 ## Command line
 

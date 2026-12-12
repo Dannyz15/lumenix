@@ -6,8 +6,8 @@
 //! contrast, colour preset and RGB gains only when the monitor lists them in
 //! its capabilities. A monitor that is not connected now is skipped.
 //!
-//! This module is logic and storage only. The flyout UI for saving and applying
-//! profiles is a later issue.
+//! This module is logic and storage only. The flyout and tray UI that saves and
+//! applies profiles lives in [`crate::app`] and [`crate::tray`].
 
 use std::collections::BTreeMap;
 use std::fmt;

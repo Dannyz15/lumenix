@@ -23,7 +23,7 @@ pub enum HotkeyAction {
     BrightnessUp,
     /// Lower the brightness of every screen by [`BRIGHTNESS_STEP`].
     BrightnessDown,
-    /// Apply the next saved profile (wired up with the profiles UI).
+    /// Apply the next saved profile.
     NextProfile,
 }
 

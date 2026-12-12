@@ -12,17 +12,22 @@ pub use stub::{Action, Tray};
 
 #[cfg(windows)]
 mod imp {
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::io::{self, Cursor};
     use std::mem::size_of;
 
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{
+        CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+    };
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::HSTRING;
+
+    use crate::profiles::Profile;
 
     /// The light-glyph icon, for a dark taskbar.
     const TRAY_DARK: &[u8] = include_bytes!("../branding/generated/tray-dark.ico");
@@ -31,16 +36,20 @@ mod imp {
     const TRAY_LIGHT: &[u8] = include_bytes!("../branding/generated/tray-light.ico");
 
     const MENU_OPEN: &str = "open";
+    const MENU_PROFILES: &str = "profiles";
+    const MENU_NO_PROFILES: &str = "profiles-empty";
     const MENU_AUTOSTART: &str = "autostart";
     const MENU_QUIT: &str = "quit";
 
     /// What the user asked for by clicking the tray icon or its menu.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Action {
         /// Left-click: show the flyout if it is hidden, hide it if it is open.
         Toggle,
         /// "Open Lumenix" in the right-click menu.
         Open,
+        /// A profile in the "Profiles" submenu was chosen.
+        ApplyProfile(String),
         /// "Start with Windows" was toggled; the flag is the new check state.
         SetAutostart(bool),
         /// "Quit" in the right-click menu.
@@ -51,6 +60,9 @@ mod imp {
     pub struct Tray {
         icon: TrayIcon,
         autostart: CheckMenuItem,
+        profiles_menu: Submenu,
+        /// The generated menu IDs and profile names, rebuilt with the menu.
+        profile_items: RefCell<Vec<(MenuId, String)>>,
     }
 
     impl Tray {
@@ -67,11 +79,12 @@ mod imp {
 
             let menu = Menu::new();
             let open = MenuItem::with_id(MENU_OPEN, "Open Lumenix", true, None);
+            let profiles_menu = Submenu::with_id(MENU_PROFILES, "Profiles", true);
             let autostart_item =
                 CheckMenuItem::with_id(MENU_AUTOSTART, "Start with Windows", true, autostart, None);
             let separator = PredefinedMenuItem::separator();
             let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
-            menu.append_items(&[&open, &autostart_item, &separator, &quit])
+            menu.append_items(&[&open, &profiles_menu, &autostart_item, &separator, &quit])
                 .map_err(|error| io::Error::other(error.to_string()))?;
 
             let icon = TrayIconBuilder::new()
@@ -86,12 +99,44 @@ mod imp {
             Ok(Self {
                 icon,
                 autostart: autostart_item,
+                profiles_menu,
+                profile_items: RefCell::new(Vec::new()),
             })
         }
 
         /// Show the real autostart state in the menu, e.g. after a failed change.
         pub fn set_autostart(&self, enabled: bool) {
             self.autostart.set_checked(enabled);
+        }
+
+        /// Rebuild the "Profiles" submenu with one check item per profile.
+        ///
+        /// The active profile is checked. An empty list shows a disabled
+        /// placeholder instead of an empty submenu.
+        pub fn set_profiles(&self, profiles: &[Profile], active: Option<&str>) -> io::Result<()> {
+            while self.profiles_menu.remove_at(0).is_some() {}
+
+            let mut items = self.profile_items.borrow_mut();
+            items.clear();
+
+            if profiles.is_empty() {
+                let empty = MenuItem::with_id(MENU_NO_PROFILES, "No profiles yet", false, None);
+                self.profiles_menu
+                    .append(&empty)
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+                return Ok(());
+            }
+
+            for profile in profiles {
+                let checked = active.is_some_and(|name| same_name(name, &profile.name));
+                let item = CheckMenuItem::new(menu_label(&profile.name), true, checked, None);
+                items.push((item.id().clone(), profile.name.clone()));
+                self.profiles_menu
+                    .append(&item)
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+            }
+
+            Ok(())
         }
 
         /// Return the next click or menu action, if one is waiting.
@@ -111,6 +156,15 @@ mod imp {
             }
 
             while let Ok(event) = MenuEvent::receiver().try_recv() {
+                if let Some((_, name)) = self
+                    .profile_items
+                    .borrow()
+                    .iter()
+                    .find(|(id, _)| id == &event.id)
+                {
+                    return Some(Action::ApplyProfile(name.clone()));
+                }
+
                 match event.id.0.as_str() {
                     MENU_OPEN => return Some(Action::Open),
                     // Muda flips the check mark before it sends the event.
@@ -124,6 +178,16 @@ mod imp {
 
             None
         }
+    }
+
+    /// Whether two profile names are the same, ignoring space and case.
+    fn same_name(left: &str, right: &str) -> bool {
+        left.trim().to_lowercase() == right.trim().to_lowercase()
+    }
+
+    /// Escape `&`, which the menu would otherwise treat as a mnemonic.
+    fn menu_label(name: &str) -> String {
+        name.replace('&', "&&")
     }
 
     /// Whether the taskbar uses its light theme, read from Windows settings.
@@ -178,6 +242,12 @@ mod imp {
         use super::*;
 
         #[test]
+        fn profile_names_keep_their_ampersands() {
+            assert_eq!(menu_label("Day & Night"), "Day && Night");
+            assert_eq!(menu_label("Evening"), "Evening");
+        }
+
+        #[test]
         fn both_embedded_tray_icons_contain_a_32_pixel_image() {
             for bytes in [TRAY_DARK, TRAY_LIGHT] {
                 let icon_dir = ico::IconDir::read(Cursor::new(bytes))
@@ -195,11 +265,14 @@ mod imp {
 mod stub {
     use std::io;
 
+    use crate::profiles::Profile;
+
     /// What the user asked for by clicking the tray icon or its menu.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Action {
         Toggle,
         Open,
+        ApplyProfile(String),
         SetAutostart(bool),
         Quit,
     }
@@ -215,6 +288,11 @@ mod stub {
 
         /// There is no menu to update.
         pub fn set_autostart(&self, _enabled: bool) {}
+
+        /// There is no profiles submenu to rebuild.
+        pub fn set_profiles(&self, _profiles: &[Profile], _active: Option<&str>) -> io::Result<()> {
+            Ok(())
+        }
 
         /// There are no tray events to poll.
         pub fn poll(&self) -> Option<Action> {
