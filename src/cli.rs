@@ -19,6 +19,7 @@ pub const USAGE: &str = "\
 Usage:
   lumenix                        Start in the notification area
   lumenix --show                 Start with the flyout open
+  lumenix --tray                 Start with only the notification-area icon
   lumenix --list                 List every monitor and its controls
   lumenix --get <monitor> <code>
   lumenix --set <monitor> <code> <value>
@@ -49,7 +50,13 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     /// No CLI command was given: start in the notification area.
-    Ui { fake: bool, show: bool },
+    Ui {
+        fake: bool,
+        /// Open the flyout even if the config says to start hidden.
+        show: bool,
+        /// Stay in the tray even if the config says to open the flyout.
+        tray: bool,
+    },
     /// Run one command, then exit.
     Run { command: Command, fake: bool },
 }
@@ -110,10 +117,12 @@ impl From<std::io::Error> for Error {
 ///
 /// `--fake` may appear anywhere. Exactly one of `--list`, `--get` or `--set`
 /// selects a command; none of them means the app starts in the notification
-/// area. `--show` opens the flyout at startup and only applies to the UI.
+/// area. `--show` opens the flyout at startup and `--tray` keeps it hidden;
+/// both only apply to the UI.
 pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
     let mut fake = false;
     let mut show = false;
+    let mut tray = false;
     let mut command = None;
     let mut operands = Vec::new();
 
@@ -121,6 +130,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
         match arg.as_str() {
             "--fake" => fake = true,
             "--show" => show = true,
+            "--tray" => tray = true,
             flag @ ("--list" | "--get" | "--set") => {
                 if let Some(previous) = command {
                     return Err(usage_error(format!(
@@ -136,9 +146,13 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
         }
     }
 
+    if show && tray {
+        return Err(usage_error("--show and --tray cannot be used together"));
+    }
+
     let Some(flag) = command else {
         return if operands.is_empty() {
-            Ok(Invocation::Ui { fake, show })
+            Ok(Invocation::Ui { fake, show, tray })
         } else {
             Err(usage_error(format!(
                 "unexpected argument {:?}: no command given",
@@ -147,8 +161,10 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
         };
     };
 
-    if show {
-        return Err(usage_error("--show only applies when opening the window"));
+    if show || tray {
+        return Err(usage_error(
+            "--show and --tray only apply when opening the window",
+        ));
     }
 
     let command = match flag {
@@ -437,21 +453,32 @@ mod tests {
             parse_args(&args(&[]))?,
             Invocation::Ui {
                 fake: false,
-                show: false
+                show: false,
+                tray: false,
             }
         );
         assert_eq!(
             parse_args(&args(&["--fake"]))?,
             Invocation::Ui {
                 fake: true,
-                show: false
+                show: false,
+                tray: false,
             }
         );
         assert_eq!(
             parse_args(&args(&["--show", "--fake"]))?,
             Invocation::Ui {
                 fake: true,
-                show: true
+                show: true,
+                tray: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--tray", "--fake"]))?,
+            Invocation::Ui {
+                fake: true,
+                show: false,
+                tray: true,
             }
         );
         Ok(())
@@ -508,6 +535,9 @@ mod tests {
             vec!["--wat"],
             vec!["--list", "--show"],
             vec!["--show", "--get", "1", "0x10"],
+            vec!["--tray", "--list"],
+            vec!["--show", "--tray"],
+            vec!["--tray", "--show", "--fake"],
             vec!["--list", "--get", "1", "0x10"],
             vec!["1"],
         ] {

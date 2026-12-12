@@ -28,7 +28,8 @@ toml = "1"
 directories = "6"
 
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
-# display enumeration), plus the DWM and shell calls that style the flyout.
+# display enumeration), the DWM and shell calls that style the flyout, and the
+# per-user registry for the tray theme and "Start with Windows".
 # Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

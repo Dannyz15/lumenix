@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,13 @@ use crate::monitors::{MonitorId, VcpCode, vcp};
 
 /// Version of the settings file format written by this build.
 pub const VERSION: u32 = 1;
+
+/// How long a remembered value waits before the config is written.
+///
+/// Moving a slider produces a stream of values; writing only after the last
+/// one keeps the disk quiet while still saving about a second after the user
+/// stops.
+pub const SAVE_DELAY: Duration = Duration::from_secs(1);
 
 /// The settings file name inside the Lumenix config folder.
 const FILE_NAME: &str = "config.toml";
@@ -32,6 +40,40 @@ const REMEMBERED_CODES: [VcpCode; 6] = [
     vcp::GREEN_GAIN,
     vcp::BLUE_GAIN,
 ];
+
+/// Debounces config saves so a moving slider writes the file once, not per tick.
+#[derive(Debug, Default)]
+pub struct SaveDebounce {
+    pending_since: Option<Instant>,
+}
+
+impl SaveDebounce {
+    /// Record a change at `now`; another change restarts the waiting period.
+    pub fn touch(&mut self, now: Instant) {
+        self.pending_since = Some(now);
+    }
+
+    /// Whether a change is waiting and has been quiet for [`SAVE_DELAY`].
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.pending_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= SAVE_DELAY)
+    }
+
+    /// Whether a change is still waiting to be written.
+    pub fn is_pending(&self) -> bool {
+        self.pending_since.is_some()
+    }
+
+    /// Clear the pending change and return `true` once it is due.
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        if self.is_due(now) {
+            self.pending_since = None;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// Everything Lumenix remembers between runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,5 +504,31 @@ future_value = 99
         assert!(!text.contains("contrast"));
         assert!(!text.contains("red ="));
         Ok(())
+    }
+
+    #[test]
+    fn saves_wait_a_second_after_the_last_change() {
+        let start = Instant::now();
+        let mut debounce = SaveDebounce::default();
+
+        // Nothing changed, so there is nothing to save.
+        assert!(!debounce.is_pending());
+        assert!(!debounce.take_due(start));
+
+        debounce.touch(start);
+        assert!(debounce.is_pending());
+        assert!(!debounce.is_due(start + SAVE_DELAY - Duration::from_millis(1)));
+        assert!(!debounce.take_due(start + SAVE_DELAY - Duration::from_millis(1)));
+
+        // A new change while waiting restarts the quiet period.
+        let later = start + Duration::from_millis(500);
+        debounce.touch(later);
+        assert!(!debounce.take_due(start + SAVE_DELAY));
+        assert!(debounce.is_due(later + SAVE_DELAY));
+        assert!(debounce.take_due(later + SAVE_DELAY));
+        assert!(!debounce.is_pending());
+
+        // A taken save doesn't fire again.
+        assert!(!debounce.take_due(later + SAVE_DELAY + Duration::from_secs(1)));
     }
 }

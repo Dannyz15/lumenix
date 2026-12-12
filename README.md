@@ -54,15 +54,22 @@ cargo run -- --show      # start with the flyout open
 cargo run -- --fake --show  # try it with two simulated monitors
 ```
 
-You need [Rust](https://rustup.rs) (stable, MSVC toolchain). The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
+You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
 
-Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
+## Usage
+
+Lumenix starts in the notification area. The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
+
+Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Start with Windows** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
+
+**Start with Windows** is a per-user setting, so it needs no admin rights: it writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Lumenix` with the app path and `--tray`, and removes that value when turned off. Lumenix also remembers the last brightness, contrast, colour preset and RGB gain values in `%APPDATA%\Lumenix\config.toml`, saving about a second after the last change. The remembered values are only a record for now; Lumenix doesn't apply them to monitors at startup. To open the flyout at startup instead of staying in the tray, set `start_hidden = false` in the file's `[settings]` table.
 
 ## Command line
 
 Lumenix can check monitors from a terminal before the window exists:
 
 ```powershell
+lumenix --tray                        # start with only the tray icon (used by autostart)
 lumenix --list                        # monitors, brightness and supported VCP codes
 lumenix --get 1 0x10                  # read brightness of monitor 1 as current/max
 lumenix --set 1 0x10 40               # set it, then print the value read back

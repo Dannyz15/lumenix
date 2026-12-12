@@ -16,7 +16,7 @@ mod imp {
     use std::io::{self, Cursor};
     use std::mem::size_of;
 
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
@@ -33,6 +33,7 @@ mod imp {
     const TRAY_LIGHT: &[u8] = include_bytes!("../branding/generated/tray-light.ico");
 
     const MENU_OPEN: &str = "open";
+    const MENU_AUTOSTART: &str = "autostart";
     const MENU_QUIT: &str = "quit";
 
     /// What the user asked for by clicking the tray icon or its menu.
@@ -42,6 +43,8 @@ mod imp {
         Toggle,
         /// "Open Lumenix" in the right-click menu.
         Open,
+        /// "Start with Windows" was toggled; the flag is the new check state.
+        SetAutostart(bool),
         /// "Quit" in the right-click menu.
         Quit,
     }
@@ -49,35 +52,48 @@ mod imp {
     /// The notification-area icon and its menu.
     pub struct Tray {
         icon: TrayIcon,
+        autostart: CheckMenuItem,
     }
 
     impl Tray {
         /// Create the tray icon with the glyph that matches the taskbar.
-        pub fn new() -> io::Result<Self> {
+        ///
+        /// `autostart` is the real registry state at startup.
+        pub fn new(autostart: bool) -> io::Result<Self> {
             let bytes = if system_uses_light_theme() {
                 TRAY_LIGHT
             } else {
                 TRAY_DARK
             };
-            let icon = load_icon(bytes)?;
+            let image = load_icon(bytes)?;
 
             let menu = Menu::new();
             let open = MenuItem::with_id(MENU_OPEN, "Open Lumenix", true, None);
+            let autostart_item =
+                CheckMenuItem::with_id(MENU_AUTOSTART, "Start with Windows", true, autostart, None);
             let separator = PredefinedMenuItem::separator();
             let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
-            menu.append_items(&[&open, &separator, &quit])
+            menu.append_items(&[&open, &autostart_item, &separator, &quit])
                 .map_err(|error| io::Error::other(error.to_string()))?;
 
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_tooltip("Lumenix")
-                .with_icon(icon)
+                .with_icon(image)
                 // Left-click toggles the flyout; the menu belongs to right-click.
                 .with_menu_on_left_click(false)
                 .build()
                 .map_err(|error| io::Error::other(error.to_string()))?;
 
-            Ok(Self { icon })
+            Ok(Self {
+                icon,
+                autostart: autostart_item,
+            })
+        }
+
+        /// Show the real autostart state in the menu, e.g. after a failed change.
+        pub fn set_autostart(&self, enabled: bool) {
+            self.autostart.set_checked(enabled);
         }
 
         /// Return the next click or menu action, if one is waiting.
@@ -99,6 +115,10 @@ mod imp {
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 match event.id.0.as_str() {
                     MENU_OPEN => return Some(Action::Open),
+                    // Muda flips the check mark before it sends the event.
+                    MENU_AUTOSTART => {
+                        return Some(Action::SetAutostart(self.autostart.is_checked()));
+                    }
                     MENU_QUIT => return Some(Action::Quit),
                     _ => {}
                 }
@@ -200,6 +220,7 @@ mod stub {
     pub enum Action {
         Toggle,
         Open,
+        SetAutostart(bool),
         Quit,
     }
 
@@ -208,9 +229,12 @@ mod stub {
 
     impl Tray {
         /// There is no tray icon to create.
-        pub fn new() -> io::Result<Self> {
+        pub fn new(_autostart: bool) -> io::Result<Self> {
             Ok(Self)
         }
+
+        /// There is no menu to update.
+        pub fn set_autostart(&self, _enabled: bool) {}
 
         /// There are no tray events to poll.
         pub fn poll(&self) -> Option<Action> {
