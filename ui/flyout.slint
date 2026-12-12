@@ -509,6 +509,302 @@ component DisclosureButton inherits Rectangle {
     }
 }
 
+// The header button that opens the profile dropdown. It shows the active
+// profile, "Custom", or "No profile".
+component ProfileButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> open: false;
+    callback clicked;
+
+    width: 116px;
+    height: 30px;
+    border-radius: 4px;
+    background: touch.has-hover || root.open ? Theme.accent-soft : transparent;
+    border-width: 1px;
+    border-color: root.open ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: button;
+    accessible-label: "Profile: " + root.text;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 4px;
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Image {
+            source: @image-url("icons/chevron-down.svg");
+            width: 10px;
+            height: 10px;
+            colorize: Theme.secondary-text;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One row in the profile dropdown. A selected profile shows a check mark.
+component ProfileMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    in property <bool> checkable: true;
+    callback clicked;
+
+    height: 30px;
+    border-radius: 4px;
+    background: root.enabled && touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 4px;
+
+        Text {
+            text: root.checkable && root.selected ? "✓" : "";
+            width: 14px;
+            font-size: 11px;
+            font-weight: 700;
+            color: Theme.accent-text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: root.enabled ? Palette.foreground : Theme.disabled-text;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+component ProfileMenuSeparator inherits Rectangle {
+    height: 1px;
+    background: Theme.card-stroke;
+}
+
+// A check box with the flyout's own look, used by the save panel.
+component CheckRow inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> label;
+    callback toggled(checked: bool);
+
+    height: 26px;
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.rail;
+            background: root.checked ? Theme.accent : transparent;
+
+            if (root.checked) : Text {
+                text: "✓";
+                width: 100%;
+                height: 100%;
+                font-size: 11px;
+                font-weight: 700;
+                color: #FFFFFF;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// A button in the inline profile panel.
+component PanelButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    callback clicked;
+
+    height: 30px;
+    min-width: 78px;
+    border-radius: 4px;
+    background: root.primary
+        ? Theme.accent
+        : (touch.has-hover ? Palette.control-background : Theme.card);
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.primary ? #FFFFFF : Palette.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
 // One monitor card. All of the controls live here; Flyout only forwards the
 // callbacks and the monitor index to the application.
 component MonitorCard inherits VerticalLayout {
@@ -691,6 +987,18 @@ export component Flyout inherits Window {
     // Drives the slide-up and fade-in; Rust sets it once the window is shown.
     in-out property <bool> shown: false;
 
+    // Profiles. The label is "No profile", "Custom" or the active name.
+    in property <[string]> profiles: [];
+    in property <string> active-profile: "";
+    in property <string> profile-label: "No profile";
+    in-out property <bool> profile-menu-open: false;
+    // 0 = closed, 1 = save, 2 = rename, 3 = delete confirmation.
+    in-out property <int> profile-panel: 0;
+    in-out property <string> profile-name: "";
+    in-out property <bool> profile-include-colour: false;
+    in property <string> profile-error: "";
+    in property <bool> profile-save-confirm: false;
+
     in property <[CardData]> cards: [
         {
             name: "MSI PRO MP251",
@@ -740,6 +1048,34 @@ export component Flyout inherits Window {
     in property <bool> show-settings: false;
     callback close-requested;
 
+    callback profile-selected(index: int);
+    callback profile-panel-opened;
+    callback profile-panel-closed;
+    callback save-profile(name: string, include-colour: bool, overwrite: bool);
+    callback rename-profile(name: string);
+    callback delete-profile;
+
+    // Enter in the name field saves or renames. While the Replace prompt is
+    // shown, Enter confirms the replacement.
+    public function submit-profile-panel() {
+        if (root.profile-panel == 1) {
+            root.save-profile(
+                root.profile-name,
+                root.profile-include-colour,
+                root.profile-save-confirm
+            );
+        } else if (root.profile-panel == 2) {
+            root.rename-profile(root.profile-name);
+        }
+    }
+
+    public function cancel-profile-panel() {
+        if (root.profile-panel != 0) {
+            root.profile-panel = 0;
+            root.profile-panel-closed();
+        }
+    }
+
     // The window-sized focus scope keeps Esc working even before a control
     // has focus. Key events from the sliders bubble up to it.
     focus-scope := FocusScope {
@@ -747,7 +1083,13 @@ export component Flyout inherits Window {
 
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                root.close-requested();
+                if (root.profile-menu-open) {
+                    root.profile-menu-open = false;
+                } else if (root.profile-panel != 0) {
+                    root.cancel-profile-panel();
+                } else {
+                    root.close-requested();
+                }
                 return accept;
             }
             return reject;
@@ -787,10 +1129,170 @@ export component Flyout inherits Window {
                         vertical-alignment: center;
                     }
 
+                    ProfileButton {
+                        text: root.profile-label;
+                        open: root.profile-menu-open;
+                        clicked => { root.profile-menu-open = !root.profile-menu-open; }
+                    }
+
                     if root.show-settings : IconButton {
                         icon: @image-url("icons/settings.svg");
                         label: "Settings";
                         clicked => { root.settings-clicked(); }
+                    }
+                }
+
+                // The save, rename and delete actions stay inside the flyout.
+                if (root.profile-panel != 0) : Rectangle {
+                    border-radius: 8px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.profile-panel == 1
+                                ? "Save profile"
+                                : (root.profile-panel == 2 ? "Rename profile" : "Delete profile");
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+
+                        if (root.profile-panel != 3) : VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "Name";
+                                font-size: 11px;
+                                color: Theme.secondary-text;
+                                accessible-role: none;
+                            }
+
+                            Rectangle {
+                                height: 32px;
+                                border-radius: 4px;
+                                background: Theme.card;
+                                border-width: 1px;
+                                border-color: name-input.has-focus ? Theme.accent : Theme.card-stroke;
+
+                                Text {
+                                    x: 9px;
+                                    y: 0;
+                                    width: parent.width - 18px;
+                                    height: parent.height;
+                                    text: "Profile name";
+                                    font-size: 12px;
+                                    color: Theme.disabled-text;
+                                    vertical-alignment: center;
+                                    visible: root.profile-name == "";
+                                    accessible-role: none;
+                                }
+
+                                name-input := TextInput {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: parent.height;
+                                    text <=> root.profile-name;
+                                    single-line: true;
+                                    font-size: 12px;
+                                    color: Palette.foreground;
+                                    accessible-role: text-input;
+                                    accessible-label: "Profile name";
+                                    init => { self.focus(); }
+
+                                    key-pressed(event) => {
+                                        if (event.text == Key.Escape) {
+                                            root.cancel-profile-panel();
+                                            return accept;
+                                        }
+                                        if (event.text == Key.Return) {
+                                            root.submit-profile-panel();
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                }
+                            }
+
+                            if (root.profile-panel == 1) : CheckRow {
+                                checked <=> root.profile-include-colour;
+                                label: "Include colour settings";
+                            }
+                        }
+
+                        if (root.profile-panel == 3) : Text {
+                            text: "Delete \"" + root.active-profile + "\"? This can't be undone.";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        if (root.profile-error != "") : Text {
+                            text: root.profile-error;
+                            font-size: 11px;
+                            color: Theme.error-text;
+                            wrap: word-wrap;
+                        }
+
+                        if (root.profile-panel == 1 && root.profile-save-confirm) : Text {
+                            text: "A profile with this name already exists. Replace it?";
+                            font-size: 11px;
+                            color: Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            PanelButton {
+                                text: "Cancel";
+                                clicked => { root.cancel-profile-panel(); }
+                            }
+
+                            if (root.profile-panel == 3) : PanelButton {
+                                text: "Delete";
+                                primary: true;
+                                clicked => { root.delete-profile(); }
+                            }
+
+                            if (root.profile-panel == 1 && root.profile-save-confirm) : PanelButton {
+                                text: "Replace";
+                                primary: true;
+                                clicked => {
+                                    root.save-profile(
+                                        root.profile-name,
+                                        root.profile-include-colour,
+                                        true
+                                    );
+                                }
+                            }
+
+                            if ((root.profile-panel == 1 && !root.profile-save-confirm)
+                                || root.profile-panel == 2) : PanelButton {
+                                text: root.profile-panel == 2 ? "Rename" : "Save";
+                                primary: true;
+                                clicked => { root.submit-profile-panel(); }
+                            }
+                        }
+                    }
+
+                    if (root.profile-panel == 3) : FocusScope {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        init => { self.focus(); }
+
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape) {
+                                root.cancel-profile-panel();
+                                return accept;
+                            }
+                            return reject;
+                        }
                     }
                 }
 
@@ -803,6 +1305,83 @@ export component Flyout inherits Window {
                         contrast-changed(value) => { root.contrast-changed(index, value); }
                         preset-selected(preset) => { root.preset-selected(index, preset); }
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+                    }
+                }
+            }
+
+            // Clicking anywhere outside the dropdown closes it.
+            if (root.profile-menu-open) : TouchArea {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                clicked => { root.profile-menu-open = false; }
+            }
+
+            // The dropdown floats over the cards, under the profile button.
+            if (root.profile-menu-open) : Rectangle {
+                x: parent.width - self.width - 16px;
+                y: 54px;
+                width: 208px;
+                border-radius: 8px;
+                background: Theme.dark ? #2B2B2B : #FFFFFF;
+                border-width: 1px;
+                border-color: Theme.card-stroke;
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 1px;
+
+                    if (root.profiles.length == 0) : ProfileMenuItem {
+                        text: "No profiles yet";
+                        enabled: false;
+                        checkable: false;
+                    }
+
+                    for profile[index] in root.profiles : ProfileMenuItem {
+                        text: profile;
+                        selected: profile == root.active-profile;
+                        clicked => {
+                            root.profile-menu-open = false;
+                            root.profile-selected(index);
+                        }
+                    }
+
+                    ProfileMenuSeparator { }
+
+                    ProfileMenuItem {
+                        text: "Save current as…";
+                        checkable: false;
+                        clicked => {
+                            root.profile-menu-open = false;
+                            root.profile-panel = 1;
+                            root.profile-name = "";
+                            root.profile-include-colour = false;
+                            root.profile-panel-opened();
+                        }
+                    }
+
+                    ProfileMenuItem {
+                        text: "Rename…";
+                        enabled: root.active-profile != "";
+                        checkable: false;
+                        clicked => {
+                            root.profile-menu-open = false;
+                            root.profile-panel = 2;
+                            root.profile-name = root.active-profile;
+                            root.profile-panel-opened();
+                        }
+                    }
+
+                    ProfileMenuItem {
+                        text: "Delete…";
+                        enabled: root.active-profile != "";
+                        checkable: false;
+                        clicked => {
+                            root.profile-menu-open = false;
+                            root.profile-panel = 3;
+                            root.profile-panel-opened();
+                        }
                     }
                 }
             }

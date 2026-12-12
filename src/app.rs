@@ -22,6 +22,7 @@ use crate::config::{self, Config, SaveDebounce};
 use crate::controls::{self, Card};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
+use crate::profiles::{self, NameError, Profile};
 use crate::tray::{Action as TrayAction, Tray};
 use crate::window_style;
 use crate::worker::{Command, Event, MonitorState, Worker, WorkerHandle};
@@ -98,7 +99,8 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     // monitor IDs), so callbacks can send commands by monitor ID.
     let cards = Rc::new(RefCell::new(Cards::default()));
 
-    connect_callbacks(&window, &worker, &cards);
+    connect_callbacks(&window, &worker, &cards, &settings, &tray, &model);
+    sync_profiles(&window, &settings, &tray);
 
     let state = Rc::new(FlyoutState::default());
 
@@ -206,6 +208,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
+                    TrayAction::ApplyProfile(name) => {
+                        let index = settings
+                            .borrow()
+                            .config
+                            .profiles
+                            .iter()
+                            .position(|profile| same_profile_name(&profile.name, &name));
+                        if let Some(index) = index {
+                            apply_profile(
+                                index, &window, &model, &cards, &settings, &worker, &tray,
+                            );
+                        }
+                    }
                     TrayAction::SetAutostart(enabled) => {
                         if !settings.borrow_mut().set_autostart(enabled) {
                             tray.set_autostart(!enabled);
@@ -222,7 +237,10 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
 
             // Hotkeys work whether or not the flyout is open.
             while let Some(action) = hotkey_manager.poll() {
-                apply_hotkey(action, &model, &cards, &settings, &worker);
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                apply_hotkey(action, &window, &model, &cards, &settings, &worker, &tray);
             }
         });
     }
@@ -395,20 +413,34 @@ impl SingleInstance {
 }
 
 /// Wire every flyout callback to a command for the worker thread.
-fn connect_callbacks(window: &Flyout, worker: &Rc<WorkerHandle>, cards: &Rc<RefCell<Cards>>) {
+fn connect_callbacks(
+    window: &Flyout,
+    worker: &Rc<WorkerHandle>,
+    cards: &Rc<RefCell<Cards>>,
+    settings: &Rc<RefCell<Settings>>,
+    tray: &Rc<Tray>,
+    model: &Rc<VecModel<CardData>>,
+) {
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let weak = window.as_weak();
     window.on_brightness_changed(move |index, value| {
         if let Some(id) = card_id(&state, index) {
             let _ = handle.send(Command::SetBrightness {
                 id,
                 value: vcp_value(value),
             });
+            if let Some(window) = weak.upgrade() {
+                mark_profile_custom(&window, &profile_settings);
+            }
         }
     });
 
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let weak = window.as_weak();
     window.on_contrast_changed(move |index, value| {
         if let Some(id) = card_id(&state, index) {
             let _ = handle.send(Command::SetVcp {
@@ -416,11 +448,16 @@ fn connect_callbacks(window: &Flyout, worker: &Rc<WorkerHandle>, cards: &Rc<RefC
                 code: vcp::CONTRAST,
                 value: vcp_value(value),
             });
+            if let Some(window) = weak.upgrade() {
+                mark_profile_custom(&window, &profile_settings);
+            }
         }
     });
 
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let weak = window.as_weak();
     window.on_preset_selected(move |index, preset| {
         let selection = usize_index(index).and_then(|index| {
             let state = state.borrow();
@@ -434,11 +471,16 @@ fn connect_callbacks(window: &Flyout, worker: &Rc<WorkerHandle>, cards: &Rc<RefC
                 code: vcp::COLOR_PRESET,
                 value,
             });
+            if let Some(window) = weak.upgrade() {
+                mark_profile_custom(&window, &profile_settings);
+            }
         }
     });
 
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let weak = window.as_weak();
     window.on_gain_changed(move |index, channel, value| {
         let Some(index) = usize_index(index) else {
             return;
@@ -454,11 +496,300 @@ fn connect_callbacks(window: &Flyout, worker: &Rc<WorkerHandle>, cards: &Rc<RefC
                 .map(|card| controls::gain_commands(card, code, vcp_value(value)))
         };
         if let Some(commands) = commands {
+            let changed = !commands.is_empty();
             for command in commands {
                 let _ = handle.send(command);
             }
+            if changed && let Some(window) = weak.upgrade() {
+                mark_profile_custom(&window, &profile_settings);
+            }
         }
     });
+
+    let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let profile_tray = Rc::clone(tray);
+    let profile_model = Rc::clone(model);
+    let handle = Rc::clone(worker);
+    let weak = window.as_weak();
+    window.on_profile_selected(move |index| {
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        if let Some(window) = weak.upgrade() {
+            apply_profile(
+                index,
+                &window,
+                &profile_model,
+                &state,
+                &profile_settings,
+                &handle,
+                &profile_tray,
+            );
+        }
+    });
+
+    let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let profile_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_save_profile(move |name, include_colour, overwrite| {
+        if let Some(window) = weak.upgrade() {
+            save_profile_action(
+                &window,
+                name.as_str(),
+                include_colour,
+                overwrite,
+                &state,
+                &profile_settings,
+                &profile_tray,
+            );
+        }
+    });
+
+    let profile_settings = Rc::clone(settings);
+    let profile_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_rename_profile(move |name| {
+        if let Some(window) = weak.upgrade() {
+            rename_profile_action(&window, name.as_str(), &profile_settings, &profile_tray);
+        }
+    });
+
+    let profile_settings = Rc::clone(settings);
+    let profile_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_delete_profile(move || {
+        if let Some(window) = weak.upgrade() {
+            delete_profile_action(&window, &profile_settings, &profile_tray);
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_profile_panel_opened(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_profile_error("".into());
+            window.set_profile_save_confirm(false);
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_profile_panel_closed(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_profile_error("".into());
+            window.set_profile_save_confirm(false);
+        }
+    });
+}
+
+/// Whether two profile names are the same, ignoring surrounding space and case.
+fn same_profile_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+/// Send the profile list and the active name to the flyout and the tray menu.
+fn sync_profiles(window: &Flyout, settings: &RefCell<Settings>, tray: &Tray) {
+    let (names, active, label) = {
+        let settings = settings.borrow();
+        let names = settings
+            .config
+            .profiles
+            .iter()
+            .map(|profile| SharedString::from(profile.name.as_str()))
+            .collect::<Vec<_>>();
+        let active = settings
+            .active_profile()
+            .map(SharedString::from)
+            .unwrap_or_default();
+        (names, active, settings.profile_label())
+    };
+
+    window.set_profiles(ModelRc::from(Rc::new(VecModel::from(names))));
+    window.set_active_profile(active);
+    window.set_profile_label(label.as_str().into());
+
+    let settings = settings.borrow();
+    if let Err(error) = tray.set_profiles(
+        &settings.config.profiles,
+        settings.config.settings.active_profile.as_deref(),
+    ) {
+        eprintln!("lumenix: cannot update the Profiles menu: {error}");
+    }
+}
+
+/// Mark the header as "Custom" after a manual change.
+fn mark_profile_custom(window: &Flyout, settings: &RefCell<Settings>) {
+    let label = {
+        let mut settings = settings.borrow_mut();
+        settings.mark_profile_custom();
+        settings.profile_label()
+    };
+    window.set_profile_label(label.as_str().into());
+}
+
+/// Apply the profile at `index` to the monitors connected now.
+fn apply_profile(
+    index: usize,
+    window: &Flyout,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    tray: &Tray,
+) {
+    let profile = settings.borrow().config.profiles.get(index).cloned();
+    if let Some(profile) = profile {
+        apply_profile_value(&profile, window, model, cards, settings, worker, tray);
+    }
+}
+
+/// Queue a profile's writes, show its values on the cards and remember it.
+fn apply_profile_value(
+    profile: &Profile,
+    window: &Flyout,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    tray: &Tray,
+) {
+    let commands = {
+        let cards = cards.borrow();
+        profiles::commands(profile, &cards.states)
+    };
+
+    for command in &commands {
+        let _ = worker.send(command.clone());
+    }
+
+    {
+        let mut cards = cards.borrow_mut();
+        cards.apply_commands(&commands);
+        set_all_rows(model, &cards);
+    }
+
+    settings
+        .borrow_mut()
+        .set_active_profile(Some(profile.name.clone()));
+    settings.borrow_mut().save_now();
+    sync_profiles(window, settings, tray);
+}
+
+/// Save the current monitor values under `name`.
+///
+/// `overwrite` confirms replacing a profile whose name already exists.
+fn save_profile(
+    config: &mut Config,
+    monitors: &[MonitorState],
+    name: &str,
+    include_colour: bool,
+    overwrite: bool,
+) -> Result<String, NameError> {
+    let existing: &[Profile] = if overwrite { &[] } else { &config.profiles };
+    let name = profiles::validate_name(name, existing)?;
+    let profile = profiles::capture(name.clone(), include_colour, monitors);
+    profiles::upsert(&mut config.profiles, profile);
+    config.settings.active_profile = Some(name.clone());
+    Ok(name)
+}
+
+/// The flyout's Save callback.
+fn save_profile_action(
+    window: &Flyout,
+    name: &str,
+    include_colour: bool,
+    overwrite: bool,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    tray: &Tray,
+) {
+    let result = {
+        let cards = cards.borrow();
+        let mut settings = settings.borrow_mut();
+        save_profile(
+            &mut settings.config,
+            &cards.states,
+            name,
+            include_colour,
+            overwrite,
+        )
+    };
+
+    match result {
+        Ok(name) => {
+            settings.borrow_mut().set_active_profile(Some(name));
+            settings.borrow_mut().save_now();
+            window.set_profile_error("".into());
+            window.set_profile_save_confirm(false);
+            window.set_profile_panel(0);
+            sync_profiles(window, settings, tray);
+        }
+        Err(NameError::Duplicate) if !overwrite => {
+            window.set_profile_error(NameError::Duplicate.to_string().into());
+            window.set_profile_save_confirm(true);
+        }
+        Err(error) => {
+            window.set_profile_error(error.to_string().into());
+            window.set_profile_save_confirm(false);
+        }
+    }
+}
+
+/// Rename the active profile, keeping its place in the list.
+fn rename_active_profile(config: &mut Config, new_name: &str) -> Result<(), NameError> {
+    let active = config
+        .settings
+        .active_profile
+        .clone()
+        .ok_or(NameError::NotFound)?;
+    profiles::rename(&mut config.profiles, &active, new_name)?;
+    config.settings.active_profile = Some(new_name.trim().to_owned());
+    Ok(())
+}
+
+/// The flyout's Rename callback.
+fn rename_profile_action(window: &Flyout, name: &str, settings: &RefCell<Settings>, tray: &Tray) {
+    let result = {
+        let mut settings = settings.borrow_mut();
+        rename_active_profile(&mut settings.config, name)
+    };
+
+    match result {
+        Ok(()) => {
+            settings.borrow_mut().save_now();
+            window.set_profile_error("".into());
+            window.set_profile_panel(0);
+            sync_profiles(window, settings, tray);
+        }
+        Err(error) => {
+            window.set_profile_error(error.to_string().into());
+        }
+    }
+}
+
+/// Remove the active profile.
+fn delete_active_profile(config: &mut Config) -> bool {
+    let Some(active) = config.settings.active_profile.take() else {
+        return false;
+    };
+    profiles::remove(&mut config.profiles, &active)
+}
+
+/// The flyout's Delete callback.
+fn delete_profile_action(window: &Flyout, settings: &RefCell<Settings>, tray: &Tray) {
+    let removed = {
+        let mut settings = settings.borrow_mut();
+        delete_active_profile(&mut settings.config)
+    };
+
+    if removed {
+        settings.borrow_mut().save_now();
+        window.set_profile_error("".into());
+        window.set_profile_panel(0);
+        sync_profiles(window, settings, tray);
+    } else {
+        window.set_profile_error(NameError::NotFound.to_string().into());
+    }
 }
 
 /// The monitor ID of the card at a flyout row, if that row still exists.
@@ -493,6 +824,8 @@ fn vcp_value(value: i32) -> u16 {
 struct Cards {
     data: Vec<Card>,
     errors: Vec<Option<CardError>>,
+    /// The worker's latest state, kept current for capture and profile writes.
+    states: Vec<MonitorState>,
 }
 
 impl Cards {
@@ -500,12 +833,59 @@ impl Cards {
     fn from_states(states: &[MonitorState]) -> Self {
         let data: Vec<Card> = states.iter().map(controls::card).collect();
         let errors = vec![None; data.len()];
-        Self { data, errors }
+        Self {
+            data,
+            errors,
+            states: states.to_vec(),
+        }
     }
 
     /// The row of the monitor with this ID, if it is still shown.
     fn row(&self, id: &MonitorId) -> Option<usize> {
         self.data.iter().position(|card| &card.id == id)
+    }
+
+    /// Remember a value the worker reported for a monitor.
+    fn set_state_value(&mut self, id: &MonitorId, code: VcpCode, value: VcpValue) {
+        let Some(state) = self.states.iter_mut().find(|state| &state.info.id == id) else {
+            return;
+        };
+        if code == vcp::BRIGHTNESS {
+            state.brightness = Some(value);
+        } else {
+            state.values.insert(code, value);
+        }
+    }
+
+    /// Show the values a profile just wrote, before the worker reads them back.
+    fn apply_commands(&mut self, commands: &[Command]) {
+        for command in commands {
+            match command {
+                Command::SetBrightness { id, value } => {
+                    if let Some(state) = self.states.iter_mut().find(|state| &state.info.id == id)
+                        && let Some(brightness) = &mut state.brightness
+                    {
+                        brightness.current = *value;
+                    }
+                    if let Some(card) = self.data.iter_mut().find(|card| &card.id == id)
+                        && let Some(brightness) = &mut card.brightness
+                    {
+                        brightness.current = *value;
+                    }
+                }
+                Command::SetVcp { id, code, value } => {
+                    if let Some(state) = self.states.iter_mut().find(|state| &state.info.id == id)
+                        && let Some(saved) = state.values.get_mut(code)
+                    {
+                        saved.current = *value;
+                    }
+                    if let Some(card) = self.data.iter_mut().find(|card| &card.id == id) {
+                        set_card_value(card, *code, *value);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The current error text for a row, which may have expired.
@@ -532,6 +912,39 @@ impl Cards {
     }
 }
 
+/// Set one control on a card to a value a profile just wrote.
+fn set_card_value(card: &mut Card, code: VcpCode, value: u16) {
+    match code {
+        vcp::BRIGHTNESS => {
+            if let Some(brightness) = &mut card.brightness {
+                brightness.current = value;
+            }
+        }
+        vcp::CONTRAST => {
+            if let Some(contrast) = &mut card.contrast {
+                contrast.current = value;
+            }
+        }
+        vcp::COLOR_PRESET => {
+            card.preset = Some(value);
+            card.gains_enabled = value == vcp::PRESET_USER_1;
+        }
+        vcp::RED_GAIN => set_gain_current(card, 0, value),
+        vcp::GREEN_GAIN => set_gain_current(card, 1, value),
+        vcp::BLUE_GAIN => set_gain_current(card, 2, value),
+        _ => {}
+    }
+}
+
+/// Set one RGB gain channel, when the card shows all three.
+fn set_gain_current(card: &mut Card, channel: usize, value: u16) {
+    if let Some(gains) = &mut card.gains
+        && let Some(gain) = gains.get_mut(channel)
+    {
+        gain.current = value;
+    }
+}
+
 /// An error shown under one card until `until`.
 #[derive(Debug, Clone)]
 struct CardError {
@@ -544,6 +957,8 @@ struct CardError {
 struct Settings {
     config: Config,
     save: SaveDebounce,
+    /// Whether the current values no longer match the active profile.
+    profile_changed: bool,
 }
 
 impl Settings {
@@ -552,6 +967,7 @@ impl Settings {
         let mut settings = Self {
             config: config::load(),
             save: SaveDebounce::default(),
+            profile_changed: false,
         };
         let enabled = autostart::is_enabled();
         if settings.config.settings.autostart != enabled {
@@ -559,6 +975,38 @@ impl Settings {
             settings.save_now();
         }
         settings
+    }
+
+    /// The active profile's name, when it still exists in the list.
+    fn active_profile(&self) -> Option<&str> {
+        let name = self.config.settings.active_profile.as_deref()?;
+        self.config
+            .profiles
+            .iter()
+            .find(|profile| same_profile_name(&profile.name, name))
+            .map(|profile| profile.name.as_str())
+    }
+
+    /// The header label: "Custom" after a manual change, else the active name.
+    fn profile_label(&self) -> String {
+        match self.active_profile() {
+            Some(_) if self.profile_changed => "Custom".to_owned(),
+            Some(name) => name.to_owned(),
+            None => "No profile".to_owned(),
+        }
+    }
+
+    /// Mark the values as manually changed, keeping the profile for "next".
+    fn mark_profile_custom(&mut self) {
+        if self.active_profile().is_some() {
+            self.profile_changed = true;
+        }
+    }
+
+    /// Remember the profile whose values are showing, and clear "Custom".
+    fn set_active_profile(&mut self, name: Option<String>) {
+        self.config.settings.active_profile = name;
+        self.profile_changed = false;
     }
 
     /// Remember a value from the worker and restart the save delay.
@@ -620,6 +1068,7 @@ fn drain_events(
             }
             Event::Value { id, code, value } => {
                 settings.borrow_mut().remember(&id, code, value.current);
+                cards.set_state_value(&id, code, value);
                 let Some(row) = cards.row(&id) else {
                     continue;
                 };
@@ -647,20 +1096,34 @@ fn drain_events(
 /// Run one global hotkey action, whether the flyout is shown or hidden.
 fn apply_hotkey(
     action: HotkeyAction,
+    window: &Flyout,
     model: &VecModel<CardData>,
     cards: &RefCell<Cards>,
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
+    tray: &Tray,
 ) {
     match action {
         HotkeyAction::BrightnessUp => {
             step_all_brightness(hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
+            mark_profile_custom(window, settings);
         }
         HotkeyAction::BrightnessDown => {
             step_all_brightness(-hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
+            mark_profile_custom(window, settings);
         }
         HotkeyAction::NextProfile => {
-            // M4 wave 2: profiles UI wires this up.
+            let next = {
+                let settings = settings.borrow();
+                profiles::next(
+                    &settings.config.profiles,
+                    settings.config.settings.active_profile.as_deref(),
+                )
+                .cloned()
+            };
+            if let Some(profile) = next {
+                apply_profile_value(&profile, window, model, cards, settings, worker, tray);
+            }
         }
     }
 }
@@ -795,8 +1258,13 @@ fn error_message(code: VcpCode, error: &MonitorError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::config::MonitorValues;
     use crate::controls::Preset;
+    use crate::monitors::caps::{self, Capabilities};
+    use crate::monitors::fake::{FakeMonitor, MSI_MP251_CAPS};
 
     fn value(current: u16, max: u16) -> VcpValue {
         VcpValue { current, max }
@@ -848,6 +1316,40 @@ mod tests {
             preset: None,
             gains: None,
             gains_enabled: false,
+        }
+    }
+
+    fn msi_id() -> MonitorId {
+        FakeMonitor::msi_mp251().info.id
+    }
+
+    fn msi_caps() -> Capabilities {
+        match caps::parse(MSI_MP251_CAPS) {
+            Ok(caps) => caps,
+            Err(error) => panic!("the MSI capabilities fixture should parse: {error}"),
+        }
+    }
+
+    fn msi_state() -> MonitorState {
+        MonitorState {
+            info: FakeMonitor::msi_mp251().info,
+            brightness: Some(value(50, 100)),
+            caps: Some(msi_caps()),
+            values: BTreeMap::from([
+                (vcp::CONTRAST, value(70, 100)),
+                (vcp::COLOR_PRESET, value(0x05, 0x0B)),
+                (vcp::RED_GAIN, value(50, 100)),
+                (vcp::GREEN_GAIN, value(50, 100)),
+                (vcp::BLUE_GAIN, value(50, 100)),
+            ]),
+        }
+    }
+
+    fn profile(name: &str, include_colour: bool, values: MonitorValues) -> Profile {
+        Profile {
+            name: name.into(),
+            include_colour,
+            monitors: BTreeMap::from([(msi_id().0, values)]),
         }
     }
 
@@ -943,6 +1445,160 @@ mod tests {
         assert_eq!(
             error_message(vcp::BRIGHTNESS, &MonitorError::NotFound(id)),
             "Monitor disconnected"
+        );
+    }
+
+    #[test]
+    fn save_profile_captures_values_and_makes_it_active() {
+        let mut config = Config::default();
+
+        assert!(save_profile(&mut config, &[msi_state()], "  Evening ", false, false).is_ok());
+
+        assert_eq!(config.profiles.len(), 1);
+        let saved = &config.profiles[0];
+        assert_eq!(saved.name, "Evening");
+        assert!(!saved.include_colour);
+        assert_eq!(
+            saved
+                .monitors
+                .get(&msi_id().0)
+                .and_then(|values| values.brightness),
+            Some(50)
+        );
+        assert_eq!(
+            saved
+                .monitors
+                .get(&msi_id().0)
+                .and_then(|values| values.contrast),
+            None
+        );
+        assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
+    }
+
+    #[test]
+    fn save_profile_rejects_a_duplicate_until_replace_is_confirmed() {
+        let mut config = Config::default();
+        assert!(save_profile(&mut config, &[msi_state()], "Day", false, false).is_ok());
+
+        assert_eq!(
+            save_profile(&mut config, &[msi_state()], "day", true, false),
+            Err(NameError::Duplicate)
+        );
+        assert_eq!(config.profiles.len(), 1);
+
+        assert!(save_profile(&mut config, &[msi_state()], "day", true, true).is_ok());
+        assert_eq!(config.profiles.len(), 1);
+        let saved = &config.profiles[0];
+        assert_eq!(saved.name, "day");
+        assert!(saved.include_colour);
+        assert_eq!(
+            saved
+                .monitors
+                .get(&msi_id().0)
+                .and_then(|values| values.contrast),
+            Some(70)
+        );
+        assert_eq!(config.settings.active_profile.as_deref(), Some("day"));
+    }
+
+    #[test]
+    fn rename_and_delete_keep_the_active_profile_in_step() {
+        let mut config = Config::default();
+        assert!(save_profile(&mut config, &[msi_state()], "Day", false, false).is_ok());
+        assert!(save_profile(&mut config, &[msi_state()], "Night", false, false).is_ok());
+
+        assert!(rename_active_profile(&mut config, "  Evening ").is_ok());
+        assert_eq!(
+            config
+                .profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Day", "Evening"]
+        );
+        assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
+
+        assert!(delete_active_profile(&mut config));
+        assert_eq!(
+            config
+                .profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Day"]
+        );
+        assert_eq!(config.settings.active_profile, None);
+        assert!(!delete_active_profile(&mut config));
+    }
+
+    #[test]
+    fn the_header_shows_custom_after_a_manual_change() {
+        let mut settings = Settings {
+            config: Config::default(),
+            save: SaveDebounce::default(),
+            profile_changed: false,
+        };
+
+        assert_eq!(settings.profile_label(), "No profile");
+
+        assert!(save_profile(&mut settings.config, &[msi_state()], "Day", false, false).is_ok());
+        assert_eq!(settings.profile_label(), "Day");
+
+        settings.mark_profile_custom();
+        assert_eq!(settings.profile_label(), "Custom");
+
+        // The profile stays remembered, so "next" still starts from it.
+        assert_eq!(settings.active_profile(), Some("Day"));
+
+        // Saving or applying a profile clears "Custom".
+        settings.set_active_profile(Some("Day".into()));
+        assert_eq!(settings.profile_label(), "Day");
+
+        settings.set_active_profile(None);
+        assert_eq!(settings.profile_label(), "No profile");
+
+        // A name that is no longer in the list is not treated as active.
+        settings.config.settings.active_profile = Some("Gone".into());
+        assert_eq!(settings.active_profile(), None);
+        assert_eq!(settings.profile_label(), "No profile");
+    }
+
+    #[test]
+    fn applying_a_profile_updates_the_cards_and_the_worker_state() {
+        let mut cards = Cards::from_states(&[msi_state()]);
+        let profile = profile(
+            "Gaming",
+            true,
+            MonitorValues {
+                brightness: Some(40),
+                contrast: Some(60),
+                preset: Some(vcp::PRESET_USER_1),
+                red: Some(10),
+                green: Some(20),
+                blue: Some(30),
+            },
+        );
+        let commands = profiles::commands(&profile, &cards.states);
+        assert!(!commands.is_empty());
+
+        cards.apply_commands(&commands);
+
+        let card = &cards.data[0];
+        assert_eq!(card.brightness, Some(value(40, 100)));
+        assert_eq!(card.contrast, Some(value(60, 100)));
+        assert_eq!(card.preset, Some(vcp::PRESET_USER_1));
+        assert!(card.gains_enabled);
+        assert_eq!(
+            card.gains,
+            Some([value(10, 100), value(20, 100), value(30, 100)])
+        );
+
+        let state = &cards.states[0];
+        assert_eq!(state.brightness, Some(value(40, 100)));
+        assert_eq!(state.values.get(&vcp::CONTRAST), Some(&value(60, 100)));
+        assert_eq!(
+            state.values.get(&vcp::COLOR_PRESET),
+            Some(&value(vcp::PRESET_USER_1, 0x0B))
         );
     }
 
