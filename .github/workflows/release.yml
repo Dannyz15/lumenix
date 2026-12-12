@@ -1,4 +1,6 @@
 name: Release
+# Shown in the Actions list instead of the commit message, e.g. "Release v0.2.0-rc1".
+run-name: Release ${{ github.ref_name }}
 
 # Builds the Windows installers when a version tag is pushed (v1.2.3 or
 # v1.2.3-rc1) and publishes them as a GitHub Release. Publishing runs in the
