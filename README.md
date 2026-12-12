@@ -20,6 +20,25 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry. The only network call is the update check, and you can turn it off.
 
+## Download
+
+Get the latest installer from [Releases](https://github.com/Dannyz15/lumenix/releases/latest):
+
+- **`lumenix_<version>_x64-setup.exe`** (recommended): installs for your user only, no admin needed.
+- **`lumenix_<version>_x64_en-US.msi`**: the same app as a Windows Installer package.
+
+Lumenix isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info → Run anyway** if you trust the download, and check it first:
+
+```powershell
+# Compare with SHA256SUMS.txt from the same release
+Get-FileHash .\lumenix_<version>_x64-setup.exe -Algorithm SHA256
+
+# Verify the build provenance (needs the GitHub CLI)
+gh attestation verify .\lumenix_<version>_x64-setup.exe --repo Dannyz15/lumenix
+```
+
+Uninstall from **Settings → Apps**. The uninstaller also removes the "Start with Windows" entry.
+
 ## Requirements
 
 - Windows 10 or 11
