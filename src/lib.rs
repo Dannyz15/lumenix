@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod cli;
 pub mod config;
 pub mod controls;
+pub mod hotkeys;
 pub mod monitors;
 pub mod profiles;
 pub mod tray;

@@ -86,6 +86,9 @@ pub struct Config {
     /// App settings.
     #[serde(default)]
     pub settings: Settings,
+    /// Global hotkey strings.
+    #[serde(default)]
+    pub hotkeys: HotkeyConfig,
     /// Remembered display values, keyed by [`MonitorId`] text.
     #[serde(default)]
     pub monitors: BTreeMap<String, MonitorValues>,
@@ -103,6 +106,7 @@ impl Default for Config {
         Self {
             version: VERSION,
             settings: Settings::default(),
+            hotkeys: HotkeyConfig::default(),
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
         }
@@ -151,6 +155,28 @@ impl Default for Settings {
             autostart: false,
             start_hidden: true,
             active_profile: None,
+        }
+    }
+}
+
+/// Global hotkey strings. An empty string turns that hotkey off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    /// Raise the brightness of every screen by 10.
+    pub brightness_up: String,
+    /// Lower the brightness of every screen by 10.
+    pub brightness_down: String,
+    /// Apply the next saved profile.
+    pub next_profile: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            brightness_up: "Ctrl+Alt+Up".to_owned(),
+            brightness_down: "Ctrl+Alt+Down".to_owned(),
+            next_profile: "Ctrl+Alt+P".to_owned(),
         }
     }
 }
@@ -315,6 +341,8 @@ mod tests {
         let mut config = Config::default();
         config.settings.autostart = true;
         config.settings.start_hidden = false;
+        config.hotkeys.brightness_up = "Ctrl+Shift+F9".to_owned();
+        config.hotkeys.next_profile = String::new();
         config.remember(&id, vcp::BRIGHTNESS, 45);
         config.remember(&id, vcp::CONTRAST, 80);
         config.remember(&id, vcp::COLOR_PRESET, 0x0B);
@@ -466,7 +494,63 @@ contrast = 80
         assert_eq!(config.version, VERSION);
         assert!(!config.settings.autostart);
         assert!(config.settings.start_hidden);
+        assert_eq!(config.hotkeys, HotkeyConfig::default());
         assert!(!path.with_extension("toml.bad").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn hotkey_defaults_are_the_documented_keys() {
+        let hotkeys = Config::default().hotkeys;
+
+        assert_eq!(hotkeys.brightness_up, "Ctrl+Alt+Up");
+        assert_eq!(hotkeys.brightness_down, "Ctrl+Alt+Down");
+        assert_eq!(hotkeys.next_profile, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn an_old_file_without_hotkeys_gets_the_defaults() -> TestResult {
+        let dir = TempDir::new("old-file")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+start_hidden = false
+
+[monitors.'DISPLAY\CND60D2\TEST']
+brightness = 40
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config.hotkeys, HotkeyConfig::default());
+        assert!(config.settings.autostart);
+        assert!(!config.settings.start_hidden);
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_hotkey_table_uses_defaults_for_missing_keys() -> TestResult {
+        let dir = TempDir::new("partial-hotkeys")?;
+        let path = dir.config_path();
+        fs::write(&path, "[hotkeys]\nbrightness_up = \"\"\n")?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config.hotkeys.brightness_up, "");
+        assert_eq!(
+            config.hotkeys.brightness_down,
+            HotkeyConfig::default().brightness_down
+        );
+        assert_eq!(
+            config.hotkeys.next_profile,
+            HotkeyConfig::default().next_profile
+        );
         Ok(())
     }
 

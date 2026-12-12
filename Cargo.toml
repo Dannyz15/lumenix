@@ -37,6 +37,10 @@ raw-window-handle = "0.6"
 # also gives us the icon rectangle used to place the flyout above it. Lumenix
 # is Windows only, so the Linux/BSD libappindicator backend is not needed.
 tray-icon = { version = "0.28", default-features = false }
+# Global hotkeys for brightness and profiles. It uses RegisterHotKey, so there
+# is no keyboard hook and no keystroke is read or logged. From the same Tauri
+# project as tray-icon; licensed MIT OR Apache-2.0.
+global-hotkey = "0.11"
 # Decodes the embedded .ico files into the RGBA pixels that tray-icon accepts.
 ico = "0.6"
 windows = { version = "0.62", features = [
