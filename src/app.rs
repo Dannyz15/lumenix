@@ -25,7 +25,7 @@ use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::profiles::{self, NameError, Profile};
 use crate::tray::{Action as TrayAction, Tray};
-use crate::updater::{self, AvailableUpdate, CheckResult};
+use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
 use crate::window_style;
 use crate::worker::{Command, Event, MonitorState, Worker, WorkerHandle};
 
@@ -43,6 +43,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 /// How long an error stays on a monitor card.
 const ERROR_DURATION: Duration = Duration::from_secs(3);
+
+/// How long "Lumenix is up to date" and other update status lines stay visible.
+const UPDATE_MESSAGE_DURATION: Duration = Duration::from_secs(4);
 
 /// How often to retry styling the flyout until Slint has created its window.
 const STYLE_RETRY_INTERVAL: Duration = Duration::from_millis(10);
@@ -101,11 +104,12 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     // monitor IDs), so callbacks can send commands by monitor ID.
     let cards = Rc::new(RefCell::new(Cards::default()));
 
-    connect_callbacks(&window, &worker, &cards, &settings, &tray, &model);
-    sync_profiles(&window, &settings, &tray);
-
     let state = Rc::new(FlyoutState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
+    window.set_update_check_automatic(settings.borrow().config.updates.check_automatically);
+
+    connect_callbacks(&window, &worker, &cards, &settings, &tray, &model, &updates);
+    sync_profiles(&window, &settings, &tray);
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -121,15 +125,21 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
 
     let timer = Timer::default();
     {
+        let weak = window.as_weak();
         let worker = Rc::clone(&worker);
         let model = Rc::clone(&model);
         let cards = Rc::clone(&cards);
         let settings = Rc::clone(&settings);
+        let tray = Rc::clone(&tray);
         let updates = Rc::clone(&updates);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings);
             settings.borrow_mut().save_when_due();
-            updates.borrow_mut().poll(&mut settings.borrow_mut());
+            if let Some(window) = weak.upgrade() {
+                updates
+                    .borrow_mut()
+                    .poll(&window, &tray, &mut settings.borrow_mut());
+            }
         });
     }
 
@@ -195,6 +205,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let cards = Rc::clone(&cards);
         let worker = Rc::clone(&worker);
         let hotkey_manager = Rc::clone(&hotkey_manager);
+        let updates = Rc::clone(&updates);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
                 let Some(window) = weak.upgrade() else {
@@ -212,6 +223,22 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         if let Err(error) = show_flyout(&window, &state, &style_timer) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
+                    }
+                    TrayAction::CheckForUpdates => {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                            eprintln!("lumenix: cannot show the flyout: {error}");
+                        }
+                        let mut updates = updates.borrow_mut();
+                        updates.start_check(&mut settings.borrow_mut(), true);
+                        updates.sync(&window, &tray);
+                    }
+                    TrayAction::InstallUpdate => {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                            eprintln!("lumenix: cannot show the flyout: {error}");
+                        }
+                        let mut updates = updates.borrow_mut();
+                        updates.install();
+                        updates.sync(&window, &tray);
                     }
                     TrayAction::ApplyProfile(name) => {
                         let index = settings
@@ -425,6 +452,7 @@ fn connect_callbacks(
     settings: &Rc<RefCell<Settings>>,
     tray: &Rc<Tray>,
     model: &Rc<VecModel<CardData>>,
+    updates: &Rc<RefCell<UpdateCheck>>,
 ) {
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
@@ -585,6 +613,90 @@ fn connect_callbacks(
             window.set_profile_save_confirm(false);
         }
     });
+
+    let update_state = Rc::clone(updates);
+    let update_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_install_update(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut updates = update_state.borrow_mut();
+            updates.install();
+            updates.sync(&window, &update_tray);
+        }
+    });
+
+    let update_state = Rc::clone(updates);
+    let update_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_later_update(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut updates = update_state.borrow_mut();
+            updates.later();
+            updates.sync(&window, &update_tray);
+        }
+    });
+
+    let update_state = Rc::clone(updates);
+    let update_settings = Rc::clone(settings);
+    let update_tray = Rc::clone(tray);
+    let weak = window.as_weak();
+    window.on_skip_update(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut updates = update_state.borrow_mut();
+            updates.skip(&mut update_settings.borrow_mut());
+            updates.sync(&window, &update_tray);
+        }
+    });
+
+    let update_state = Rc::clone(updates);
+    window.on_open_release_notes(move || {
+        if let Some(url) = update_state.borrow().release_url() {
+            open_in_browser(&url);
+        }
+    });
+
+    let update_settings = Rc::clone(settings);
+    window.on_update_check_toggled(move |enabled| {
+        let mut settings = update_settings.borrow_mut();
+        settings.config.updates.check_automatically = enabled;
+        settings.save_now();
+    });
+}
+
+/// Open a URL in the user's default browser.
+#[cfg(windows)]
+fn open_in_browser(url: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    let url = HSTRING::from(url);
+    // SAFETY: `url` is a valid null-terminated string that lives for the call,
+    // and the operation and the optional parameters are static or null. The
+    // returned handle is only compared, never used or closed.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &url,
+            None::<&PCWSTR>,
+            None::<&PCWSTR>,
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value above 32 on success.
+    if result.0 as isize <= 32 {
+        eprintln!(
+            "lumenix: cannot open {url:?}: ShellExecuteW returned {}",
+            result.0 as isize
+        );
+    }
+}
+
+/// There is no browser to open outside Windows.
+#[cfg(not(windows))]
+fn open_in_browser(url: &str) {
+    eprintln!("lumenix: open {url} in a browser");
 }
 
 /// Whether two profile names are the same, ignoring surrounding space and case.
@@ -1070,27 +1182,136 @@ impl Settings {
     }
 }
 
-/// The update check: once at startup, then every 24 hours.
+/// How the install is progressing, for the notice text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum InstallStage {
+    #[default]
+    Idle,
+    Downloading,
+    Installing,
+}
+
+/// The update notice's small state machine.
 ///
-/// The request runs on its own thread (see [`updater::check_in_background`]),
-/// so this only starts it and collects the result from the existing timer. The
-/// update notice and the Install button arrive with the flyout UI in wave 2;
-/// until then the newest [`AvailableUpdate`] is kept here and reported on stderr.
+/// Kept apart from the background threads so "Later", "Skip" and the install
+/// text can be tested without a network or a window.
+#[derive(Debug, Default)]
+struct Notice {
+    /// The version from the last check, with any `v` prefix removed.
+    version: Option<String>,
+    /// The version hidden by "Later" until the next check.
+    later: Option<String>,
+    stage: InstallStage,
+    error: Option<String>,
+}
+
+impl Notice {
+    /// The version the flyout should offer, or `None` after "Later".
+    fn visible_version(&self) -> Option<&str> {
+        let version = self.version.as_deref()?;
+        (self.later.as_deref() != Some(version)).then_some(version)
+    }
+
+    /// Show a version found by a new check.
+    fn show(&mut self, version: &str) {
+        self.version = Some(version.trim().trim_start_matches('v').to_owned());
+        self.later = None;
+        self.stage = InstallStage::Idle;
+        self.error = None;
+    }
+
+    /// Hide the notice and forget the update.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Hide this version until the next check.
+    fn later(&mut self) {
+        self.later = self.version.clone();
+    }
+
+    /// Whether the update is downloading or installing.
+    fn busy(&self) -> bool {
+        self.stage != InstallStage::Idle
+    }
+
+    /// The line shown while the install is busy.
+    fn status(&self) -> &'static str {
+        match self.stage {
+            InstallStage::Idle => "",
+            InstallStage::Downloading => "Downloading…",
+            InstallStage::Installing => "Installing…",
+        }
+    }
+}
+
+/// A one-line message with a deadline, e.g. "Lumenix is up to date".
+#[derive(Debug)]
+struct UpdateMessage {
+    text: String,
+    error: bool,
+    until: Instant,
+}
+
+/// The update check and install: once at startup, then every 24 hours.
+///
+/// Both the request and the install run on their own threads (see
+/// [`updater::check_in_background`] and [`updater::install_in_background`]), so
+/// this only starts them and collects their results from the existing timer.
 #[derive(Debug, Default)]
 struct UpdateCheck {
     /// The check that is running, if any.
     receiver: Option<Receiver<CheckResult>>,
-    /// The newest update found, waiting for the wave 2 UI.
+    /// The check was started by "Check for updates", so report its outcome.
+    manual: bool,
+    /// The newest update found, ready to install.
     available: Option<AvailableUpdate>,
+    /// The install that is running, if any.
+    install: Option<Receiver<InstallEvent>>,
+    /// What the flyout notice should show.
+    notice: Notice,
+    /// A short status line such as "Lumenix is up to date".
+    message: Option<UpdateMessage>,
 }
 
 impl UpdateCheck {
-    /// Collect a finished check and start a new one when it is due.
-    fn poll(&mut self, settings: &mut Settings) {
-        self.collect();
-        if self.receiver.is_some()
-            || !updater::is_due(&settings.config.updates, updater::now_unix())
+    /// Collect background work, start a scheduled check when due, and copy the
+    /// state to the flyout and the tray menu.
+    fn poll(&mut self, window: &Flyout, tray: &Tray, settings: &mut Settings) {
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|message| message.until <= Instant::now())
         {
+            self.message = None;
+        }
+
+        self.collect_check(tray, settings);
+        self.collect_install();
+
+        if self.receiver.is_none()
+            && self.install.is_none()
+            && updater::is_due(&settings.config.updates, updater::now_unix())
+        {
+            self.start_check(settings, false);
+        }
+
+        self.sync(window, tray);
+    }
+
+    /// Start a check now, even when automatic checks are off.
+    fn start_check(&mut self, settings: &mut Settings, manual: bool) {
+        if self.install.is_some() {
+            if manual {
+                self.show_message("An update is already installing", false);
+            }
+            return;
+        }
+        if self.receiver.is_some() {
+            self.manual |= manual;
+            if manual {
+                self.show_message("Checking for updates…", false);
+            }
             return;
         }
 
@@ -1106,15 +1327,38 @@ impl UpdateCheck {
             endpoint.as_deref().unwrap_or(updater::DEFAULT_ENDPOINT),
             skipped.as_deref(),
         ));
+        self.manual = manual;
+        if manual {
+            self.show_message("Checking for updates…", false);
+        }
     }
 
     /// Take the result of a running check, if it has one.
-    fn collect(&mut self) {
+    fn collect_check(&mut self, tray: &Tray, settings: &mut Settings) {
         let Some(receiver) = self.receiver.take() else {
             return;
         };
         match receiver.try_recv() {
-            Ok(Ok(Some(update))) => {
+            Ok(result) => {
+                let manual = std::mem::take(&mut self.manual);
+                self.handle_check(result, manual, settings);
+                self.sync_tray(tray);
+            }
+            Err(TryRecvError::Empty) => self.receiver = Some(receiver),
+            Err(TryRecvError::Disconnected) => {
+                let manual = std::mem::take(&mut self.manual);
+                eprintln!("lumenix: the update check stopped without a result");
+                if manual {
+                    self.show_message("Couldn't check for updates", true);
+                }
+            }
+        }
+    }
+
+    /// Apply one finished check.
+    fn handle_check(&mut self, result: CheckResult, manual: bool, settings: &mut Settings) {
+        match result {
+            Ok(Some(update)) => {
                 // Keep the log quiet when the same version is found again.
                 if self
                     .available
@@ -1123,16 +1367,154 @@ impl UpdateCheck {
                 {
                     eprintln!("lumenix: version {} is available", update.version);
                 }
+                // A newer release replaces the one the user skipped.
+                if clear_skipped_version(&mut settings.config) {
+                    settings.save_now();
+                }
+                self.notice.show(&update.version);
                 self.available = Some(update);
+                self.message = None;
             }
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => eprintln!("lumenix: update check failed: {error}"),
-            Err(TryRecvError::Empty) => self.receiver = Some(receiver),
-            Err(TryRecvError::Disconnected) => {
-                eprintln!("lumenix: the update check stopped without a result");
+            Ok(None) => {
+                self.available = None;
+                self.notice.clear();
+                if manual {
+                    self.show_message("Lumenix is up to date", false);
+                }
+            }
+            Err(error) => {
+                eprintln!("lumenix: update check failed: {error}");
+                if manual {
+                    self.show_message("Couldn't check for updates", true);
+                }
             }
         }
     }
+
+    /// Download and install the offered update after the user clicked Install.
+    fn install(&mut self) {
+        if self.install.is_some() {
+            return;
+        }
+        let Some(update) = self.available.clone() else {
+            return;
+        };
+        // A check that is still running must not replace the notice while the
+        // installer is busy.
+        self.receiver = None;
+        self.manual = false;
+        self.notice.error = None;
+        self.notice.later = None;
+        self.notice.stage = InstallStage::Downloading;
+        self.install = Some(updater::install_in_background(update));
+    }
+
+    /// Take every message from a running install.
+    fn collect_install(&mut self) {
+        let Some(receiver) = self.install.take() else {
+            return;
+        };
+        loop {
+            match receiver.try_recv() {
+                Ok(InstallEvent::Downloading) => self.notice.stage = InstallStage::Downloading,
+                Ok(InstallEvent::Installing) => self.notice.stage = InstallStage::Installing,
+                Ok(InstallEvent::Finished(Ok(()))) => {
+                    self.available = None;
+                    self.notice.clear();
+                    self.show_message("Update installed", false);
+                    return;
+                }
+                Ok(InstallEvent::Finished(Err(error))) => {
+                    self.notice.stage = InstallStage::Idle;
+                    self.notice.error = Some(error.clone());
+                    eprintln!("lumenix: update failed: {error}");
+                    return;
+                }
+                Err(TryRecvError::Empty) => {
+                    self.install = Some(receiver);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.notice.stage = InstallStage::Idle;
+                    self.notice.error = Some("the update stopped without a result".to_owned());
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Hide the notice until the next check.
+    fn later(&mut self) {
+        self.notice.later();
+    }
+
+    /// Remember the offered version as skipped and hide it.
+    fn skip(&mut self, settings: &mut Settings) {
+        let Some(version) = self.notice.version.clone() else {
+            return;
+        };
+        skip_version(&mut settings.config, &version);
+        settings.save_now();
+        self.available = None;
+        // Ignore a check that is already running, so it can't offer this
+        // version again before the next scheduled check.
+        self.receiver = None;
+        self.manual = false;
+        self.install = None;
+        self.notice.clear();
+        self.show_message("This version won't be offered again", false);
+    }
+
+    /// The release page for the offered version, for "What's new".
+    fn release_url(&self) -> Option<String> {
+        self.notice.version.as_deref().map(updater::release_url)
+    }
+
+    /// Copy the current state to the flyout and the tray menu.
+    fn sync(&self, window: &Flyout, tray: &Tray) {
+        let version = self.notice.visible_version();
+        window.set_update_available(version.is_some());
+        window.set_update_version(version.unwrap_or("").into());
+        window.set_update_busy(self.notice.busy());
+        window.set_update_status(self.notice.status().into());
+        window.set_update_error(self.notice.error.as_deref().unwrap_or("").into());
+        let (message, error) = self.message.as_ref().map_or(("", false), |message| {
+            (message.text.as_str(), message.error)
+        });
+        window.set_update_message(message.into());
+        window.set_update_message_error(error);
+        self.sync_tray(tray);
+    }
+
+    /// Keep the tray's install item in step with the available update.
+    fn sync_tray(&self, tray: &Tray) {
+        if let Err(error) = tray.set_update(
+            self.available
+                .as_ref()
+                .map(|update| update.version.as_str()),
+        ) {
+            eprintln!("lumenix: cannot update the update menu: {error}");
+        }
+    }
+
+    /// Show a short status line in the flyout.
+    fn show_message(&mut self, text: &str, error: bool) {
+        self.message = Some(UpdateMessage {
+            text: text.to_owned(),
+            error,
+            until: Instant::now() + UPDATE_MESSAGE_DURATION,
+        });
+    }
+}
+
+/// Set the version the user chose to skip.
+fn skip_version(config: &mut Config, version: &str) {
+    config.updates.skipped_version = Some(version.trim().trim_start_matches('v').to_owned());
+}
+
+/// Clear a skip once a different, newer release is offered.
+fn clear_skipped_version(config: &mut Config) -> bool {
+    config.updates.skipped_version.take().is_some()
 }
 
 /// Drain every event the worker has sent and update the card model.
@@ -1696,6 +2078,91 @@ mod tests {
         assert_eq!(
             state.values.get(&vcp::COLOR_PRESET),
             Some(&value(vcp::PRESET_USER_1, 0x0B))
+        );
+    }
+
+    #[test]
+    fn later_hides_the_notice_until_the_next_check() {
+        let mut notice = Notice::default();
+        notice.show("v0.2.0");
+
+        assert_eq!(notice.visible_version(), Some("0.2.0"));
+        notice.later();
+        assert_eq!(notice.visible_version(), None);
+
+        // The next check for the same version offers it again.
+        notice.show("0.2.0");
+        assert_eq!(notice.visible_version(), Some("0.2.0"));
+        assert_eq!(notice.later, None);
+    }
+
+    #[test]
+    fn the_notice_reports_downloading_and_installing() {
+        let mut notice = Notice::default();
+        notice.show("0.2.0");
+
+        assert!(!notice.busy());
+        assert_eq!(notice.status(), "");
+
+        notice.stage = InstallStage::Downloading;
+        assert!(notice.busy());
+        assert_eq!(notice.status(), "Downloading…");
+
+        notice.stage = InstallStage::Installing;
+        assert!(notice.busy());
+        assert_eq!(notice.status(), "Installing…");
+
+        notice.clear();
+        assert!(!notice.busy());
+        assert_eq!(notice.visible_version(), None);
+        assert_eq!(notice.status(), "");
+    }
+
+    #[test]
+    fn a_new_check_clears_the_previous_install_error() {
+        let mut notice = Notice::default();
+        notice.show("0.2.0");
+        notice.error = Some("network error".into());
+        notice.stage = InstallStage::Installing;
+
+        notice.show("0.2.1");
+
+        assert_eq!(notice.error, None);
+        assert_eq!(notice.stage, InstallStage::Idle);
+        assert_eq!(notice.visible_version(), Some("0.2.1"));
+    }
+
+    #[test]
+    fn skipping_a_version_remembers_it_without_the_v_prefix() {
+        let mut config = Config::default();
+
+        skip_version(&mut config, "v0.2.0");
+
+        assert_eq!(config.updates.skipped_version.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn a_newer_release_clears_a_skipped_version() {
+        let mut config = Config::default();
+        skip_version(&mut config, "v0.2.0");
+
+        assert!(clear_skipped_version(&mut config));
+        assert_eq!(config.updates.skipped_version, None);
+
+        // Nothing to clear on the next successful check.
+        assert!(!clear_skipped_version(&mut config));
+    }
+
+    #[test]
+    fn the_release_link_uses_the_offered_version() {
+        let mut update = UpdateCheck::default();
+        assert_eq!(update.release_url(), None);
+
+        update.notice.show("v0.2.0-rc2");
+
+        assert_eq!(
+            update.release_url().as_deref(),
+            Some("https://github.com/Dannyz15/lumenix/releases/tag/v0.2.0-rc2")
         );
     }
 
