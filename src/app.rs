@@ -10,6 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use slint::{
@@ -24,6 +25,7 @@ use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::profiles::{self, NameError, Profile};
 use crate::tray::{Action as TrayAction, Tray};
+use crate::updater::{self, AvailableUpdate, CheckResult};
 use crate::window_style;
 use crate::worker::{Command, Event, MonitorState, Worker, WorkerHandle};
 
@@ -103,6 +105,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     sync_profiles(&window, &settings, &tray);
 
     let state = Rc::new(FlyoutState::default());
+    let updates = Rc::new(RefCell::new(UpdateCheck::default()));
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -122,9 +125,11 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let model = Rc::clone(&model);
         let cards = Rc::clone(&cards);
         let settings = Rc::clone(&settings);
+        let updates = Rc::clone(&updates);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings);
             settings.borrow_mut().save_when_due();
+            updates.borrow_mut().poll(&mut settings.borrow_mut());
         });
     }
 
@@ -1061,6 +1066,71 @@ impl Settings {
     fn save_config(&self) {
         if let Err(error) = config::save(&self.config) {
             eprintln!("lumenix: cannot save the settings: {error}");
+        }
+    }
+}
+
+/// The update check: once at startup, then every 24 hours.
+///
+/// The request runs on its own thread (see [`updater::check_in_background`]),
+/// so this only starts it and collects the result from the existing timer. The
+/// update notice and the Install button arrive with the flyout UI in wave 2;
+/// until then the newest [`AvailableUpdate`] is kept here and reported on stderr.
+#[derive(Debug, Default)]
+struct UpdateCheck {
+    /// The check that is running, if any.
+    receiver: Option<Receiver<CheckResult>>,
+    /// The newest update found, waiting for the wave 2 UI.
+    available: Option<AvailableUpdate>,
+}
+
+impl UpdateCheck {
+    /// Collect a finished check and start a new one when it is due.
+    fn poll(&mut self, settings: &mut Settings) {
+        self.collect();
+        if self.receiver.is_some()
+            || !updater::is_due(&settings.config.updates, updater::now_unix())
+        {
+            return;
+        }
+
+        // Record the attempt before it starts, so an offline or failed check
+        // also waits a full day instead of retrying on every timer tick.
+        settings.config.updates.last_check = Some(updater::now_unix());
+        settings.save_now();
+
+        let endpoint = settings.config.updates.endpoint.clone();
+        let skipped = settings.config.updates.skipped_version.clone();
+        self.receiver = Some(updater::check_in_background(
+            env!("CARGO_PKG_VERSION"),
+            endpoint.as_deref().unwrap_or(updater::DEFAULT_ENDPOINT),
+            skipped.as_deref(),
+        ));
+    }
+
+    /// Take the result of a running check, if it has one.
+    fn collect(&mut self) {
+        let Some(receiver) = self.receiver.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(Some(update))) => {
+                // Keep the log quiet when the same version is found again.
+                if self
+                    .available
+                    .as_ref()
+                    .is_none_or(|known| known.version != update.version)
+                {
+                    eprintln!("lumenix: version {} is available", update.version);
+                }
+                self.available = Some(update);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => eprintln!("lumenix: update check failed: {error}"),
+            Err(TryRecvError::Empty) => self.receiver = Some(receiver),
+            Err(TryRecvError::Disconnected) => {
+                eprintln!("lumenix: the update check stopped without a result");
+            }
         }
     }
 }

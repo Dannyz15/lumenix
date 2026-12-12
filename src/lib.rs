@@ -13,5 +13,6 @@ pub mod location;
 pub mod monitors;
 pub mod profiles;
 pub mod tray;
+pub mod updater;
 pub mod window_style;
 pub mod worker;

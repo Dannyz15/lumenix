@@ -15,7 +15,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Tray app:** light/dark tray icon, runs as a single instance, optional **Start with Windows**
 - **Remembers** each monitor's last values in a small settings file
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
-- **No network access at all**
+- **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
 
 ## Planned features
 
@@ -27,7 +27,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
-- **Private by design:** no telemetry. The only network call will be the update check (coming in v0.2.0), and you can turn it off.
+- **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
 
 ## Download
 
@@ -106,6 +106,12 @@ Add `--fake` to any command to use simulated monitors instead of real hardware. 
 `lumenix.exe` is a Windows GUI program, so it never opens a terminal window of its own. Run from a terminal, the command-line modes print to that terminal, but the shell doesn't wait for them: the prompt can come back before the output. Pipe the output to wait for it and get the exit code, for example `lumenix --list | Out-String` in PowerShell or `lumenix --list | more` in cmd.
 
 ## Privacy
+
+Lumenix has no telemetry, no analytics and no account. **The update check is the only network request:** a normal HTTPS `GET` for the `latest.json` manifest of [Lumenix Releases](https://github.com/Dannyz15/lumenix/releases/latest), with no personal data and no special headers. It runs when Lumenix starts (at most once every 24 hours) and then every 24 hours while it is running.
+
+To switch it off, set `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`. Lumenix then makes no network request at all. The on/off switch in the flyout arrives with the update notice.
+
+An update is only installed when you ask for it, and every download is signature-checked with the key built into Lumenix: a tampered or unsigned download is refused, never installed.
 
 Lumenix asks Windows for an approximate location only for sunrise/sunset mode, rounds it to about 1 km and keeps it on the PC.
 
