@@ -78,6 +78,8 @@ lumenix --set "DISPLAY\..." 0x12 75   # select a monitor by the ID shown in --li
 
 Add `--fake` to any command to use simulated monitors instead of real hardware. Monitors are selected by their 1-based position in `--list` or by ID. VCP codes are hexadecimal (`0x10` or `10`), values are decimal, and factory reset (`0x04`) is always refused. The command exits with code 1 on errors.
 
+`lumenix.exe` is a Windows GUI program, so it never opens a terminal window of its own. Run from a terminal, the command-line modes print to that terminal, but the shell doesn't wait for them: the prompt can come back before the output. Pipe the output to wait for it and get the exit code, for example `lumenix --list | Out-String` in PowerShell or `lumenix --list | more` in cmd.
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the planned **Report my monitor** button (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.
