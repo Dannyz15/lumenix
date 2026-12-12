@@ -105,6 +105,10 @@ Add `--fake` to any command to use simulated monitors instead of real hardware. 
 
 `lumenix.exe` is a Windows GUI program, so it never opens a terminal window of its own. Run from a terminal, the command-line modes print to that terminal, but the shell doesn't wait for them: the prompt can come back before the output. Pipe the output to wait for it and get the exit code, for example `lumenix --list | Out-String` in PowerShell or `lumenix --list | more` in cmd.
 
+## Privacy
+
+Lumenix asks Windows for an approximate location only for sunrise/sunset mode, rounds it to about 1 km and keeps it on the PC.
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the planned **Report my monitor** button (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.

@@ -9,6 +9,7 @@ pub mod cli;
 pub mod config;
 pub mod controls;
 pub mod hotkeys;
+pub mod location;
 pub mod monitors;
 pub mod profiles;
 pub mod schedule;
