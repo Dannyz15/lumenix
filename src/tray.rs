@@ -24,8 +24,6 @@ mod imp {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::HSTRING;
 
-    use crate::window_style::Rect;
-
     /// The light-glyph icon, for a dark taskbar.
     const TRAY_DARK: &[u8] = include_bytes!("../branding/generated/tray-dark.ico");
 
@@ -126,22 +124,6 @@ mod imp {
 
             None
         }
-
-        /// The icon's screen rectangle, if Windows can locate it.
-        ///
-        /// Hidden icons in the overflow area may not have one; the flyout then
-        /// falls back to its usual taskbar corner.
-        pub fn rect(&self) -> Option<Rect> {
-            let rect = self.icon.rect()?;
-            let left = rect.position.x.round() as i32;
-            let top = rect.position.y.round() as i32;
-            Some(Rect {
-                left,
-                top,
-                right: left + rect.size.width as i32,
-                bottom: top + rect.size.height as i32,
-            })
-        }
     }
 
     /// Whether the taskbar uses its light theme, read from Windows settings.
@@ -213,8 +195,6 @@ mod imp {
 mod stub {
     use std::io;
 
-    use crate::window_style::Rect;
-
     /// What the user asked for by clicking the tray icon or its menu.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Action {
@@ -238,11 +218,6 @@ mod stub {
 
         /// There are no tray events to poll.
         pub fn poll(&self) -> Option<Action> {
-            None
-        }
-
-        /// There is no tray icon rectangle.
-        pub fn rect(&self) -> Option<Rect> {
             None
         }
     }

@@ -160,12 +160,11 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     {
         let weak = window.as_weak();
         let state = Rc::clone(&state);
-        let tray = Rc::clone(&tray);
         size_timer.start(TimerMode::Repeated, SIZE_INTERVAL, move || {
             if let Some(window) = weak.upgrade()
                 && state.visible.get()
             {
-                fit_to_content(&window, &tray, &state);
+                fit_to_content(&window, &state);
             }
         });
     }
@@ -186,13 +185,12 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                     TrayAction::Toggle => {
                         if state.visible.get() {
                             hide_flyout(&window, &state);
-                        } else if let Err(error) = show_flyout(&window, &tray, &state, &style_timer)
-                        {
+                        } else if let Err(error) = show_flyout(&window, &state, &style_timer) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
                     TrayAction::Open => {
-                        if let Err(error) = show_flyout(&window, &tray, &state, &style_timer) {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
@@ -213,7 +211,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     }
 
     let show = show || (!tray_only && !settings.borrow().config.settings.start_hidden);
-    if show && let Err(error) = show_flyout(&window, &tray, &state, &style_timer) {
+    if show && let Err(error) = show_flyout(&window, &state, &style_timer) {
         eprintln!("lumenix: cannot show the flyout: {error}");
     }
 
@@ -241,10 +239,9 @@ struct FlyoutState {
     native: Cell<Option<isize>>,
 }
 
-/// Show the flyout above the tray icon and bring it to the foreground.
+/// Show the flyout in the taskbar corner and bring it to the foreground.
 fn show_flyout(
     window: &Flyout,
-    tray: &Rc<Tray>,
     state: &Rc<FlyoutState>,
     style_timer: &Rc<Timer>,
 ) -> Result<(), slint::PlatformError> {
@@ -259,14 +256,13 @@ fn show_flyout(
 
     // Apply the style on every show: winit puts WS_EX_APPWINDOW back on a
     // hidden window when it is shown again, which adds a taskbar button.
-    start_style_timer(style_timer, window, tray, state);
+    start_style_timer(style_timer, window, state);
     Ok(())
 }
 
 /// Retry the style and placement until Slint has created the native window.
-fn start_style_timer(timer: &Rc<Timer>, window: &Flyout, tray: &Rc<Tray>, state: &Rc<FlyoutState>) {
+fn start_style_timer(timer: &Rc<Timer>, window: &Flyout, state: &Rc<FlyoutState>) {
     let weak = window.as_weak();
-    let tray = Rc::clone(tray);
     let state = Rc::clone(state);
     let timer = Rc::clone(timer);
     let stop_timer = Rc::clone(&timer);
@@ -279,7 +275,7 @@ fn start_style_timer(timer: &Rc<Timer>, window: &Flyout, tray: &Rc<Tray>, state:
             stop_timer.stop();
             return;
         };
-        if let Some(hwnd) = window_style::apply(window.window(), window.get_dark(), tray.rect()) {
+        if let Some(hwnd) = window_style::apply(window.window(), window.get_dark()) {
             state.native.set(Some(hwnd));
             stop_timer.stop();
         }
@@ -299,8 +295,8 @@ fn hide_flyout(window: &Flyout, state: &FlyoutState) {
     }
 }
 
-/// Keep the window as tall as its content, next to the tray icon.
-fn fit_to_content(window: &Flyout, tray: &Tray, state: &FlyoutState) {
+/// Keep the window as tall as its content, in the taskbar corner.
+fn fit_to_content(window: &Flyout, state: &FlyoutState) {
     let scale = window.window().scale_factor();
     if scale <= 0.0 {
         return;
@@ -312,7 +308,7 @@ fn fit_to_content(window: &Flyout, tray: &Tray, state: &FlyoutState) {
         let width = current.width as f32 / scale;
         window.window().set_size(LogicalSize::new(width, height));
         if let Some(native) = state.native.get() {
-            window_style::reposition(native, tray.rect());
+            window_style::reposition(native);
         }
     }
 }
