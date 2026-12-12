@@ -711,6 +711,9 @@ export component Flyout inherits Window {
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
     callback settings-clicked;
+    // The gear stays hidden until the Settings window exists (M6), so the
+    // flyout never shows a button that does nothing.
+    in property <bool> show-settings: false;
     callback close-requested;
 
     // The window-sized focus scope keeps Esc working even before a control
@@ -760,7 +763,7 @@ export component Flyout inherits Window {
                         vertical-alignment: center;
                     }
 
-                    IconButton {
+                    if root.show-settings : IconButton {
                         icon: @image-url("icons/settings.svg");
                         label: "Settings";
                         clicked => { root.settings-clicked(); }
