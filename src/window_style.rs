@@ -120,6 +120,18 @@ fn clamp(value: i32, min: i32, max: i32) -> i32 {
     value.max(min).min(max)
 }
 
+/// The extended style that keeps the flyout out of the taskbar and Alt+Tab.
+///
+/// Windows lets `WS_EX_APPWINDOW` override `WS_EX_TOOLWINDOW`, so both matter:
+/// set the tool-window bit and clear the app-window bit. winit adds the latter
+/// again when a hidden window is shown, which is why this runs on every show.
+#[cfg(windows)]
+fn taskbar_style(style: isize) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+
+    (style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize)
+}
+
 /// Style the flyout and place it next to the taskbar and tray icon.
 ///
 /// `tray` is the icon's screen rectangle when Windows reports one. Returns the
@@ -149,18 +161,6 @@ pub fn reposition(hwnd: isize, tray: Option<Rect>) {
 /// This is a no-op on other systems, where [`apply`] returns `None`.
 #[cfg(not(windows))]
 pub fn reposition(_hwnd: isize, _tray: Option<Rect>) {}
-
-/// Bring `hwnd` to the foreground after the flyout is shown again.
-#[cfg(windows)]
-pub fn activate(hwnd: isize) {
-    platform::activate(hwnd);
-}
-
-/// Bring `hwnd` to the foreground after the flyout is shown again.
-///
-/// This is a no-op on other systems, where [`apply`] returns `None`.
-#[cfg(not(windows))]
-pub fn activate(_hwnd: isize) {}
 
 /// Whether `hwnd` (returned by [`apply`]) is the foreground window.
 #[cfg(windows)]
@@ -195,11 +195,11 @@ mod platform {
         GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, SPI_GETWORKAREA,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        SystemParametersInfoW, WS_EX_TOOLWINDOW,
+        SystemParametersInfoW,
     };
     use windows::core::BOOL;
 
-    use super::{MARGIN, Rect, Size, TaskbarEdge, position, position_at_tray};
+    use super::{MARGIN, Rect, Size, TaskbarEdge, position, position_at_tray, taskbar_style};
 
     /// Apply the Windows 11 look to the Slint window and return its HWND.
     ///
@@ -237,13 +237,6 @@ mod platform {
         place_at_taskbar(HWND(hwnd as *mut c_void), tray);
     }
 
-    /// Bring an existing window to the foreground.
-    pub fn activate(hwnd: isize) {
-        // SAFETY: the caller passes a handle returned by `apply`, for a window
-        // that is still alive. Windows may refuse, which is fine.
-        let _ = unsafe { SetForegroundWindow(HWND(hwnd as *mut c_void)) };
-    }
-
     /// Whether the window still has the foreground, used to close the flyout
     /// when the user clicks elsewhere.
     pub fn is_foreground(hwnd: isize) -> bool {
@@ -256,7 +249,7 @@ mod platform {
     fn hide_from_taskbar(hwnd: HWND) {
         // SAFETY: `hwnd` is a valid window handle for the rest of this call.
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-        let style = style | WS_EX_TOOLWINDOW.0 as isize;
+        let style = taskbar_style(style);
 
         // SAFETY: same handle; the extended style is valid for any top-level
         // window. Returning the previous style is not needed.
@@ -408,6 +401,17 @@ mod tests {
             right: 1920,
             bottom: 1040,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn taskbar_style_sets_toolwindow_and_clears_appwindow() {
+        // The real flyout had both WS_EX_TOOLWINDOW (0x80) and
+        // WS_EX_APPWINDOW (0x40000); the latter forces a taskbar button.
+        assert_eq!(taskbar_style(0x40190), 0x190);
+        assert_eq!(taskbar_style(0), 0x80);
+        // Unrelated extended-style bits are preserved.
+        assert_eq!(taskbar_style(0x40100), 0x180);
     }
 
     #[test]

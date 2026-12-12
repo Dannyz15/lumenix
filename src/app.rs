@@ -109,29 +109,7 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Slint creates the native window on the first event-loop iteration, so
-    // style and place it from a timer once the Win32 handle exists.
     let style_timer = Rc::new(Timer::default());
-    {
-        let weak = window.as_weak();
-        let state = Rc::clone(&state);
-        let tray = Rc::clone(&tray);
-        let timer = Rc::clone(&style_timer);
-        style_timer.start(TimerMode::Repeated, STYLE_RETRY_INTERVAL, move || {
-            if !state.visible.get() {
-                return;
-            }
-            let Some(window) = weak.upgrade() else {
-                timer.stop();
-                return;
-            };
-            if let Some(hwnd) = window_style::apply(window.window(), window.get_dark(), tray.rect())
-            {
-                state.native.set(Some(hwnd));
-                timer.stop();
-            }
-        });
-    }
 
     // A Windows 11 flyout hides when another window takes the foreground.
     // Start watching only after the flyout had the foreground once, so a
@@ -188,6 +166,7 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         let weak = window.as_weak();
         let tray = Rc::clone(&tray);
         let state = Rc::clone(&state);
+        let style_timer = Rc::clone(&style_timer);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
                 let Some(window) = weak.upgrade() else {
@@ -197,12 +176,13 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
                     TrayAction::Toggle => {
                         if state.visible.get() {
                             hide_flyout(&window, &state);
-                        } else if let Err(error) = show_flyout(&window, &tray, &state) {
+                        } else if let Err(error) = show_flyout(&window, &tray, &state, &style_timer)
+                        {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
                     TrayAction::Open => {
-                        if let Err(error) = show_flyout(&window, &tray, &state) {
+                        if let Err(error) = show_flyout(&window, &tray, &state, &style_timer) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
@@ -216,7 +196,7 @@ pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
         });
     }
 
-    if show && let Err(error) = show_flyout(&window, &tray, &state) {
+    if show && let Err(error) = show_flyout(&window, &tray, &state, &style_timer) {
         eprintln!("lumenix: cannot show the flyout: {error}");
     }
 
@@ -244,8 +224,9 @@ struct FlyoutState {
 /// Show the flyout above the tray icon and bring it to the foreground.
 fn show_flyout(
     window: &Flyout,
-    tray: &Tray,
-    state: &FlyoutState,
+    tray: &Rc<Tray>,
+    state: &Rc<FlyoutState>,
+    style_timer: &Rc<Timer>,
 ) -> Result<(), slint::PlatformError> {
     let was_visible = state.visible.get();
     state.lost_since.set(None);
@@ -255,11 +236,34 @@ fn show_flyout(
         state.visible.set(true);
         window.set_shown(true);
     }
-    if let Some(hwnd) = state.native.get() {
-        window_style::reposition(hwnd, tray.rect());
-        window_style::activate(hwnd);
-    }
+
+    // Apply the style on every show: winit puts WS_EX_APPWINDOW back on a
+    // hidden window when it is shown again, which adds a taskbar button.
+    start_style_timer(style_timer, window, tray, state);
     Ok(())
+}
+
+/// Retry the style and placement until Slint has created the native window.
+fn start_style_timer(timer: &Rc<Timer>, window: &Flyout, tray: &Rc<Tray>, state: &Rc<FlyoutState>) {
+    let weak = window.as_weak();
+    let tray = Rc::clone(tray);
+    let state = Rc::clone(state);
+    let timer = Rc::clone(timer);
+    let stop_timer = Rc::clone(&timer);
+    timer.start(TimerMode::Repeated, STYLE_RETRY_INTERVAL, move || {
+        if !state.visible.get() {
+            stop_timer.stop();
+            return;
+        }
+        let Some(window) = weak.upgrade() else {
+            stop_timer.stop();
+            return;
+        };
+        if let Some(hwnd) = window_style::apply(window.window(), window.get_dark(), tray.rect()) {
+            state.native.set(Some(hwnd));
+            stop_timer.stop();
+        }
+    });
 }
 
 /// Hide the flyout without ending the app.
