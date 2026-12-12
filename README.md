@@ -1,24 +1,33 @@
 # Lumenix
 
-[![CI](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml/badge.svg)](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml) [![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licence)
+[![CI](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml/badge.svg)](https://github.com/Dannyz15/lumenix/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/Dannyz15/lumenix)](https://github.com/Dannyz15/lumenix/releases/latest) [![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licence)
 
 **One app to control all your displays.**
 
 Lumenix is a display control app for Windows. It controls brightness, colour, input and HDR for monitors of any brand, from a small Windows 11 style tray flyout.
 
-> 🚧 **Early development.** Lumenix doesn't do anything useful yet. The first usable release (`v0.1.0`) is planned for January 2027. Watch the repo to follow along.
+> **Early version (0.x).** `v0.1.0` is out and works for everyday brightness and colour control. More features arrive milestone by milestone until `v1.0.0`.
+
+## What works now (v0.1.0)
+
+- **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout above the tray icon
+- **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its User preset first)
+- **Tray app:** light/dark tray icon, runs as a single instance, optional **Start with Windows**
+- **Remembers** each monitor's last values in a small settings file
+- **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
+- **No network access at all**
 
 ## Planned features
 
-- **Brightness for every screen:** external monitors over DDC/CI, laptop panels, and USB monitors (Apple Studio Display, LG UltraFine)
-- **Hardware colour controls:** contrast, colour temperature presets, and R/G/B gain, using the monitor's own settings
+- **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
+- **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Auto brightness:** a schedule, or follow sunrise/sunset
 - **Profiles and hotkeys**, plus per-app profiles (for example, switch automatically when a game opens)
 - **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
-- **Private by design:** no telemetry. The only network call is the update check, and you can turn it off.
+- **Private by design:** no telemetry. The only network call will be the update check (coming in v0.2.0), and you can turn it off.
 
 ## Download
 
@@ -94,3 +103,5 @@ Lumenix is dual-licensed under either of the following, at your option:
 Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Lumenix is dual-licensed as above, without any additional terms or conditions.
 
 The UI is built with [Slint](https://slint.dev), used under its Royalty-free licence.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
