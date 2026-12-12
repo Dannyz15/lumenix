@@ -45,6 +45,28 @@ windows = { version = "0.62", features = [
 # Target-specific, like `windows`.
 wmi = { version = "0.18", default-features = false }
 
+# Installer settings for `cargo packager --release` (run by
+# .github/workflows/release.yml). See https://docs.crabnebula.dev/packager/
+[package.metadata.packager]
+product-name = "Lumenix"
+identifier = "io.github.dannyz15.lumenix"
+publisher = "Dannyz15"
+authors = ["Dannyz15"]
+homepage = "https://github.com/Dannyz15/lumenix"
+license-file = "LICENSE-MIT"
+copyright = "Copyright (c) 2026 Dannyz15. MIT OR Apache-2.0."
+icons = ["branding/generated/lumenix.ico"]
+formats = ["nsis", "wix"]
+out-dir = "dist"
+before-packaging-command = "cargo build --release"
+
+[package.metadata.packager.nsis]
+# Per-user install: no admin prompt, installed under %LOCALAPPDATA%.
+installer-mode = "currentUser"
+installer-icon = "branding/generated/lumenix.ico"
+# The default template plus removal of the "Start with Windows" entry on uninstall.
+template = "packaging/nsis/installer.nsi"
+
 [build-dependencies]
 slint-build = "1.19"
 
