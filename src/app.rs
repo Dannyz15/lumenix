@@ -20,6 +20,7 @@ use crate::autostart;
 use crate::cli;
 use crate::config::{self, Config, SaveDebounce};
 use crate::controls::{self, Card};
+use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::tray::{Action as TrayAction, Tray};
 use crate::window_style;
@@ -73,6 +74,13 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     };
 
     let settings = Rc::new(RefCell::new(Settings::load()));
+    // The manager must live on the UI thread for the whole run, next to the
+    // Slint event loop. A refused or invalid key is reported, never fatal.
+    let (hotkey_manager, problems) = Hotkeys::register(&settings.borrow().config.hotkeys);
+    for problem in problems {
+        eprintln!("lumenix: {problem}");
+    }
+    let hotkey_manager = Rc::new(hotkey_manager);
     let tray = Rc::new(
         Tray::new(settings.borrow().config.settings.autostart).map_err(|error| {
             slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
@@ -176,6 +184,10 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let state = Rc::clone(&state);
         let settings = Rc::clone(&settings);
         let style_timer = Rc::clone(&style_timer);
+        let model = Rc::clone(&model);
+        let cards = Rc::clone(&cards);
+        let worker = Rc::clone(&worker);
+        let hotkey_manager = Rc::clone(&hotkey_manager);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
                 let Some(window) = weak.upgrade() else {
@@ -206,6 +218,11 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         return;
                     }
                 }
+            }
+
+            // Hotkeys work whether or not the flyout is open.
+            while let Some(action) = hotkey_manager.poll() {
+                apply_hotkey(action, &model, &cards, &settings, &worker);
             }
         });
     }
@@ -623,6 +640,65 @@ fn drain_events(
     }
 
     for row in cards.expire_errors() {
+        set_row(model, &cards, row);
+    }
+}
+
+/// Run one global hotkey action, whether the flyout is shown or hidden.
+fn apply_hotkey(
+    action: HotkeyAction,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+) {
+    match action {
+        HotkeyAction::BrightnessUp => {
+            step_all_brightness(hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
+        }
+        HotkeyAction::BrightnessDown => {
+            step_all_brightness(-hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
+        }
+        HotkeyAction::NextProfile => {
+            // M4 wave 2: profiles UI wires this up.
+        }
+    }
+}
+
+/// Change every monitor with a known brightness by `step`, clamped to its max.
+///
+/// The card and the config are updated at once, so holding or repeating the
+/// key steps from the value the user just saw while the worker writes it. The
+/// normal debounced save then stores the new value.
+fn step_all_brightness(
+    step: i16,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+) {
+    let changes: Vec<(usize, MonitorId, VcpValue)> = {
+        let mut cards = cards.borrow_mut();
+        let mut changes = Vec::new();
+        for (row, card) in cards.data.iter_mut().enumerate() {
+            let Some(next) = hotkeys::stepped_brightness(card.brightness, step) else {
+                continue;
+            };
+            card.brightness = Some(next);
+            changes.push((row, card.id.clone(), next));
+        }
+        changes
+    };
+
+    for (row, id, value) in changes {
+        settings
+            .borrow_mut()
+            .remember(&id, vcp::BRIGHTNESS, value.current);
+        let _ = worker.send(Command::SetBrightness {
+            id,
+            value: value.current,
+        });
+        let cards = cards.borrow();
         set_row(model, &cards, row);
     }
 }
