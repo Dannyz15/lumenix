@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
+use crate::updater::UpdatesConfig;
 
 /// Version of the settings file format written by this build.
 pub const VERSION: u32 = 1;
@@ -98,6 +99,9 @@ pub struct Config {
     /// Named profiles the user saved, in the order they are cycled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<Profile>,
+    /// Update check settings and the last check.
+    #[serde(default)]
+    pub updates: UpdatesConfig,
 }
 
 fn default_version() -> u32 {
@@ -113,6 +117,7 @@ impl Default for Config {
             location: None,
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
+            updates: UpdatesConfig::default(),
         }
     }
 }
@@ -451,6 +456,52 @@ contrast = 80
                 ..MonitorValues::default()
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn updates_round_trip_with_the_last_check_and_skipped_version() -> TestResult {
+        let dir = TempDir::new("updates")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.updates.check_automatically = false;
+        config.updates.endpoint = Some("https://example.test/latest.json".into());
+        config.updates.last_check = Some(1_700_000_000);
+        config.updates.skipped_version = Some("0.2.0".into());
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[updates]"));
+        assert!(text.contains("check_automatically = false"));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_updates_still_loads() -> TestResult {
+        let dir = TempDir::new("old-updates")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+start_hidden = false
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.updates, UpdatesConfig::default());
+        assert!(config.updates.check_automatically);
+        assert_eq!(config.updates.endpoint, None);
+        assert_eq!(config.updates.last_check, None);
+        assert_eq!(config.updates.skipped_version, None);
         Ok(())
     }
 
