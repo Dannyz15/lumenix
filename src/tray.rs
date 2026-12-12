@@ -38,8 +38,13 @@ mod imp {
     const MENU_OPEN: &str = "open";
     const MENU_PROFILES: &str = "profiles";
     const MENU_NO_PROFILES: &str = "profiles-empty";
+    const MENU_CHECK_UPDATES: &str = "check-updates";
+    const MENU_INSTALL_UPDATE: &str = "install-update";
     const MENU_AUTOSTART: &str = "autostart";
     const MENU_QUIT: &str = "quit";
+
+    /// Position of the update item, after Open, Profiles and Check for updates.
+    const INSTALL_POSITION: usize = 3;
 
     /// What the user asked for by clicking the tray icon or its menu.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +55,10 @@ mod imp {
         Open,
         /// A profile in the "Profiles" submenu was chosen.
         ApplyProfile(String),
+        /// "Check for updates" in the right-click menu.
+        CheckForUpdates,
+        /// "Install update v0.x.y" in the right-click menu.
+        InstallUpdate,
         /// "Start with Windows" was toggled; the flag is the new check state.
         SetAutostart(bool),
         /// "Quit" in the right-click menu.
@@ -59,8 +68,12 @@ mod imp {
     /// The notification-area icon and its menu.
     pub struct Tray {
         icon: TrayIcon,
+        menu: Menu,
         autostart: CheckMenuItem,
         profiles_menu: Submenu,
+        install_update: MenuItem,
+        /// The version in the install item, or `None` while it is not in the menu.
+        install_version: RefCell<Option<String>>,
         /// The generated menu IDs and profile names, rebuilt with the menu.
         profile_items: RefCell<Vec<(MenuId, String)>>,
     }
@@ -80,15 +93,28 @@ mod imp {
             let menu = Menu::new();
             let open = MenuItem::with_id(MENU_OPEN, "Open Lumenix", true, None);
             let profiles_menu = Submenu::with_id(MENU_PROFILES, "Profiles", true);
+            let check_updates =
+                MenuItem::with_id(MENU_CHECK_UPDATES, "Check for updates", true, None);
             let autostart_item =
                 CheckMenuItem::with_id(MENU_AUTOSTART, "Start with Windows", true, autostart, None);
             let separator = PredefinedMenuItem::separator();
             let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
-            menu.append_items(&[&open, &profiles_menu, &autostart_item, &separator, &quit])
-                .map_err(|error| io::Error::other(error.to_string()))?;
+            menu.append_items(&[
+                &open,
+                &profiles_menu,
+                &check_updates,
+                &autostart_item,
+                &separator,
+                &quit,
+            ])
+            .map_err(|error| io::Error::other(error.to_string()))?;
+
+            // The install item is added only while an update is available.
+            let install_update =
+                MenuItem::with_id(MENU_INSTALL_UPDATE, "Install update", true, None);
 
             let icon = TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
+                .with_menu(Box::new(menu.clone()))
                 .with_tooltip("Lumenix")
                 .with_icon(image)
                 // Left-click toggles the flyout; the menu belongs to right-click.
@@ -98,8 +124,11 @@ mod imp {
 
             Ok(Self {
                 icon,
+                menu,
                 autostart: autostart_item,
                 profiles_menu,
+                install_update,
+                install_version: RefCell::new(None),
                 profile_items: RefCell::new(Vec::new()),
             })
         }
@@ -139,6 +168,36 @@ mod imp {
             Ok(())
         }
 
+        /// Show or remove the "Install update v0.x.y" item.
+        ///
+        /// `version` is `None` when there is nothing to install, for example
+        /// after the user skipped the version or a newer check found nothing.
+        pub fn set_update(&self, version: Option<&str>) -> io::Result<()> {
+            let label = version.map(install_update_label);
+            let current = self.install_version.borrow().clone();
+            if current == label {
+                return Ok(());
+            }
+
+            match &label {
+                Some(label) => {
+                    self.install_update.set_text(label);
+                    if current.is_none() {
+                        self.menu
+                            .insert(&self.install_update, INSTALL_POSITION)
+                            .map_err(|error| io::Error::other(error.to_string()))?;
+                    }
+                }
+                None => {
+                    self.menu
+                        .remove(&self.install_update)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                }
+            }
+            *self.install_version.borrow_mut() = label;
+            Ok(())
+        }
+
         /// Return the next click or menu action, if one is waiting.
         pub fn poll(&self) -> Option<Action> {
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
@@ -167,6 +226,8 @@ mod imp {
 
                 match event.id.0.as_str() {
                     MENU_OPEN => return Some(Action::Open),
+                    MENU_CHECK_UPDATES => return Some(Action::CheckForUpdates),
+                    MENU_INSTALL_UPDATE => return Some(Action::InstallUpdate),
                     // Muda flips the check mark before it sends the event.
                     MENU_AUTOSTART => {
                         return Some(Action::SetAutostart(self.autostart.is_checked()));
@@ -188,6 +249,11 @@ mod imp {
     /// Escape `&`, which the menu would otherwise treat as a mnemonic.
     fn menu_label(name: &str) -> String {
         name.replace('&', "&&")
+    }
+
+    /// The text of the tray item that starts an install.
+    fn install_update_label(version: &str) -> String {
+        format!("Install update v{}", version.trim().trim_start_matches('v'))
     }
 
     /// Whether the taskbar uses its light theme, read from Windows settings.
@@ -248,6 +314,15 @@ mod imp {
         }
 
         #[test]
+        fn the_install_item_names_the_version_once() {
+            assert_eq!(
+                install_update_label("0.2.0-rc2"),
+                "Install update v0.2.0-rc2"
+            );
+            assert_eq!(install_update_label("v0.2.0"), "Install update v0.2.0");
+        }
+
+        #[test]
         fn both_embedded_tray_icons_contain_a_32_pixel_image() {
             for bytes in [TRAY_DARK, TRAY_LIGHT] {
                 let icon_dir = ico::IconDir::read(Cursor::new(bytes))
@@ -273,6 +348,8 @@ mod stub {
         Toggle,
         Open,
         ApplyProfile(String),
+        CheckForUpdates,
+        InstallUpdate,
         SetAutostart(bool),
         Quit,
     }
@@ -291,6 +368,11 @@ mod stub {
 
         /// There is no profiles submenu to rebuild.
         pub fn set_profiles(&self, _profiles: &[Profile], _active: Option<&str>) -> io::Result<()> {
+            Ok(())
+        }
+
+        /// There is no update item to show or remove.
+        pub fn set_update(&self, _version: Option<&str>) -> io::Result<()> {
             Ok(())
         }
 

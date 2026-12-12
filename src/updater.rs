@@ -2,8 +2,8 @@
 //!
 //! This module holds the app's only network call. It makes a normal HTTPS GET
 //! to GitHub Releases (no user data and no custom headers), at startup and
-//! then every 24 hours. Installing only happens when the user asks: the flyout
-//! and tray UI for it arrives in a later issue.
+//! then every 24 hours, or when the user asks from the tray. Installing only
+//! happens after the user clicks Install in the flyout or the tray menu.
 //!
 //! Every download is checked against [`PUBLIC_KEY`] before it is installed, so
 //! a tampered or unsigned release is an error, never an install. The private
@@ -40,6 +40,21 @@ pub const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZX
 /// and uploaded next to the installers; it is not the GitHub API.
 pub const DEFAULT_ENDPOINT: &str =
     "https://github.com/Dannyz15/lumenix/releases/latest/download/latest.json";
+
+/// The page that lists every Lumenix release.
+const RELEASES_URL: &str = "https://github.com/Dannyz15/lumenix/releases";
+
+/// The address of one release's page, used by the "What's new" link.
+///
+/// The version comes from the signed update manifest, but it is parsed again
+/// before being put in a URL. An invalid version falls back to the release
+/// list, so a damaged manifest can never send the browser somewhere else.
+pub fn release_url(version: &str) -> String {
+    match parse_version(version) {
+        Ok(version) => format!("{RELEASES_URL}/tag/v{version}"),
+        Err(_) => RELEASES_URL.to_owned(),
+    }
+}
 
 /// The `[updates]` settings in the config file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,29 +174,50 @@ pub fn check_in_background(
     receiver
 }
 
+/// What a background install is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallEvent {
+    /// The download started.
+    Downloading,
+    /// The download is verified and the installer is starting.
+    Installing,
+    /// The install stopped. `Ok` means it finished without the app exiting.
+    Finished(Result<(), String>),
+}
+
 /// Download and install `update` on a background thread.
 ///
+/// The receiver reports [`InstallEvent::Downloading`], then
+/// [`InstallEvent::Installing`] once the download has passed its signature
+/// check, and finally [`InstallEvent::Finished`] if the install stops early.
 /// The Windows installer runs in **Passive** mode (`/P`): a small progress
 /// window, a per-user install and no admin prompt. On success the updater
 /// crate starts the installer with `/R` (relaunch) and calls
 /// `std::process::exit(0)` itself, so the installer can replace the files and
-/// start Lumenix again; on Windows the returned receiver therefore never
-/// reports that success. An error, including a signature that doesn't match
+/// start Lumenix again; on Windows the receiver therefore usually never sees
+/// a successful finish. An error, including a signature that doesn't match
 /// [`PUBLIC_KEY`], is sent back and installs nothing.
-pub fn install_in_background(update: AvailableUpdate) -> Receiver<Result<(), String>> {
+pub fn install_in_background(update: AvailableUpdate) -> Receiver<InstallEvent> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let spawned = thread::Builder::new()
         .name("lumenix-update-install".into())
         .spawn(move || {
+            let _ = worker.send(InstallEvent::Downloading);
             let result = update
                 .update
-                .download_and_install()
+                .download()
+                .and_then(|bytes| {
+                    let _ = worker.send(InstallEvent::Installing);
+                    update.update.install(bytes)
+                })
                 .map_err(|error| error.to_string());
-            let _ = worker.send(result);
+            let _ = worker.send(InstallEvent::Finished(result));
         });
     if let Err(error) = spawned {
-        let _ = sender.send(Err(format!("cannot start the update: {error}")));
+        let _ = sender.send(InstallEvent::Finished(Err(format!(
+            "cannot start the update: {error}"
+        ))));
     }
     receiver
 }
@@ -323,6 +359,22 @@ mod tests {
         assert_eq!(config.skipped_version, None);
         assert!(DEFAULT_ENDPOINT.starts_with("https://github.com/Dannyz15/lumenix/releases/"));
         assert!(!PUBLIC_KEY.is_empty());
+    }
+
+    #[test]
+    fn the_whats_new_link_opens_the_release_page() {
+        assert_eq!(
+            release_url("0.2.0-rc2"),
+            "https://github.com/Dannyz15/lumenix/releases/tag/v0.2.0-rc2"
+        );
+        assert_eq!(
+            release_url("v0.2.0"),
+            "https://github.com/Dannyz15/lumenix/releases/tag/v0.2.0"
+        );
+        assert_eq!(
+            release_url("not a version"),
+            "https://github.com/Dannyz15/lumenix/releases"
+        );
     }
 
     #[test]

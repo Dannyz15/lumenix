@@ -1014,31 +1014,97 @@ component SchedulePointRow inherits HorizontalLayout {
     }
 }
 
-// A button in the inline profile panel.
+// A button in the inline profile panel and the update notice.
 component PanelButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
+    in property <bool> enabled: true;
     callback clicked;
 
     height: 30px;
     min-width: 78px;
     border-radius: 4px;
-    background: root.primary
-        ? Theme.accent
-        : (touch.has-hover ? Palette.control-background : Theme.card);
+    background: !root.enabled
+        ? Theme.card
+        : (root.primary
+            ? Theme.accent
+            : (touch.has-hover ? Palette.control-background : Theme.card));
     border-width: 1px;
-    border-color: root.primary ? Theme.accent : Theme.card-stroke;
+    border-color: root.primary && root.enabled ? Theme.accent : Theme.card-stroke;
 
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
     forward-focus: focus-scope;
 
     Text {
         text: root.text;
         font-size: 12px;
         font-weight: 600;
-        color: root.primary ? #FFFFFF : Palette.foreground;
+        color: !root.enabled
+            ? Theme.disabled-text
+            : (root.primary ? #FFFFFF : Palette.foreground);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// A small text link, used by the update notice.
+component LinkButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+
+    width: label.preferred-width + 6px;
+    height: 22px;
+    border-radius: 3px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    label := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 11px;
+        color: Theme.accent-text;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
@@ -1067,8 +1133,147 @@ component PanelButton inherits Rectangle {
     if (focus-scope.has-focus) : Rectangle {
         border-width: 2px;
         border-color: Theme.accent;
-        border-radius: 4px;
+        border-radius: 3px;
         background: transparent;
+    }
+}
+
+// The on/off switch in the flyout footer.
+component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> label: "Check for updates automatically";
+    callback toggled(checked: bool);
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? Theme.accent : Theme.rail;
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+    forward-focus: focus-scope;
+
+    thumb := Rectangle {
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #FFFFFF;
+
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 10px;
+        background: transparent;
+    }
+}
+
+// The slim notice at the top of the flyout when a new version is ready.
+component UpdateNotice inherits Rectangle {
+    in property <string> version;
+    in property <bool> busy: false;
+    in property <string> status;
+    in property <string> error;
+    callback install;
+    callback later;
+    callback skip;
+    callback whats-new;
+
+    height: notice-layout.preferred-height;
+    border-radius: 8px;
+    background: Theme.accent-soft;
+    border-width: 1px;
+    border-color: Theme.accent.with-alpha(0.35);
+
+    accessible-role: groupbox;
+    accessible-label: "Lumenix update";
+    accessible-live-region: polite;
+
+    notice-layout := VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        Text {
+            text: root.busy
+                ? root.status
+                : (root.error != ""
+                    ? "Update failed: " + root.error
+                    : "Lumenix v" + root.version + " is available");
+            font-size: 12px;
+            font-weight: 600;
+            color: root.error != "" && !root.busy ? Theme.error-text : Palette.foreground;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+
+        HorizontalLayout {
+            height: 26px;
+            spacing: 6px;
+
+            if (!root.busy) : LinkButton {
+                text: "What's new";
+                clicked => { root.whats-new(); }
+            }
+
+            if (!root.busy) : LinkButton {
+                text: "Skip this version";
+                clicked => { root.skip(); }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            PanelButton {
+                text: "Later";
+                height: 26px;
+                min-width: 60px;
+                enabled: !root.busy;
+                clicked => { root.later(); }
+            }
+
+            PanelButton {
+                text: root.error != "" ? "Try again" : "Install";
+                primary: true;
+                height: 26px;
+                min-width: 68px;
+                enabled: !root.busy;
+                clicked => { root.install(); }
+            }
+        }
     }
 }
 
@@ -1281,6 +1486,16 @@ export component Flyout inherits Window {
     in property <bool> auto-location-error: false;
     in property <string> auto-error: "";
 
+    // The update notice. Rust keeps these in step with the background check.
+    in property <bool> update-available: false;
+    in property <string> update-version: "";
+    in property <bool> update-busy: false;
+    in property <string> update-status: "";
+    in property <string> update-error: "";
+    in property <string> update-message: "";
+    in property <bool> update-message-error: false;
+    in-out property <bool> update-check-automatic: true;
+
     in property <[CardData]> cards: [
         {
             name: "MSI PRO MP251",
@@ -1347,6 +1562,12 @@ export component Flyout inherits Window {
     callback auto-point-level-changed(index: int, value: int);
     callback auto-point-add;
     callback auto-point-remove(index: int);
+
+    callback install-update;
+    callback later-update;
+    callback skip-update;
+    callback open-release-notes;
+    callback update-check-toggled(checked: bool);
 
     // Enter in the name field saves or renames. While the Replace prompt is
     // shown, Enter confirms the replacement.
@@ -1435,6 +1656,24 @@ export component Flyout inherits Window {
                         label: "Settings";
                         clicked => { root.settings-clicked(); }
                     }
+                }
+
+                if (root.update-message != "") : Text {
+                    text: root.update-message;
+                    font-size: 11px;
+                    color: root.update-message-error ? Theme.error-text : Theme.secondary-text;
+                    accessible-live-region: polite;
+                }
+
+                if (root.update-available || root.update-busy) : UpdateNotice {
+                    version: root.update-version;
+                    busy: root.update-busy;
+                    status: root.update-status;
+                    error: root.update-error;
+                    install => { root.install-update(); }
+                    later => { root.later-update(); }
+                    skip => { root.skip-update(); }
+                    whats-new => { root.open-release-notes(); }
                 }
 
                 // Auto brightness lives under the header while it is a small
@@ -1901,6 +2140,30 @@ export component Flyout inherits Window {
                         contrast-changed(value) => { root.contrast-changed(index, value); }
                         preset-selected(preset) => { root.preset-selected(index, preset); }
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.card-stroke;
+                }
+
+                HorizontalLayout {
+                    height: 24px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Check for updates automatically";
+                        font-size: 11px;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+
+                    ToggleSwitch {
+                        checked <=> root.update-check-automatic;
+                        toggled(checked) => { root.update-check-toggled(checked); }
                     }
                 }
             }
