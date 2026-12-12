@@ -533,6 +533,7 @@ component ProfileButton inherits Rectangle {
         padding-left: 8px;
         padding-right: 6px;
         spacing: 4px;
+        alignment: center;
 
         Text {
             text: root.text;
@@ -1199,6 +1200,7 @@ export component Flyout inherits Window {
                                     single-line: true;
                                     font-size: 12px;
                                     color: Palette.foreground;
+                                    vertical-alignment: center;
                                     accessible-role: text-input;
                                     accessible-label: "Profile name";
                                     init => { self.focus(); }
@@ -1319,16 +1321,20 @@ export component Flyout inherits Window {
             }
 
             // The dropdown floats over the cards, under the profile button.
+            // Its height follows the items and never reaches the window edge.
             if (root.profile-menu-open) : Rectangle {
                 x: parent.width - self.width - 16px;
                 y: 54px;
                 width: 208px;
+                height: min(menu-content.preferred-height,
+                    max(parent.height - self.y - 16px, 0px));
                 border-radius: 8px;
                 background: Theme.dark ? #2B2B2B : #FFFFFF;
                 border-width: 1px;
                 border-color: Theme.card-stroke;
+                clip: true;
 
-                VerticalLayout {
+                menu-content := VerticalLayout {
                     padding: 4px;
                     spacing: 1px;
 

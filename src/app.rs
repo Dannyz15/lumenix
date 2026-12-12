@@ -587,6 +587,20 @@ fn same_profile_name(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
+/// Capitalise the first letter of a message shown in the flyout.
+fn sentence_case(message: &str) -> String {
+    let mut chars = message.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The flyout text for a profile name error.
+fn name_error_text(error: NameError) -> SharedString {
+    sentence_case(&error.to_string()).into()
+}
+
 /// Send the profile list and the active name to the flyout and the tray menu.
 fn sync_profiles(window: &Flyout, settings: &RefCell<Settings>, tray: &Tray) {
     let (names, active, label) = {
@@ -725,11 +739,11 @@ fn save_profile_action(
             sync_profiles(window, settings, tray);
         }
         Err(NameError::Duplicate) if !overwrite => {
-            window.set_profile_error(NameError::Duplicate.to_string().into());
+            window.set_profile_error(name_error_text(NameError::Duplicate));
             window.set_profile_save_confirm(true);
         }
         Err(error) => {
-            window.set_profile_error(error.to_string().into());
+            window.set_profile_error(name_error_text(error));
             window.set_profile_save_confirm(false);
         }
     }
@@ -762,7 +776,7 @@ fn rename_profile_action(window: &Flyout, name: &str, settings: &RefCell<Setting
             sync_profiles(window, settings, tray);
         }
         Err(error) => {
-            window.set_profile_error(error.to_string().into());
+            window.set_profile_error(name_error_text(error));
         }
     }
 }
@@ -788,7 +802,7 @@ fn delete_profile_action(window: &Flyout, settings: &RefCell<Settings>, tray: &T
         window.set_profile_panel(0);
         sync_profiles(window, settings, tray);
     } else {
-        window.set_profile_error(NameError::NotFound.to_string().into());
+        window.set_profile_error(name_error_text(NameError::NotFound));
     }
 }
 
@@ -1561,6 +1575,19 @@ mod tests {
         settings.config.settings.active_profile = Some("Gone".into());
         assert_eq!(settings.active_profile(), None);
         assert_eq!(settings.profile_label(), "No profile");
+    }
+
+    #[test]
+    fn profile_errors_are_shown_in_sentence_case() {
+        assert_eq!(
+            sentence_case("a profile with this name already exists"),
+            "A profile with this name already exists"
+        );
+        assert_eq!(
+            name_error_text(NameError::Duplicate).as_str(),
+            "A profile with this name already exists"
+        );
+        assert_eq!(sentence_case(""), "");
     }
 
     #[test]
