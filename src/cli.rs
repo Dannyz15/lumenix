@@ -3,12 +3,14 @@
 //! A small check tool for real screens before the UI can do the same: list
 //! every monitor, read one VCP feature and write one. `main` starts in the
 //! notification area when no CLI command is given, so the app still starts as
-//! usual.
+//! usual. `--locate` asks Windows for the rounded location used by
+//! sunrise/sunset mode.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
 
+use crate::location::{self, LocationError};
 use crate::monitors::{
     Backend, BackendKind, Error as MonitorError, MonitorInfo, VcpCode, VcpValue, caps,
     ddc::DdcBackend, fake::FakeBackend, vcp, wmi::WmiBackend,
@@ -23,6 +25,7 @@ Usage:
   lumenix --list                 List every monitor and its controls
   lumenix --get <monitor> <code>
   lumenix --set <monitor> <code> <value>
+  lumenix --locate               Print the approximate location from Windows
 
 <monitor> is the 1-based number from --list, or the monitor's ID.
 <code> is a hexadecimal VCP code, with or without 0x (for example 0x10).
@@ -44,6 +47,8 @@ pub enum Command {
         code: VcpCode,
         value: u16,
     },
+    /// Ask Windows for the rounded location used by sunrise/sunset mode.
+    Locate,
 }
 
 /// The result of parsing the arguments.
@@ -70,6 +75,8 @@ pub enum Error {
     Monitor(MonitorError),
     /// No monitor matched the requested number or ID.
     UnknownMonitor { selector: String, available: usize },
+    /// Windows did not provide a location.
+    Location(LocationError),
     /// Writing to the terminal failed.
     Output(std::io::Error),
 }
@@ -86,6 +93,7 @@ impl fmt::Display for Error {
                 f,
                 "no monitor matches {selector:?} ({available} monitor(s) available; use --list)"
             ),
+            Error::Location(error) => error.fmt(f),
             Error::Output(error) => write!(f, "cannot write output: {error}"),
         }
     }
@@ -95,6 +103,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Monitor(error) => Some(error),
+            Error::Location(error) => Some(error),
             Error::Output(error) => Some(error),
             Error::Usage(_) | Error::UnknownMonitor { .. } => None,
         }
@@ -115,10 +124,10 @@ impl From<std::io::Error> for Error {
 
 /// Parse the arguments, without touching any hardware.
 ///
-/// `--fake` may appear anywhere. Exactly one of `--list`, `--get` or `--set`
-/// selects a command; none of them means the app starts in the notification
-/// area. `--show` opens the flyout at startup and `--tray` keeps it hidden;
-/// both only apply to the UI.
+/// `--fake` may appear anywhere. Exactly one of `--list`, `--get`, `--set` or
+/// `--locate` selects a command; none of them means the app starts in the
+/// notification area. `--show` opens the flyout at startup and `--tray` keeps
+/// it hidden; both only apply to the UI.
 pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
     let mut fake = false;
     let mut show = false;
@@ -131,7 +140,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
             "--fake" => fake = true,
             "--show" => show = true,
             "--tray" => tray = true,
-            flag @ ("--list" | "--get" | "--set") => {
+            flag @ ("--list" | "--get" | "--set" | "--locate") => {
                 if let Some(previous) = command {
                     return Err(usage_error(format!(
                         "only one command can be used, but got {previous} and {flag}"
@@ -195,6 +204,15 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
                 code: parse_code(code)?,
                 value: parse_value(value)?,
             }
+        }
+        "--locate" => {
+            if !operands.is_empty() {
+                return Err(usage_error(format!(
+                    "--locate takes no arguments, but got {:?}",
+                    operands.join(" ")
+                )));
+            }
+            Command::Locate
         }
         _ => return Err(usage_error("internal error: unknown command")),
     };
@@ -273,6 +291,15 @@ pub fn execute(
             backend.set_vcp(&found.info.id, *code, *value)?;
             let value = backend.get_vcp(&found.info.id, *code)?;
             print_value(out, &found, *code, value)
+        }
+        Command::Locate => {
+            let coordinates = location::request().map_err(Error::Location)?;
+            writeln!(
+                out,
+                "latitude {:.2}, longitude {:.2}",
+                coordinates.latitude, coordinates.longitude
+            )?;
+            Ok(())
         }
     }
 }
@@ -504,6 +531,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_args(&args(&["--locate"]))?,
+            Invocation::Run {
+                command: Command::Locate,
+                fake: false,
+            }
+        );
+        assert_eq!(
             parse_args(&args(&[
                 r"DISPLAY\CND60D2\FAKE",
                 "--set",
@@ -532,13 +566,16 @@ mod tests {
             vec!["--set", "1", "0x10", "not-a-number"],
             vec!["--get", "1", "zz"],
             vec!["--list", "extra"],
+            vec!["--locate", "extra"],
             vec!["--wat"],
             vec!["--list", "--show"],
+            vec!["--locate", "--show"],
             vec!["--show", "--get", "1", "0x10"],
             vec!["--tray", "--list"],
             vec!["--show", "--tray"],
             vec!["--tray", "--show", "--fake"],
             vec!["--list", "--get", "1", "0x10"],
+            vec!["--list", "--locate"],
             vec!["1"],
         ] {
             let result = parse_args(&args(&invalid));

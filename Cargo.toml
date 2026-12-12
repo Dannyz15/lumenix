@@ -28,8 +28,9 @@ toml = "1"
 directories = "6"
 
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
-# display enumeration), the DWM and shell calls that style the flyout, and the
-# per-user registry for the tray theme and "Start with Windows".
+# display enumeration), the DWM and shell calls that style the flyout, the
+# per-user registry for the tray theme and "Start with Windows", and the
+# Windows location API used by sunrise/sunset mode.
 # Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -44,6 +45,8 @@ global-hotkey = "0.11"
 # Decodes the embedded .ico files into the RGBA pixels that tray-icon accepts.
 ico = "0.6"
 windows = { version = "0.62", features = [
+    "Devices_Geolocation",
+    "Foundation",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
