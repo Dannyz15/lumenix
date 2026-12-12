@@ -1,0 +1,466 @@
+//! The settings file: `%APPDATA%\Lumenix\config.toml`.
+//!
+//! Lumenix remembers a few app settings and the last display values here. The
+//! file is only a record: loading it never writes anything to a monitor.
+//!
+//! Loading is forgiving, so a damaged file can never stop the app from
+//! starting. A missing file gives the defaults, and a file that can't be read
+//! or parsed is moved aside as `config.toml.bad` before the defaults are used.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+use crate::monitors::{MonitorId, VcpCode, vcp};
+
+/// Version of the settings file format written by this build.
+pub const VERSION: u32 = 1;
+
+/// The settings file name inside the Lumenix config folder.
+const FILE_NAME: &str = "config.toml";
+
+/// The VCP codes [`Config::remember`] stores.
+const REMEMBERED_CODES: [VcpCode; 6] = [
+    vcp::BRIGHTNESS,
+    vcp::CONTRAST,
+    vcp::COLOR_PRESET,
+    vcp::RED_GAIN,
+    vcp::GREEN_GAIN,
+    vcp::BLUE_GAIN,
+];
+
+/// Everything Lumenix remembers between runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    /// Version of the file format; [`VERSION`] for files written by this build.
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// App settings.
+    #[serde(default)]
+    pub settings: Settings,
+    /// Remembered display values, keyed by [`MonitorId`] text.
+    #[serde(default)]
+    pub monitors: BTreeMap<String, MonitorValues>,
+}
+
+fn default_version() -> u32 {
+    VERSION
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            settings: Settings::default(),
+            monitors: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Remember one display value for the monitor with this ID.
+    ///
+    /// Only brightness, contrast, colour preset and the RGB gains are stored;
+    /// other VCP codes are ignored. This only records the value: it is never
+    /// sent back to a monitor.
+    pub fn remember(&mut self, id: &MonitorId, code: VcpCode, value: u16) {
+        if !REMEMBERED_CODES.contains(&code) {
+            return;
+        }
+        let values = self.monitors.entry(id.0.clone()).or_default();
+        match code {
+            vcp::BRIGHTNESS => values.brightness = Some(value),
+            vcp::CONTRAST => values.contrast = Some(value),
+            vcp::COLOR_PRESET => values.preset = Some(value),
+            vcp::RED_GAIN => values.red = Some(value),
+            vcp::GREEN_GAIN => values.green = Some(value),
+            vcp::BLUE_GAIN => values.blue = Some(value),
+            _ => {}
+        }
+    }
+}
+
+/// App-level settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Start Lumenix when the user signs in.
+    pub autostart: bool,
+    /// Start with the flyout hidden in the tray.
+    pub start_hidden: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            start_hidden: true,
+        }
+    }
+}
+
+/// Display values remembered for one monitor.
+///
+/// Every value is optional, and values that were never set are left out of the
+/// file instead of being written as `null`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorValues {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub red: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub green: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blue: Option<u16>,
+}
+
+/// Path of the settings file, e.g. `%APPDATA%\Lumenix\config.toml`.
+///
+/// `None` when the OS doesn't provide a config folder.
+pub fn path() -> Option<PathBuf> {
+    let dirs = ProjectDirs::from("", "", "Lumenix")?;
+    let config_dir = dirs.config_dir();
+    // `directories` adds a `config` subfolder under the project folder on
+    // Windows. Lumenix keeps its file directly in `%APPDATA%\Lumenix`, so use
+    // the project folder there instead.
+    let config_dir = if cfg!(windows) {
+        config_dir.parent().unwrap_or(config_dir)
+    } else {
+        config_dir
+    };
+    Some(config_dir.join(FILE_NAME))
+}
+
+/// Read the settings from `path`.
+///
+/// A missing file gives the defaults. A file that can't be read or parsed is
+/// moved aside as `config.toml.bad` and the defaults are returned instead.
+pub fn load_from(path: impl AsRef<Path>) -> Config {
+    let path = path.as_ref();
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Config::default(),
+        Err(_) => {
+            set_aside(path);
+            return Config::default();
+        }
+    };
+    match toml::from_str(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            set_aside(path);
+            Config::default()
+        }
+    }
+}
+
+/// Read the settings from [`path`]. A missing or unusable file gives defaults.
+pub fn load() -> Config {
+    match path() {
+        Some(path) => load_from(path),
+        None => Config::default(),
+    }
+}
+
+/// Write the settings to `path`, creating the folder if needed.
+///
+/// The file is replaced atomically: the new contents go to `config.toml.tmp`
+/// first, then the temporary file is renamed over `config.toml`. A failed save
+/// removes its temporary file.
+pub fn save_to(config: &Config, path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+
+    let text =
+        toml::to_string_pretty(config).map_err(|error| io::Error::other(error.to_string()))?;
+    let temp = path.with_extension("toml.tmp");
+    if let Err(error) = fs::write(&temp, text) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Write the settings to [`path`].
+pub fn save(config: &Config) -> io::Result<()> {
+    let path = path().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "no settings folder for this user")
+    })?;
+    save_to(config, path)
+}
+
+/// Move an unusable settings file to `config.toml.bad`, replacing an older
+/// backup. Failing to move it is not fatal: the caller still gets defaults.
+fn set_aside(path: &Path) {
+    let bad = path.with_extension("toml.bad");
+    // Removing the old backup first also replaces it on platforms where
+    // `rename` refuses an existing destination.
+    let _ = fs::remove_file(&bad);
+    let _ = fs::rename(path, bad);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    /// A unique temporary folder for one test, removed when the test ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> io::Result<Self> {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "lumenix-config-{}-{}-{name}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path)?;
+            Ok(Self(path))
+        }
+
+        fn config_path(&self) -> PathBuf {
+            self.0.join(FILE_NAME)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn monitor_id() -> MonitorId {
+        MonitorId(r"DISPLAY\CND60D2\TEST".into())
+    }
+
+    #[test]
+    fn round_trip_keeps_settings_and_monitor_values() -> TestResult {
+        let dir = TempDir::new("round-trip")?;
+        let path = dir.config_path();
+        let id = monitor_id();
+
+        let mut config = Config::default();
+        config.settings.autostart = true;
+        config.settings.start_hidden = false;
+        config.remember(&id, vcp::BRIGHTNESS, 45);
+        config.remember(&id, vcp::CONTRAST, 80);
+        config.remember(&id, vcp::COLOR_PRESET, 0x0B);
+        config.remember(&id, vcp::RED_GAIN, 60);
+        config.remember(&id, vcp::GREEN_GAIN, 61);
+        config.remember(&id, vcp::BLUE_GAIN, 62);
+
+        save_to(&config, &path)?;
+
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn path_points_at_the_lumenix_config_file() -> TestResult {
+        let path = path().ok_or("this system has no config folder")?;
+
+        assert!(path.ends_with(Path::new("Lumenix").join(FILE_NAME)));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() -> TestResult {
+        let dir = TempDir::new("missing")?;
+        let path = dir.config_path();
+
+        let config = load_from(&path);
+
+        assert_eq!(config, Config::default());
+        assert_eq!(config.version, VERSION);
+        assert!(!config.settings.autostart);
+        assert!(config.settings.start_hidden);
+        assert!(!path.with_extension("toml.bad").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_toml_is_moved_aside_and_gives_defaults() -> TestResult {
+        let dir = TempDir::new("invalid")?;
+        let path = dir.config_path();
+        let bad = path.with_extension("toml.bad");
+        fs::write(&path, "not = [valid")?;
+        fs::write(&bad, "an older backup")?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config, Config::default());
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&bad)?, "not = [valid");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() -> TestResult {
+        let dir = TempDir::new("unknown-fields")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+future_setting = "ignored"
+
+[settings]
+autostart = true
+future_toggle = true
+
+[monitors.'DISPLAY\CND60D2\TEST']
+brightness = 35
+future_value = 99
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert!(config.settings.start_hidden);
+        assert_eq!(
+            config
+                .monitors
+                .get(&monitor_id().0)
+                .and_then(|values| values.brightness),
+            Some(35)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_fields_get_defaults() -> TestResult {
+        let dir = TempDir::new("missing-fields")?;
+        let path = dir.config_path();
+        fs::write(&path, "[settings]\nautostart = true\n")?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config.version, VERSION);
+        assert!(config.settings.autostart);
+        assert!(config.settings.start_hidden);
+        assert!(config.monitors.is_empty());
+
+        // An empty file is valid TOML and also gives every default.
+        fs::write(&path, "")?;
+        assert_eq!(load_from(&path), Config::default());
+        Ok(())
+    }
+
+    #[test]
+    fn remember_stores_each_display_value() {
+        let id = monitor_id();
+        let mut config = Config::default();
+
+        config.remember(&id, vcp::BRIGHTNESS, 10);
+        config.remember(&id, vcp::CONTRAST, 20);
+        config.remember(&id, vcp::COLOR_PRESET, 0x0B);
+        config.remember(&id, vcp::RED_GAIN, 40);
+        config.remember(&id, vcp::GREEN_GAIN, 50);
+        config.remember(&id, vcp::BLUE_GAIN, 60);
+
+        assert_eq!(
+            config.monitors.get(&id.0),
+            Some(&MonitorValues {
+                brightness: Some(10),
+                contrast: Some(20),
+                preset: Some(0x0B),
+                red: Some(40),
+                green: Some(50),
+                blue: Some(60),
+            })
+        );
+    }
+
+    #[test]
+    fn remember_ignores_other_codes() {
+        let id = monitor_id();
+        let mut config = Config::default();
+
+        config.remember(&id, vcp::INPUT_SOURCE, 1);
+        config.remember(&id, vcp::FACTORY_RESET, 1);
+        assert!(config.monitors.is_empty());
+
+        config.remember(&id, vcp::BRIGHTNESS, 10);
+        config.remember(&id, vcp::POWER_MODE, 1);
+        assert_eq!(config.monitors.len(), 1);
+        assert_eq!(
+            config
+                .monitors
+                .get(&id.0)
+                .and_then(|values| values.brightness),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn save_is_atomic_and_leaves_no_temporary_file() -> TestResult {
+        let dir = TempDir::new("atomic")?;
+        let path = dir.config_path();
+        let temp = path.with_extension("toml.tmp");
+
+        let mut first = Config::default();
+        first.remember(&MonitorId("MON-1".into()), vcp::BRIGHTNESS, 10);
+        save_to(&first, &path)?;
+        assert!(!temp.exists());
+
+        let mut second = Config::default();
+        second.settings.autostart = true;
+        second.remember(&MonitorId("MON-2".into()), vcp::BRIGHTNESS, 20);
+        save_to(&second, &path)?;
+
+        assert!(!temp.exists());
+        assert_eq!(load_from(&path), second);
+        Ok(())
+    }
+
+    #[test]
+    fn save_creates_the_folder() -> TestResult {
+        let dir = TempDir::new("create-folder")?;
+        let path = dir.0.join("nested").join("folder").join(FILE_NAME);
+
+        save_to(&Config::default(), &path)?;
+
+        assert!(path.exists());
+        assert_eq!(load_from(&path), Config::default());
+        Ok(())
+    }
+
+    #[test]
+    fn unset_values_are_left_out_of_the_file() -> TestResult {
+        let dir = TempDir::new("unset-values")?;
+        let path = dir.config_path();
+        let id = monitor_id();
+        let mut config = Config::default();
+        config.remember(&id, vcp::BRIGHTNESS, 50);
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("brightness = 50"));
+        assert!(!text.contains("contrast"));
+        assert!(!text.contains("red ="));
+        Ok(())
+    }
+}

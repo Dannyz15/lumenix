@@ -15,6 +15,18 @@ publish = false
 # flyout so it can be styled and positioned like a Windows 11 flyout.
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
 
+# `serde` derives the settings file format (`config.rs`) and the WMI query
+# results. It is needed on every target now, not just Windows, so the config
+# module can be compiled and tested everywhere.
+serde = { version = "1", features = ["derive"] }
+
+# `toml` reads and writes the settings file (`config.rs`).
+toml = "1"
+
+# `directories` finds the per-user config folder (`%APPDATA%\Lumenix` on
+# Windows) for the settings file.
+directories = "6"
+
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
 # display enumeration), plus the DWM and shell calls that style the flyout.
 # Target-specific: other systems use the stub backend and a no-op window style.
@@ -29,10 +41,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# WMI access for the laptop panel backend (`root\wmi`, brightness only) and the
-# derive macros for its query results. Target-specific, like `windows`.
+# WMI access for the laptop panel backend (`root\wmi`, brightness only).
+# Target-specific, like `windows`.
 wmi = { version = "0.18", default-features = false }
-serde = { version = "1", features = ["derive"] }
 
 [build-dependencies]
 slint-build = "1.19"

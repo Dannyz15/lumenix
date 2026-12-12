@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod config;
 pub mod controls;
 pub mod monitors;
 pub mod window_style;
