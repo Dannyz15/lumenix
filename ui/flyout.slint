@@ -15,6 +15,7 @@ export struct CardData {
     contrast: int,
     contrast-max: int,
     presets: [string],
+    preset-details: [string],
     preset-index: int,
     gains-enabled: bool,
     red: int,
@@ -359,10 +360,11 @@ component SliderRow inherits HorizontalLayout {
 // One segment of the colour-temperature preset picker.
 component SegmentButton inherits Rectangle {
     in property <string> text;
+    in property <string> detail: "";
     in property <bool> selected: false;
     callback clicked;
 
-    height: 28px;
+    height: 40px;
     horizontal-stretch: 1;
     border-radius: 4px;
     background: selected
@@ -372,22 +374,41 @@ component SegmentButton inherits Rectangle {
     border-color: selected ? Theme.accent : Theme.card-stroke;
 
     accessible-role: button;
-    accessible-label: text;
+    accessible-label: root.detail == "" ? root.text : root.text + ", " + root.detail;
     accessible-checkable: true;
     accessible-checked: selected;
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
 
-    Text {
-        text: root.text;
+    VerticalLayout {
         width: 100%;
         height: 100%;
-        color: root.selected ? #FFFFFF : Palette.foreground;
-        font-size: 11px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
+        alignment: center;
+        spacing: 0px;
+
+        Text {
+            text: root.text;
+            width: 100%;
+            height: 14px;
+            color: root.selected ? #FFFFFF : Palette.foreground;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if (root.detail != "") : Text {
+            text: root.detail;
+            width: 100%;
+            height: 12px;
+            color: root.selected ? #FFFFFFE6 : Theme.secondary-text;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
     }
 
     touch := TouchArea {
@@ -601,6 +622,7 @@ component MonitorCard inherits VerticalLayout {
 
                         for preset[preset-index] in root.card.presets : SegmentButton {
                             text: preset;
+                            detail: root.card.preset-details[preset-index];
                             selected: preset-index == root.selected-preset;
                             clicked => {
                                 root.selected-preset = preset-index;
@@ -678,8 +700,9 @@ export component Flyout inherits Window {
             has-colour: true,
             contrast: 50,
             contrast-max: 100,
-            presets: ["sRGB", "Warm", "Cool", "User"],
-            preset-index: 0,
+            presets: ["Warm", "Normal", "Cool", "Custom"],
+            preset-details: ["5000K", "6500K", "9300K", "R/G/B"],
+            preset-index: 3,
             gains-enabled: true,
             red: 100,
             green: 96,
@@ -696,6 +719,7 @@ export component Flyout inherits Window {
             contrast: 0,
             contrast-max: 0,
             presets: [],
+            preset-details: [],
             preset-index: -1,
             gains-enabled: false,
             red: 0,

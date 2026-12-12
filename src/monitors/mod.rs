@@ -86,7 +86,8 @@ pub mod vcp {
     pub const POWER_MODE: VcpCode = VcpCode(0xD6);
     pub const DISPLAY_MODE: VcpCode = VcpCode(0xDC);
 
-    /// Colour preset value meaning "User" mode, where RGB gains apply (MCCS standard).
+    /// Colour preset value meaning "User" mode (shown as "Custom"), where RGB
+    /// gains apply (MCCS standard).
     pub const PRESET_USER_1: u16 = 0x0B;
 }
 

@@ -12,8 +12,10 @@ use crate::worker::{Command, MonitorState};
 pub struct Preset {
     /// The MCCS value written to [`vcp::COLOR_PRESET`].
     pub value: u16,
-    /// Human-readable label, e.g. `6500K` or `User`.
+    /// Human-readable name, e.g. `Normal` or `Custom`.
     pub label: String,
+    /// The detail shown under the name, e.g. `6500K` or `R/G/B`.
+    pub detail: String,
 }
 
 /// Everything the flyout needs to draw one monitor card.
@@ -30,7 +32,7 @@ pub struct Card {
     pub preset: Option<u16>,
     /// Red, green and blue gain, when the monitor reports all three.
     pub gains: Option<[VcpValue; 3]>,
-    /// Whether the RGB gains apply: only in the User preset.
+    /// Whether the RGB gains apply: only in the Custom preset.
     pub gains_enabled: bool,
 }
 
@@ -46,6 +48,7 @@ pub fn card(state: &MonitorState) -> Card {
                 .map(|&value| Preset {
                     value,
                     label: preset_label(value),
+                    detail: preset_detail(value),
                 })
                 .collect()
         })
@@ -80,19 +83,32 @@ pub fn card(state: &MonitorState) -> Card {
 fn preset_label(value: u16) -> String {
     match value {
         0x01 => "sRGB".to_owned(),
+        0x04 => "Warm".to_owned(),
+        0x05 => "Normal".to_owned(),
+        0x06 => "Neutral".to_owned(),
+        0x08 => "Cool".to_owned(),
+        0x0B => "Custom".to_owned(),
+        other => format!("Preset 0x{other:02X}"),
+    }
+}
+
+/// The detail shown under a colour preset label.
+fn preset_detail(value: u16) -> String {
+    match value {
+        0x01 => "standard".to_owned(),
         0x04 => "5000K".to_owned(),
         0x05 => "6500K".to_owned(),
         0x06 => "7500K".to_owned(),
         0x08 => "9300K".to_owned(),
-        0x0B => "User".to_owned(),
-        other => format!("Preset 0x{other:02X}"),
+        0x0B => "R/G/B".to_owned(),
+        _ => String::new(),
     }
 }
 
 /// The commands that write one RGB gain.
 ///
-/// Gains only apply in the User preset, so when another preset is active and
-/// the monitor offers User, the preset is switched first. The worker's write
+/// Gains only apply in the Custom preset, so when another preset is active and
+/// the monitor offers Custom, the preset is switched first. The worker's write
 /// queue already writes `0x14` before `0x16`–`0x1A`.
 pub fn gain_commands(card: &Card, code: VcpCode, value: u16) -> Vec<Command> {
     let mut commands = Vec::with_capacity(2);
@@ -237,7 +253,14 @@ mod tests {
                 .iter()
                 .map(|preset| preset.label.as_str())
                 .collect::<Vec<_>>(),
-            ["5000K", "6500K", "9300K", "User"]
+            ["Warm", "Normal", "Cool", "Custom"]
+        );
+        assert_eq!(
+            card.presets
+                .iter()
+                .map(|preset| preset.detail.as_str())
+                .collect::<Vec<_>>(),
+            ["5000K", "6500K", "9300K", "R/G/B"]
         );
         assert_eq!(card.preset, Some(0x05));
         assert_eq!(
@@ -377,11 +400,22 @@ mod tests {
     #[test]
     fn preset_labels_follow_the_mccs_values() {
         assert_eq!(preset_label(0x01), "sRGB");
-        assert_eq!(preset_label(0x04), "5000K");
-        assert_eq!(preset_label(0x05), "6500K");
-        assert_eq!(preset_label(0x06), "7500K");
-        assert_eq!(preset_label(0x08), "9300K");
-        assert_eq!(preset_label(0x0B), "User");
+        assert_eq!(preset_label(0x04), "Warm");
+        assert_eq!(preset_label(0x05), "Normal");
+        assert_eq!(preset_label(0x06), "Neutral");
+        assert_eq!(preset_label(0x08), "Cool");
+        assert_eq!(preset_label(0x0B), "Custom");
         assert_eq!(preset_label(0x0E), "Preset 0x0E");
+    }
+
+    #[test]
+    fn preset_details_follow_the_mccs_values() {
+        assert_eq!(preset_detail(0x01), "standard");
+        assert_eq!(preset_detail(0x04), "5000K");
+        assert_eq!(preset_detail(0x05), "6500K");
+        assert_eq!(preset_detail(0x06), "7500K");
+        assert_eq!(preset_detail(0x08), "9300K");
+        assert_eq!(preset_detail(0x0B), "R/G/B");
+        assert_eq!(preset_detail(0x0E), "");
     }
 }
