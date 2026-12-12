@@ -19,11 +19,16 @@ use slint::{
 
 use crate::autostart;
 use crate::cli;
-use crate::config::{self, Config, SaveDebounce};
+use crate::config::{self, Config, SaveDebounce, StoredLocation};
 use crate::controls::{self, Card};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys};
+use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::profiles::{self, NameError, Profile};
+use crate::schedule::{
+    self, AutoConfig, AutoMode, LocalDateTime, Pause, PausePolicy, PauseState, SchedulePoint,
+    TimeOfDay,
+};
 use crate::tray::{Action as TrayAction, Tray};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
 use crate::window_style;
@@ -36,10 +41,25 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{CardData, Flyout};
+use ui::{AutoPointData, CardData, Flyout};
 
 /// How often the UI checks for events from the worker thread.
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
+
+/// How often the auto brightness engine moves each monitor one step.
+///
+/// One step is about 1 % of a monitor's range, so a full change takes minutes
+/// instead of jumping.
+const AUTO_TICK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How often the engine recomputes the level auto brightness should use.
+const AUTO_TARGET_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How old a stored location may be before Lumenix asks Windows again.
+const LOCATION_REFRESH_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// How long to wait after a failed location request before trying again.
+const LOCATION_RETRY: Duration = Duration::from_secs(60 * 60);
 
 /// How long an error stays on a monitor card.
 const ERROR_DURATION: Duration = Duration::from_secs(3);
@@ -103,13 +123,30 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     // The full cards keep the data the flyout doesn't draw (preset values,
     // monitor IDs), so callbacks can send commands by monitor ID.
     let cards = Rc::new(RefCell::new(Cards::default()));
+    let auto = Rc::new(RefCell::new(AutoState::default()));
 
     let state = Rc::new(FlyoutState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
     window.set_update_check_automatic(settings.borrow().config.updates.check_automatically);
 
-    connect_callbacks(&window, &worker, &cards, &settings, &tray, &model, &updates);
+    connect_callbacks(
+        &window,
+        CardContext {
+            worker: &worker,
+            cards: &cards,
+            model: &model,
+        },
+        &settings,
+        &tray,
+        &updates,
+        &auto,
+    );
     sync_profiles(&window, &settings, &tray);
+    sync_auto_panel(&window, &settings.borrow());
+    sync_auto_location(&window, &settings.borrow(), &auto.borrow());
+    if let Some(now) = LocalDateTime::now() {
+        sync_auto_status(&window, &settings.borrow(), &auto.borrow(), now);
+    }
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -205,6 +242,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let cards = Rc::clone(&cards);
         let worker = Rc::clone(&worker);
         let hotkey_manager = Rc::clone(&hotkey_manager);
+        let auto = Rc::clone(&auto);
         let updates = Rc::clone(&updates);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
@@ -248,6 +286,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                             .iter()
                             .position(|profile| same_profile_name(&profile.name, &name));
                         if let Some(index) = index {
+                            pause_auto_for_manual_change(&window, &settings, &auto);
                             apply_profile(
                                 index, &window, &model, &cards, &settings, &worker, &tray,
                             );
@@ -272,7 +311,25 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 let Some(window) = weak.upgrade() else {
                     return;
                 };
+                pause_auto_for_manual_change(&window, &settings, &auto);
                 apply_hotkey(action, &window, &model, &cards, &settings, &worker, &tray);
+            }
+        });
+    }
+
+    // Auto brightness runs on the UI thread but only queues worker commands;
+    // the monitor calls themselves stay on the worker thread.
+    let auto_timer = Timer::default();
+    {
+        let weak = window.as_weak();
+        let worker = Rc::clone(&worker);
+        let model = Rc::clone(&model);
+        let cards = Rc::clone(&cards);
+        let settings = Rc::clone(&settings);
+        let auto = Rc::clone(&auto);
+        auto_timer.start(TimerMode::Repeated, AUTO_TICK_INTERVAL, move || {
+            if let Some(window) = weak.upgrade() {
+                poll_auto(&window, &worker, &model, &cards, &settings, &auto);
             }
         });
     }
@@ -288,6 +345,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     size_timer.stop();
     timer.stop();
     tray_timer.stop();
+    auto_timer.stop();
     // "Quit" already saved, but a save still pending from the last slider
     // move must not be lost if the loop ends some other way.
     settings.borrow_mut().save_now();
@@ -380,6 +438,619 @@ fn fit_to_content(window: &Flyout, state: &FlyoutState) {
     }
 }
 
+/// Runtime state of the auto brightness engine.
+///
+/// The settings themselves live in [`Settings::config`]; this only keeps what
+/// is not part of the file: the pause, the target being ramped to and any
+/// location request in flight.
+#[derive(Debug, Default)]
+struct AutoState {
+    pause: Pause,
+    location_request: Option<Receiver<Result<Coordinates, LocationError>>>,
+    location_error: Option<String>,
+    location_attempt: Option<Instant>,
+    target: Option<u8>,
+    next_target: Option<Instant>,
+}
+
+impl AutoState {
+    /// Forget the computed target so the next tick reads the settings again.
+    fn invalidate(&mut self) {
+        self.target = None;
+        self.next_target = None;
+    }
+
+    /// Collect a finished location request. Returns `true` when a new place
+    /// was stored, so the target should be recomputed.
+    fn poll_location(&mut self, settings: &mut Settings) -> bool {
+        let Some(receiver) = self.location_request.take() else {
+            return false;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(coordinates)) => {
+                settings.config.location = Some(StoredLocation {
+                    latitude: coordinates.latitude,
+                    longitude: coordinates.longitude,
+                    updated: updater::now_unix(),
+                });
+                settings.save_now();
+                self.location_error = None;
+                self.location_attempt = Some(Instant::now());
+                true
+            }
+            Ok(Err(error)) => {
+                self.location_error = Some(error.to_string());
+                self.location_attempt = Some(Instant::now());
+                false
+            }
+            Err(TryRecvError::Empty) => {
+                self.location_request = Some(receiver);
+                false
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.location_error = Some(
+                    "Windows location stopped before answering. Try again, or use the time schedule instead."
+                        .to_owned(),
+                );
+                self.location_attempt = Some(Instant::now());
+                false
+            }
+        }
+    }
+
+    /// Ask Windows for a place when sun mode needs one, or when the stored one
+    /// is a week old. The request itself runs on its own thread.
+    fn request_location_if_needed(&mut self, settings: &Settings) {
+        let config = &settings.config;
+        if !config.auto.enabled
+            || config.auto.mode != AutoMode::Sun
+            || self.location_request.is_some()
+        {
+            return;
+        }
+        let now = updater::now_unix();
+        if let Some(location) = config.location
+            && !location_is_stale(location.updated, now)
+        {
+            return;
+        }
+        if self
+            .location_attempt
+            .is_some_and(|attempt| attempt.elapsed() < LOCATION_RETRY)
+        {
+            return;
+        }
+        self.location_request = Some(location::request_in_background());
+        self.location_attempt = Some(Instant::now());
+    }
+}
+
+/// Whether a stored location is old enough to refresh.
+fn location_is_stale(updated: u64, now: u64) -> bool {
+    now.saturating_sub(updated) >= LOCATION_REFRESH_SECS
+}
+
+/// One auto brightness tick: collect a location, resume a due pause, move each
+/// monitor one step towards the target and refresh the status line.
+fn poll_auto(
+    window: &Flyout,
+    worker: &WorkerHandle,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let Some(now) = LocalDateTime::now() else {
+        return;
+    };
+
+    {
+        let mut auto = auto.borrow_mut();
+        if auto.poll_location(&mut settings.borrow_mut()) {
+            auto.invalidate();
+        }
+        auto.pause.resume_if_due(now);
+        auto.request_location_if_needed(&settings.borrow());
+    }
+
+    let config = settings.borrow().config.auto.clone();
+    let location = settings
+        .borrow()
+        .config
+        .location
+        .map(|location| (location.latitude, location.longitude));
+    let target = {
+        let mut auto = auto.borrow_mut();
+        if auto.next_target.is_none_or(|next| Instant::now() >= next) {
+            auto.target = schedule::target_level(&config, now, location);
+            auto.next_target = Some(Instant::now() + AUTO_TARGET_INTERVAL);
+        }
+        auto.target
+    };
+
+    let paused = auto.borrow().pause.is_paused(now);
+    if config.enabled
+        && !paused
+        && let Some(target) = target
+    {
+        ramp_all_brightness(target, model, cards, settings, worker);
+    }
+
+    sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+}
+
+/// Move every monitor with a known brightness one step towards `target`.
+///
+/// The card model, the worker state and the remembered value all change at
+/// once, like a hotkey press, so the slider follows the ramp.
+fn ramp_all_brightness(
+    target: u8,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+) {
+    let changes: Vec<(usize, MonitorId, u16)> = {
+        let mut cards = cards.borrow_mut();
+        let Cards { data, states, .. } = &mut *cards;
+        let mut changes = Vec::new();
+        for (row, card) in data.iter_mut().enumerate() {
+            let id = card.id.clone();
+            let Some(brightness) = &mut card.brightness else {
+                continue;
+            };
+            if brightness.max == 0 {
+                continue;
+            }
+            let next = next_auto_brightness(brightness.current, target, brightness.max);
+            if next == brightness.current {
+                continue;
+            }
+            brightness.current = next;
+            if let Some(state) = states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = next;
+            }
+            changes.push((row, id, next));
+        }
+        changes
+    };
+
+    for (row, id, value) in changes {
+        settings.borrow_mut().remember(&id, vcp::BRIGHTNESS, value);
+        let _ = worker.send(Command::SetBrightness { id, value });
+        let cards = cards.borrow();
+        set_row(model, &cards, row);
+    }
+}
+
+/// The monitor value for a 0-100 auto level.
+fn scale_level(level: u8, maximum: u16) -> u16 {
+    let value = (u16::from(level) * maximum + 50) / 100;
+    value.min(maximum)
+}
+
+/// One auto step, about 1 % of a monitor's range but never zero.
+fn auto_step(maximum: u16) -> u16 {
+    (maximum / 100).max(1)
+}
+
+/// The brightness after one auto step towards a 0-100 `target`.
+fn next_auto_brightness(current: u16, target: u8, maximum: u16) -> u16 {
+    schedule::step_towards(current, scale_level(target, maximum), auto_step(maximum))
+}
+
+/// Apply the pause policy after a manual brightness change.
+fn pause_auto_for_manual_change(
+    window: &Flyout,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let Some(now) = LocalDateTime::now() else {
+        return;
+    };
+    let (policy, next_change) = {
+        let settings = settings.borrow();
+        let config = &settings.config.auto;
+        if !config.enabled {
+            return;
+        }
+        let location = settings
+            .config
+            .location
+            .map(|location| (location.latitude, location.longitude));
+        (config.pause, schedule::next_change(config, now, location))
+    };
+
+    let state = auto
+        .borrow_mut()
+        .pause
+        .on_manual_change(policy, now, next_change);
+    auto.borrow_mut().invalidate();
+
+    if state == PauseState::TurnOff {
+        {
+            let mut settings = settings.borrow_mut();
+            settings.config.auto.enabled = false;
+            settings.save_now();
+        }
+        auto.borrow_mut().pause = Pause::default();
+        window.set_auto_enabled(false);
+    }
+
+    sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+}
+
+/// The line under the Auto brightness switch.
+fn auto_status_text(
+    config: &AutoConfig,
+    pause: PauseState,
+    target: Option<u8>,
+    now: LocalDateTime,
+    has_location: bool,
+) -> String {
+    if !config.enabled {
+        return "Off".to_owned();
+    }
+    match pause {
+        PauseState::PausedUntil(Some(until)) if now < until => {
+            return format!("Paused until {}", until.time());
+        }
+        PauseState::PausedUntil(None) => return "Paused".to_owned(),
+        PauseState::Running | PauseState::PausedUntil(Some(_)) | PauseState::TurnOff => {}
+    }
+
+    match config.mode {
+        AutoMode::Sun => {
+            if !has_location {
+                return "Auto: waiting for location".to_owned();
+            }
+            match target {
+                Some(level) => {
+                    let midpoint =
+                        (u16::from(config.day_level) + u16::from(config.night_level)) / 2;
+                    if u16::from(level) >= midpoint {
+                        "Auto: following the sun (day)".to_owned()
+                    } else {
+                        "Auto: following the sun (night)".to_owned()
+                    }
+                }
+                None => "Auto: waiting for location".to_owned(),
+            }
+        }
+        AutoMode::Schedule => match schedule::next_change(config, now, None) {
+            Some(change) => format!("Auto: {} schedule", change.time()),
+            None => "Auto: add a schedule point".to_owned(),
+        },
+    }
+}
+
+/// The location line in the auto brightness panel.
+fn auto_location_text(config: &AutoConfig, auto: &AutoState, has_location: bool) -> (String, bool) {
+    if config.mode != AutoMode::Sun {
+        return (String::new(), false);
+    }
+    if has_location {
+        return ("Using your approximate location".to_owned(), false);
+    }
+    if let Some(error) = &auto.location_error {
+        return (error.clone(), true);
+    }
+    if auto.location_request.is_some() {
+        return ("Finding your location…".to_owned(), false);
+    }
+    if !config.enabled {
+        return (
+            "Location is requested when auto brightness is on".to_owned(),
+            false,
+        );
+    }
+    ("Finding your location…".to_owned(), false)
+}
+
+/// Write the status line and the location line to the flyout.
+fn sync_auto_status(window: &Flyout, settings: &Settings, auto: &AutoState, now: LocalDateTime) {
+    let config = &settings.config.auto;
+    let status = auto_status_text(
+        config,
+        auto.pause.state(),
+        auto.target,
+        now,
+        settings.config.location.is_some(),
+    );
+    window.set_auto_status(status.as_str().into());
+    sync_auto_location(window, settings, auto);
+}
+
+/// Write only the location line, which does not depend on the current time.
+fn sync_auto_location(window: &Flyout, settings: &Settings, auto: &AutoState) {
+    let (text, error) = auto_location_text(
+        &settings.config.auto,
+        auto,
+        settings.config.location.is_some(),
+    );
+    window.set_auto_location_status(text.as_str().into());
+    window.set_auto_location_error(error);
+}
+
+/// Send the auto brightness settings to the panel.
+fn sync_auto_panel(window: &Flyout, settings: &Settings) {
+    let config = &settings.config.auto;
+    window.set_auto_enabled(config.enabled);
+    window.set_auto_mode(auto_mode_value(config.mode));
+    window.set_auto_day_level(i32::from(config.day_level));
+    window.set_auto_night_level(i32::from(config.night_level));
+    window.set_auto_fade_minutes(i32::from(config.fade_minutes));
+    window.set_auto_pause_policy(pause_policy_value(config.pause));
+    sync_auto_points(window, &config.points);
+}
+
+/// Replace the schedule point model after a point was added or removed.
+fn sync_auto_points(window: &Flyout, points: &[SchedulePoint]) {
+    let rows = points
+        .iter()
+        .map(|point| AutoPointData {
+            time: point.time.to_string().into(),
+            level: i32::from(point.level),
+        })
+        .collect::<Vec<_>>();
+    window.set_auto_points(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+/// Turn an auto mode into the panel's integer value.
+fn auto_mode_value(mode: AutoMode) -> i32 {
+    match mode {
+        AutoMode::Sun => 0,
+        AutoMode::Schedule => 1,
+    }
+}
+
+/// Read the panel's integer value as an auto mode.
+fn auto_mode_from_value(value: i32) -> AutoMode {
+    if value == auto_mode_value(AutoMode::Schedule) {
+        AutoMode::Schedule
+    } else {
+        AutoMode::Sun
+    }
+}
+
+/// Turn a pause policy into the panel's integer value.
+fn pause_policy_value(policy: PausePolicy) -> i32 {
+    match policy {
+        PausePolicy::OneHour => 0,
+        PausePolicy::UntilNextChange => 1,
+        PausePolicy::TurnOff => 2,
+    }
+}
+
+/// Read the panel's integer value as a pause policy.
+fn pause_policy_from_value(value: i32) -> PausePolicy {
+    match value {
+        1 => PausePolicy::UntilNextChange,
+        2 => PausePolicy::TurnOff,
+        _ => PausePolicy::OneHour,
+    }
+}
+
+/// Clamp a Slint integer to a range and a 0-100 level.
+fn level_value(value: i32) -> u8 {
+    clamp_integer(value, 100) as u8
+}
+
+/// Clamp a Slint integer to 0..=max.
+fn clamp_integer(value: i32, max: u16) -> u16 {
+    u16::try_from(value).unwrap_or(0).min(max)
+}
+
+/// Change the time of a schedule point and keep the list sorted.
+///
+/// A time that does not parse, or one another point already uses, leaves the
+/// schedule unchanged and returns the message for the panel.
+fn update_point_time(
+    config: &mut AutoConfig,
+    index: usize,
+    text: &str,
+) -> Result<(), &'static str> {
+    let time = TimeOfDay::parse(text).map_err(|_| "Times look like 07:30")?;
+    let mut points = config.points.clone();
+    let point = points.get_mut(index).ok_or("That schedule point is gone")?;
+    point.time = time;
+    points.sort_by_key(|point| point.time);
+    if points.windows(2).any(|pair| pair[0].time == pair[1].time) {
+        return Err("Two points can't share the same time");
+    }
+    config.points = points;
+    Ok(())
+}
+
+/// Add a point at the next free quarter hour after the last one.
+fn add_point(config: &mut AutoConfig) -> Result<(), &'static str> {
+    if config.points.len() >= 8 {
+        return Err("A schedule can have up to 8 points");
+    }
+    let start = config
+        .points
+        .last()
+        .map_or(0, |point| (point.time.minutes() + 15) % (24 * 60));
+    let mut points = config.points.clone();
+    for slot in 0..(24 * 60 / 15) {
+        let minutes = (start + slot * 15) % (24 * 60);
+        let Some(time) = TimeOfDay::from_minutes(minutes) else {
+            continue;
+        };
+        if points.iter().any(|point| point.time == time) {
+            continue;
+        }
+        points.push(SchedulePoint { time, level: 50 });
+        points.sort_by_key(|point| point.time);
+        config.points = points;
+        return Ok(());
+    }
+    Err("No free time is left for another point")
+}
+
+/// Remove a schedule point. Returns `false` when the index is gone.
+fn remove_point(config: &mut AutoConfig, index: usize) -> bool {
+    if index >= config.points.len() {
+        return false;
+    }
+    config.points.remove(index);
+    true
+}
+
+/// Mark the config as changed and make the engine read it again.
+fn auto_settings_changed(settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
+    settings.borrow_mut().save.touch(Instant::now());
+    auto.borrow_mut().invalidate();
+}
+
+/// Turn auto brightness on or off from the switch.
+fn toggle_auto(
+    window: &Flyout,
+    enabled: bool,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    {
+        let mut settings = settings.borrow_mut();
+        settings.config.auto.enabled = enabled;
+        settings.save_now();
+    }
+    auto.borrow_mut().pause = Pause::default();
+    auto.borrow_mut().invalidate();
+    auto.borrow_mut()
+        .request_location_if_needed(&settings.borrow());
+    window.set_auto_enabled(enabled);
+    window.set_auto_error("".into());
+    refresh_auto_status(window, settings, auto);
+}
+
+/// Pick Sun or Schedule mode.
+fn select_auto_mode(
+    window: &Flyout,
+    value: i32,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let mode = auto_mode_from_value(value);
+    {
+        let mut settings = settings.borrow_mut();
+        settings.config.auto.mode = mode;
+        settings.save_now();
+    }
+    auto.borrow_mut().pause = Pause::default();
+    auto.borrow_mut().invalidate();
+    auto.borrow_mut()
+        .request_location_if_needed(&settings.borrow());
+    window.set_auto_mode(auto_mode_value(mode));
+    window.set_auto_error("".into());
+    refresh_auto_status(window, settings, auto);
+}
+
+/// Refresh both status lines after a setting changed.
+fn refresh_auto_status(window: &Flyout, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
+    sync_auto_location(window, &settings.borrow(), &auto.borrow());
+    if let Some(now) = LocalDateTime::now() {
+        sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+    }
+}
+
+/// The panel's time field changed; apply it when it is a valid time.
+fn auto_point_time_changed(
+    window: &Flyout,
+    index: i32,
+    text: &str,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let Some(index) = usize_index(index) else {
+        return;
+    };
+    let result = {
+        let mut settings = settings.borrow_mut();
+        update_point_time(&mut settings.config.auto, index, text).map(|()| {
+            settings.save_now();
+            settings.config.auto.points.clone()
+        })
+    };
+    match result {
+        Ok(points) => {
+            window.set_auto_error("".into());
+            sync_auto_points(window, &points);
+            auto.borrow_mut().invalidate();
+            refresh_auto_status(window, settings, auto);
+        }
+        Err(message) => window.set_auto_error(message.into()),
+    }
+}
+
+/// The panel's level slider for one point changed.
+fn auto_point_level_changed(
+    index: i32,
+    value: i32,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let Some(index) = usize_index(index) else {
+        return;
+    };
+    {
+        let mut settings = settings.borrow_mut();
+        let Some(point) = settings.config.auto.points.get_mut(index) else {
+            return;
+        };
+        point.level = level_value(value);
+    }
+    auto_settings_changed(settings, auto);
+}
+
+/// Add a schedule point from the panel.
+fn auto_point_add(window: &Flyout, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
+    let result = {
+        let mut settings = settings.borrow_mut();
+        add_point(&mut settings.config.auto).map(|()| {
+            settings.save_now();
+            settings.config.auto.points.clone()
+        })
+    };
+    match result {
+        Ok(points) => {
+            window.set_auto_error("".into());
+            sync_auto_points(window, &points);
+            auto.borrow_mut().invalidate();
+            refresh_auto_status(window, settings, auto);
+        }
+        Err(message) => window.set_auto_error(message.into()),
+    }
+}
+
+/// Remove a schedule point from the panel.
+fn auto_point_remove(
+    window: &Flyout,
+    index: i32,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
+    let Some(index) = usize_index(index) else {
+        return;
+    };
+    let removed = {
+        let mut settings = settings.borrow_mut();
+        let removed = remove_point(&mut settings.config.auto, index);
+        if removed {
+            settings.save_now();
+        }
+        removed
+    };
+    if removed {
+        window.set_auto_error("".into());
+        sync_auto_points(window, &settings.borrow().config.auto.points);
+        auto.borrow_mut().invalidate();
+        refresh_auto_status(window, settings, auto);
+    }
+}
+
 /// Turn a single-instance failure into the error type `main` already returns.
 fn single_instance_error(error: std::io::Error) -> slint::PlatformError {
     slint::PlatformError::from(format!("cannot enforce a single instance: {error}"))
@@ -444,22 +1115,35 @@ impl SingleInstance {
     }
 }
 
+/// The worker, card model and card state that every flyout callback needs.
+struct CardContext<'a> {
+    worker: &'a Rc<WorkerHandle>,
+    cards: &'a Rc<RefCell<Cards>>,
+    model: &'a Rc<VecModel<CardData>>,
+}
+
 /// Wire every flyout callback to a command for the worker thread.
 fn connect_callbacks(
     window: &Flyout,
-    worker: &Rc<WorkerHandle>,
-    cards: &Rc<RefCell<Cards>>,
+    context: CardContext<'_>,
     settings: &Rc<RefCell<Settings>>,
     tray: &Rc<Tray>,
-    model: &Rc<VecModel<CardData>>,
     updates: &Rc<RefCell<UpdateCheck>>,
+    auto: &Rc<RefCell<AutoState>>,
 ) {
+    let worker = context.worker;
+    let cards = context.cards;
+    let model = context.model;
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
     let weak = window.as_weak();
     window.on_brightness_changed(move |index, value| {
         if let Some(id) = card_id(&state, index) {
+            if let Some(window) = weak.upgrade() {
+                pause_auto_for_manual_change(&window, &profile_settings, &auto_state);
+            }
             let _ = handle.send(Command::SetBrightness {
                 id,
                 value: vcp_value(value),
@@ -544,12 +1228,14 @@ fn connect_callbacks(
     let profile_tray = Rc::clone(tray);
     let profile_model = Rc::clone(model);
     let handle = Rc::clone(worker);
+    let profile_auto = Rc::clone(auto);
     let weak = window.as_weak();
     window.on_profile_selected(move |index| {
         let Some(index) = usize_index(index) else {
             return;
         };
         if let Some(window) = weak.upgrade() {
+            pause_auto_for_manual_change(&window, &profile_settings, &profile_auto);
             apply_profile(
                 index,
                 &window,
@@ -614,6 +1300,93 @@ fn connect_callbacks(
         }
     });
 
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_toggled(move |enabled| {
+        if let Some(window) = weak.upgrade() {
+            toggle_auto(&window, enabled, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_mode_selected(move |mode| {
+        if let Some(window) = weak.upgrade() {
+            select_auto_mode(&window, mode, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_day_changed(move |value| {
+        auto_settings.borrow_mut().config.auto.day_level = level_value(value);
+        auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            refresh_auto_status(&window, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_night_changed(move |value| {
+        auto_settings.borrow_mut().config.auto.night_level = level_value(value);
+        auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            refresh_auto_status(&window, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    window.on_auto_fade_changed(move |value| {
+        auto_settings.borrow_mut().config.auto.fade_minutes = clamp_integer(value, 180);
+        auto_settings_changed(&auto_settings, &auto_state);
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    window.on_auto_pause_selected(move |policy| {
+        auto_settings.borrow_mut().config.auto.pause = pause_policy_from_value(policy);
+        auto_settings.borrow_mut().save.touch(Instant::now());
+        auto_state.borrow_mut().invalidate();
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_point_time_changed(move |index, text| {
+        if let Some(window) = weak.upgrade() {
+            auto_point_time_changed(&window, index, text.as_str(), &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    window.on_auto_point_level_changed(move |index, value| {
+        auto_point_level_changed(index, value, &auto_settings, &auto_state);
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_point_add(move || {
+        if let Some(window) = weak.upgrade() {
+            auto_point_add(&window, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
+    window.on_auto_point_remove(move |index| {
+        if let Some(window) = weak.upgrade() {
+            auto_point_remove(&window, index, &auto_settings, &auto_state);
+        }
+    });
     let update_state = Rc::clone(updates);
     let update_tray = Rc::clone(tray);
     let weak = window.as_weak();
@@ -2079,6 +2852,238 @@ mod tests {
             state.values.get(&vcp::COLOR_PRESET),
             Some(&value(vcp::PRESET_USER_1, 0x0B))
         );
+    }
+
+    fn auto_time(hour: u16, minute: u16) -> LocalDateTime {
+        match LocalDateTime::new(2026, 6, 21, hour, minute, 0) {
+            Some(time) => time,
+            None => panic!("the test time should be valid"),
+        }
+    }
+
+    fn point(hour: u16, minute: u16, level: u8) -> SchedulePoint {
+        match SchedulePoint::new(hour, minute, level) {
+            Some(point) => point,
+            None => panic!("the test point should be valid"),
+        }
+    }
+
+    #[test]
+    fn auto_status_text_names_the_mode_pause_and_level() {
+        let mut config = AutoConfig {
+            enabled: true,
+            mode: AutoMode::Sun,
+            ..AutoConfig::default()
+        };
+
+        assert_eq!(
+            auto_status_text(
+                &config,
+                PauseState::Running,
+                Some(80),
+                auto_time(12, 0),
+                true
+            ),
+            "Auto: following the sun (day)"
+        );
+        assert_eq!(
+            auto_status_text(
+                &config,
+                PauseState::Running,
+                Some(30),
+                auto_time(22, 0),
+                true
+            ),
+            "Auto: following the sun (night)"
+        );
+        assert_eq!(
+            auto_status_text(&config, PauseState::Running, None, auto_time(12, 0), false),
+            "Auto: waiting for location"
+        );
+
+        let pause = PauseState::PausedUntil(Some(auto_time(14, 5)));
+        assert_eq!(
+            auto_status_text(&config, pause, Some(80), auto_time(13, 0), true),
+            "Paused until 14:05"
+        );
+        assert_eq!(
+            auto_status_text(
+                &config,
+                PauseState::PausedUntil(None),
+                Some(80),
+                auto_time(13, 0),
+                true
+            ),
+            "Paused"
+        );
+
+        config.enabled = false;
+        assert_eq!(
+            auto_status_text(&config, PauseState::Running, None, auto_time(12, 0), false),
+            "Off"
+        );
+    }
+
+    #[test]
+    fn auto_status_text_names_the_next_schedule_point() {
+        let mut config = AutoConfig {
+            enabled: true,
+            mode: AutoMode::Schedule,
+            points: vec![point(7, 0, 80), point(19, 0, 40), point(23, 0, 20)],
+            ..AutoConfig::default()
+        };
+
+        assert_eq!(
+            auto_status_text(&config, PauseState::Running, None, auto_time(13, 0), false),
+            "Auto: 19:00 schedule"
+        );
+        assert_eq!(
+            auto_status_text(&config, PauseState::Running, None, auto_time(23, 30), false),
+            "Auto: 07:00 schedule"
+        );
+
+        config.points.clear();
+        assert_eq!(
+            auto_status_text(&config, PauseState::Running, None, auto_time(13, 0), false),
+            "Auto: add a schedule point"
+        );
+    }
+
+    #[test]
+    fn auto_location_text_explains_each_state() {
+        let mut config = AutoConfig {
+            enabled: false,
+            mode: AutoMode::Sun,
+            ..AutoConfig::default()
+        };
+        let auto = AutoState::default();
+
+        assert_eq!(
+            auto_location_text(&config, &auto, false),
+            (
+                "Location is requested when auto brightness is on".to_owned(),
+                false
+            )
+        );
+
+        config.enabled = true;
+        assert_eq!(
+            auto_location_text(&config, &auto, false),
+            ("Finding your location…".to_owned(), false)
+        );
+
+        let mut failed = AutoState {
+            location_error: Some("Windows location is turned off".to_owned()),
+            ..AutoState::default()
+        };
+        assert_eq!(
+            auto_location_text(&config, &failed, false),
+            ("Windows location is turned off".to_owned(), true)
+        );
+
+        assert_eq!(
+            auto_location_text(&config, &auto, true),
+            ("Using your approximate location".to_owned(), false)
+        );
+
+        config.mode = AutoMode::Schedule;
+        failed.location_error = None;
+        assert_eq!(
+            auto_location_text(&config, &auto, true),
+            (String::new(), false)
+        );
+    }
+
+    #[test]
+    fn stored_location_is_stale_after_one_week() {
+        let now = 1_700_000_000u64;
+
+        assert!(!location_is_stale(now, now));
+        assert!(!location_is_stale(now, now + LOCATION_REFRESH_SECS - 1));
+        assert!(location_is_stale(now, now + LOCATION_REFRESH_SECS));
+        assert!(!location_is_stale(now + 100, now));
+    }
+
+    #[test]
+    fn auto_brightness_scales_to_the_monitor_and_moves_one_step() {
+        assert_eq!(scale_level(0, 100), 0);
+        assert_eq!(scale_level(50, 100), 50);
+        assert_eq!(scale_level(100, 100), 100);
+        assert_eq!(scale_level(50, 255), 128);
+        assert_eq!(scale_level(255, 100), 100);
+        assert_eq!(auto_step(100), 1);
+        assert_eq!(auto_step(255), 2);
+        assert_eq!(auto_step(10), 1);
+
+        assert_eq!(next_auto_brightness(50, 80, 100), 51);
+        assert_eq!(next_auto_brightness(50, 20, 100), 49);
+        assert_eq!(next_auto_brightness(79, 80, 100), 80);
+        assert_eq!(next_auto_brightness(80, 80, 100), 80);
+        assert_eq!(next_auto_brightness(0, 100, 255), 2);
+    }
+
+    #[test]
+    fn auto_mode_and_pause_values_round_trip() {
+        for mode in [AutoMode::Sun, AutoMode::Schedule] {
+            assert_eq!(auto_mode_from_value(auto_mode_value(mode)), mode);
+        }
+        for policy in [
+            PausePolicy::OneHour,
+            PausePolicy::UntilNextChange,
+            PausePolicy::TurnOff,
+        ] {
+            assert_eq!(pause_policy_from_value(pause_policy_value(policy)), policy);
+        }
+        assert_eq!(auto_mode_from_value(-1), AutoMode::Sun);
+        assert_eq!(pause_policy_from_value(99), PausePolicy::OneHour);
+    }
+
+    #[test]
+    fn point_time_edits_stay_sorted_and_reject_duplicates() {
+        let mut config = AutoConfig {
+            mode: AutoMode::Schedule,
+            points: vec![point(7, 0, 80), point(19, 0, 40), point(23, 0, 20)],
+            ..AutoConfig::default()
+        };
+
+        assert_eq!(update_point_time(&mut config, 1, "06:00"), Ok(()));
+        assert_eq!(
+            config.points,
+            vec![point(6, 0, 40), point(7, 0, 80), point(23, 0, 20)]
+        );
+
+        assert!(update_point_time(&mut config, 0, "7:00").is_err());
+        assert_eq!(config.points[0], point(6, 0, 40));
+
+        assert!(update_point_time(&mut config, 0, "07:00").is_err());
+        assert_eq!(config.points[0], point(6, 0, 40));
+
+        assert!(update_point_time(&mut config, 99, "08:00").is_err());
+        assert_eq!(config.points.len(), 3);
+    }
+
+    #[test]
+    fn points_can_be_added_up_to_eight_and_removed() {
+        let mut config = AutoConfig {
+            mode: AutoMode::Schedule,
+            points: vec![point(7, 0, 80), point(19, 0, 40), point(23, 0, 20)],
+            ..AutoConfig::default()
+        };
+
+        assert_eq!(add_point(&mut config), Ok(()));
+        assert_eq!(config.points.len(), 4);
+        assert_eq!(config.points[3], point(23, 15, 50));
+
+        while config.points.len() < 8 {
+            assert_eq!(add_point(&mut config), Ok(()));
+        }
+        assert!(add_point(&mut config).is_err());
+        assert_eq!(config.points.len(), 8);
+
+        assert!(remove_point(&mut config, 0));
+        assert_eq!(config.points.len(), 7);
+        assert!(!remove_point(&mut config, 99));
+        assert_eq!(config.validate(), Ok(()));
     }
 
     #[test]

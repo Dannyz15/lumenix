@@ -22,7 +22,6 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
-- **Auto brightness:** a schedule, or follow sunrise/sunset
 - **Per-app profiles** (for example, switch automatically when a game opens)
 - **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
@@ -88,6 +87,16 @@ Profiles are stored in `config.toml`, so they survive restarts. Global hotkeys w
 | Apply the next profile | `Ctrl+Alt+P` | `[hotkeys] next_profile` |
 
 Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns one off. Brightness changes every screen by 10. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
+
+### Auto brightness
+
+Turn on **Auto brightness** under the flyout header, then open the panel next to it to set it up. The line under the switch shows what is happening, for example `Auto: following the sun (day)`, `Auto: 19:00 schedule`, `Paused until 14:05` or `Off`.
+
+- **Sun** follows sunrise and sunset for your approximate location. Set the day and night levels and a fade of 0-180 minutes around each change. While this mode is on, Lumenix asks Windows for a position when it has none and refreshes it once a week. The position is rounded to about 1 km and kept on the PC. If Windows location is off, the panel shows the reason and a **Use time schedule** button.
+- **Schedule** uses up to eight time-and-brightness points and fades between them. The default is 07:00 at 80 %, 19:00 at 40 % and 23:00 at 20 %; add or remove points in the panel.
+- **When I change brightness myself** chooses what a manual slider, hotkey or profile change does: pause for one hour, pause until the next sunrise/sunset or schedule point, or turn auto brightness off.
+
+Lumenix moves each monitor about 1 % every two seconds, so a change is a smooth ramp rather than a jump. The card sliders and the remembered values follow along. Auto brightness settings are stored in `config.toml` and survive a restart; a pause is only for the current run.
 
 ## Updates
 
