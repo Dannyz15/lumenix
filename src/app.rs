@@ -671,6 +671,11 @@ fn card_data(card: &Card, error: &str) -> CardData {
         .iter()
         .map(|preset| SharedString::from(preset.label.as_str()))
         .collect::<Vec<_>>();
+    let preset_details = card
+        .presets
+        .iter()
+        .map(|preset| SharedString::from(preset.detail.as_str()))
+        .collect::<Vec<_>>();
     let preset_index = card
         .preset
         .and_then(|value| card.presets.iter().position(|preset| preset.value == value))
@@ -687,6 +692,7 @@ fn card_data(card: &Card, error: &str) -> CardData {
         contrast: i32::from(contrast),
         contrast_max: i32::from(contrast_max),
         presets: ModelRc::from(Rc::new(VecModel::from(presets))),
+        preset_details: ModelRc::from(Rc::new(VecModel::from(preset_details))),
         preset_index,
         gains_enabled: card.gains_enabled,
         red: i32::from(red),
@@ -734,19 +740,23 @@ mod tests {
             presets: vec![
                 Preset {
                     value: 0x04,
-                    label: "5000K".into(),
+                    label: "Warm".into(),
+                    detail: "5000K".into(),
                 },
                 Preset {
                     value: 0x05,
-                    label: "6500K".into(),
+                    label: "Normal".into(),
+                    detail: "6500K".into(),
                 },
                 Preset {
                     value: 0x08,
-                    label: "9300K".into(),
+                    label: "Cool".into(),
+                    detail: "9300K".into(),
                 },
                 Preset {
                     value: 0x0B,
-                    label: "User".into(),
+                    label: "Custom".into(),
+                    detail: "R/G/B".into(),
                 },
             ],
             preset: Some(0x05),
@@ -776,6 +786,13 @@ mod tests {
             .collect()
     }
 
+    fn preset_details(data: &CardData) -> Vec<String> {
+        (0..data.preset_details.row_count())
+            .filter_map(|index| data.preset_details.row_data(index))
+            .map(|detail| detail.to_string())
+            .collect()
+    }
+
     #[test]
     fn card_data_maps_brightness_contrast_presets_and_gains() {
         let data = card_data(&msi_card(), "");
@@ -787,7 +804,8 @@ mod tests {
         assert!(data.has_colour);
         assert_eq!(data.contrast, 70);
         assert_eq!(data.contrast_max, 100);
-        assert_eq!(preset_labels(&data), ["5000K", "6500K", "9300K", "User"]);
+        assert_eq!(preset_labels(&data), ["Warm", "Normal", "Cool", "Custom"]);
+        assert_eq!(preset_details(&data), ["5000K", "6500K", "9300K", "R/G/B"]);
         assert_eq!(data.preset_index, 1);
         assert!(!data.gains_enabled);
         assert_eq!(

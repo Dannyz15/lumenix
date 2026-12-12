@@ -11,7 +11,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 ## What works now (v0.1.0)
 
 - **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout above the tray icon
-- **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its User preset first)
+- **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Tray app:** light/dark tray icon, runs as a single instance, optional **Start with Windows**
 - **Remembers** each monitor's last values in a small settings file
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
