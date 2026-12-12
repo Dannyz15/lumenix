@@ -27,6 +27,15 @@ toml = "1"
 # Windows) for the settings file.
 directories = "6"
 
+# The signed update check (`src/updater.rs`): asks GitHub Releases for a newer
+# Lumenix, checks the release signature and installs it when the user agrees.
+# Same project and licence as cargo-packager (MIT OR Apache-2.0).
+# `default-features = false` leaves out the rustls/ring TLS stack; `native-tls`
+# uses Windows SChannel instead.
+cargo-packager-updater = { version = "0.2.3", default-features = false, features = [
+    "native-tls",
+] }
+
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
 # display enumeration), the DWM and shell calls that style the flyout, the
 # per-user registry for the tray theme and "Start with Windows", and the
