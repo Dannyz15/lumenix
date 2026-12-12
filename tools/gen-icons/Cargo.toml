@@ -1,0 +1,24 @@
+[package]
+name = "gen-icons"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Regenerates Lumenix's Windows icon files from the branding SVGs."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# Render the branding SVGs to RGBA pixmaps. The logos contain no text,
+# embedded images or compressed SVG, so the core renderer is enough.
+resvg = { version = "0.51", default-features = false }
+# Write the multi-size .ico files and encode the PNG sizes.
+ico = "0.6"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"

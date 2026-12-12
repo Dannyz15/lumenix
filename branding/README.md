@@ -9,6 +9,7 @@
 | `lumenix-tray-light.svg` / `lumenix-tray-dark.svg` | Monochrome tray icons for light / dark taskbars (16 px) |
 | `concepts/` | The four original concepts and their preview page (history) |
 | `preview-final.html` | Preview of the final assets at real sizes |
+| `generated/` | Windows icon files and PNG sizes generated from the SVGs (see below) |
 
 ## Palette (violet / neon)
 
@@ -19,4 +20,25 @@
 | Night (dark surfaces) | `#0B0B14` |
 | Mist (light surfaces) | `#F5F3FF` |
 
-The `.ico`, PNG sizes and the GitHub social preview image are generated from these SVGs in milestone 2/3.
+## Generated files
+
+`generated/` is committed so the app, installer and website can use the icons
+without a build step. Do not edit these files by hand.
+
+| File | Sizes | Use |
+|---|---|---|
+| `generated/lumenix.ico` | 16, 20, 24, 32, 40, 48, 64, 128, 256 px | App and installer icon. Small sizes use `lumenix-small.svg`; 48 px and up use `lumenix-logo.svg` |
+| `generated/tray-light.ico` | 16, 20, 24, 32 px | Tray on a light taskbar (dark glyph from `lumenix-tray-light.svg`) |
+| `generated/tray-dark.ico` | 16, 20, 24, 32 px | Tray on a dark taskbar (light glyph from `lumenix-tray-dark.svg`) |
+| `generated/lumenix-256.png` | 256 x 256 px | README, installer, website |
+| `generated/lumenix-512.png` | 512 x 512 px | README, installer, website |
+
+Regenerate everything after changing an SVG:
+
+```powershell
+cargo run --manifest-path tools/gen-icons/Cargo.toml
+```
+
+The tool lives in `tools/gen-icons/`, has its own Cargo files, and prints the
+sizes it writes. Its output is deterministic, so regenerating without changing
+the SVGs should leave `generated/` unchanged.
