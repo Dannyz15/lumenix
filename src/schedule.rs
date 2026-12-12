@@ -9,9 +9,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sunrise::{Coordinates, SolarDay, SolarEvent};
 
 /// Which kind of auto brightness the user picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -288,7 +286,12 @@ pub struct Date {
 impl Date {
     /// Build a date, returning `None` when it does not exist.
     pub fn new(year: i32, month: u32, day: u32) -> Option<Self> {
-        NaiveDate::from_ymd_opt(year, month, day)?;
+        if !(1..=9999).contains(&year) {
+            return None;
+        }
+        if day == 0 || day > days_in_month(year, month)? {
+            return None;
+        }
         Some(Self { year, month, day })
     }
 
@@ -309,17 +312,61 @@ impl Date {
 
     /// The next calendar day.
     pub fn next_day(self) -> Option<Self> {
-        let date = self.naive()?.succ_opt()?;
-        Self::from_naive(date)
+        Self::from_days(days_from_civil(self.year, self.month, self.day) + 1)
     }
 
-    fn from_naive(date: NaiveDate) -> Option<Self> {
-        Self::new(date.year(), date.month(), date.day())
+    fn from_days(days: i64) -> Option<Self> {
+        let (year, month, day) = civil_from_days(days);
+        Self::new(year, month, day)
     }
+}
 
-    fn naive(self) -> Option<NaiveDate> {
-        NaiveDate::from_ymd_opt(self.year, self.month, self.day)
-    }
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u32) -> Option<u32> {
+    Some(match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => return None,
+    })
+}
+
+/// Days since 1970-01-01, from a proleptic Gregorian date.
+///
+/// This is Howard Hinnant's `days_from_civil` algorithm, which avoids a date
+/// crate and works for every year in [`Date`].
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The inverse of [`days_from_civil`], as `(year, month, day)`.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = year + i64::from(month <= 2);
+    (year as i32, month as u32, day as u32)
 }
 
 /// A local date and time of day, plus the UTC offset in effect.
@@ -394,16 +441,12 @@ impl LocalDateTime {
 
     /// Move by `minutes`, carrying into the next or previous day.
     pub fn checked_add_minutes(self, minutes: i32) -> Option<Self> {
-        let start = self.date.naive()?.and_hms_opt(0, 0, 0)?;
-        let local = start
-            .checked_add_signed(TimeDelta::minutes(i64::from(self.minutes)))?
-            .checked_add_signed(TimeDelta::minutes(i64::from(minutes)))?;
-        let minute_of_day = local.time().hour() * 60 + local.time().minute();
-        Self::from_minutes(
-            Date::from_naive(local.date())?,
-            u16::try_from(minute_of_day).ok()?,
-            self.utc_offset_minutes,
-        )
+        let total = days_from_civil(self.date.year, self.date.month, self.date.day) * 24 * 60
+            + i64::from(self.minutes)
+            + i64::from(minutes);
+        let date = Date::from_days(total.div_euclid(24 * 60))?;
+        let minute_of_day = u16::try_from(total.rem_euclid(24 * 60)).ok()?;
+        Self::from_minutes(date, minute_of_day, self.utc_offset_minutes)
     }
 
     /// The current local time, or `None` when Windows can't report it.
@@ -435,29 +478,25 @@ impl LocalDateTime {
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_secs();
-        let time = DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
-        let date = Date::new(time.year(), time.month(), time.day())?;
-        Self::from_minutes(
-            date,
-            u16::try_from(time.hour() * 60 + time.minute()).ok()?,
-            0,
-        )
+        let seconds = i64::try_from(seconds).ok()?;
+        let date = Date::from_days(seconds.div_euclid(24 * 60 * 60))?;
+        let minute_of_day = u16::try_from(seconds.rem_euclid(24 * 60 * 60) / 60).ok()?;
+        Self::from_minutes(date, minute_of_day, 0)
     }
 }
 
 #[cfg(windows)]
 fn system_time_epoch_minutes(time: windows::Win32::Foundation::SYSTEMTIME) -> Option<i64> {
-    let date = NaiveDate::from_ymd_opt(
+    let date = Date::new(
         i32::from(time.wYear),
         u32::from(time.wMonth),
         u32::from(time.wDay),
     )?;
-    let clock = chrono::NaiveTime::from_hms_opt(
-        u32::from(time.wHour),
-        u32::from(time.wMinute),
-        u32::from(time.wSecond),
-    )?;
-    Some(date.and_time(clock).and_utc().timestamp().div_euclid(60))
+    Some(
+        days_from_civil(date.year, date.month, date.day) * 24 * 60
+            + i64::from(time.wHour) * 60
+            + i64::from(time.wMinute),
+    )
 }
 
 /// Sunrise and sunset for one local date.
@@ -624,42 +663,86 @@ fn next_schedule_change(points: &[SchedulePoint], now: LocalDateTime) -> Option<
 }
 
 /// Sunrise and sunset for a local date, converted to local clock times.
+///
+/// This is the NOAA solar position calculation: mean longitude and anomaly,
+/// equation of the centre, apparent declination, equation of time and the
+/// sunrise hour angle at the usual -0.833 degree zenith. It needs no date or
+/// astronomy crate.
 fn sun_times(date: Date, offset: i16, location: (f64, f64)) -> Option<SunTimes> {
-    let day = date.naive()?;
-    let coordinates = Coordinates::new(location.0, location.1)?;
-    let solar_day = SolarDay::new(coordinates, day);
+    let (latitude, longitude) = location;
+    if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+        return None;
+    }
+
+    let julian_day = days_from_civil(date.year, date.month, date.day) as f64 + 2_440_587.5;
+    let century = (julian_day - 2_451_545.0) / 36_525.0;
+
+    let mean_longitude =
+        (280.46646 + century * (36_000.769_83 + century * 0.0003032)).rem_euclid(360.0);
+    let mean_anomaly = (357.52911 + century * (35_999.050_29 - 0.0001537 * century)).to_radians();
+    let equation_of_centre = mean_anomaly.sin()
+        * (1.914602 - century * (0.004817 + 0.000014 * century))
+        + (2.0 * mean_anomaly).sin() * (0.019993 - 0.000101 * century)
+        + (3.0 * mean_anomaly).sin() * 0.000289;
+
+    let omega = (125.04 - 1_934.136 * century).to_radians();
+    let apparent_longitude =
+        (mean_longitude + equation_of_centre - 0.00569 - 0.00478 * omega.sin()).to_radians();
+
+    let mean_obliquity = 23.0
+        + (26.0 + (21.448 - century * (46.815 + century * (0.00059 - century * 0.001813))) / 60.0)
+            / 60.0;
+    let obliquity = (mean_obliquity + 0.00256 * omega.cos()).to_radians();
+    let declination = (obliquity.sin() * apparent_longitude.sin()).asin();
+
+    let y = (obliquity / 2.0).tan().powi(2);
+    let eccentricity = 0.016708634 - century * (0.000042037 + 0.0000001267 * century);
+    let mean_longitude_radians = mean_longitude.to_radians();
+    let equation_of_time = 4.0
+        * (y * (2.0 * mean_longitude_radians).sin() - 2.0 * eccentricity * mean_anomaly.sin()
+            + 4.0 * eccentricity * y * mean_anomaly.sin() * (2.0 * mean_longitude_radians).cos()
+            - 0.5 * y * y * (4.0 * mean_longitude_radians).sin()
+            - 1.25 * eccentricity * eccentricity * (2.0 * mean_anomaly).sin())
+        .to_degrees();
+
+    let solar_noon = 720.0 - 4.0 * longitude - equation_of_time;
+    let latitude = latitude.to_radians();
+    let cos_hour_angle = ((-0.833_f64).to_radians().sin() - latitude.sin() * declination.sin())
+        / (latitude.cos() * declination.cos());
+
+    if cos_hour_angle < -1.0 {
+        return Some(SunTimes {
+            sunrise: None,
+            sunset: None,
+            polar_day: true,
+        });
+    }
+    if cos_hour_angle > 1.0 {
+        return Some(SunTimes {
+            sunrise: None,
+            sunset: None,
+            polar_day: false,
+        });
+    }
+
+    let hour_angle = cos_hour_angle.acos().to_degrees();
     Some(SunTimes {
-        sunrise: solar_day
-            .event_time(SolarEvent::Sunrise)
-            .map(|time| local_minute(time, offset)),
-        sunset: solar_day
-            .event_time(SolarEvent::Sunset)
-            .map(|time| local_minute(time, offset)),
-        polar_day: sun_up_at_noon(location.0, day),
+        sunrise: Some(local_time_from_utc_minutes(
+            solar_noon - 4.0 * hour_angle,
+            offset,
+        )),
+        sunset: Some(local_time_from_utc_minutes(
+            solar_noon + 4.0 * hour_angle,
+            offset,
+        )),
+        polar_day: false,
     })
 }
 
-/// Convert a UTC event time to a rounded local minute of day.
-fn local_minute(time: DateTime<Utc>, offset: i16) -> TimeOfDay {
-    let minutes = (time.timestamp() + 30).div_euclid(60) + i64::from(offset);
-    TimeOfDay(minutes.rem_euclid(24 * 60) as u16)
-}
-
-/// Whether the sun is above the horizon at local noon.
-///
-/// This only decides between polar day and polar night when the sunrise crate
-/// reports no event. It uses the usual approximation for the solar declination.
-fn sun_up_at_noon(latitude: f64, date: NaiveDate) -> bool {
-    let latitude = latitude.to_radians();
-    let day = f64::from(date.ordinal());
-    let gamma = 2.0 * std::f64::consts::PI * (day - 1.0) / 365.0;
-    let declination = 0.006_918 - 0.399_912 * gamma.cos() + 0.070_257 * gamma.sin()
-        - 0.006_758 * (2.0 * gamma).cos()
-        + 0.000_907 * (2.0 * gamma).sin()
-        - 0.002_697 * (3.0 * gamma).cos()
-        + 0.001_48 * (3.0 * gamma).sin();
-    let altitude = (latitude.sin() * declination.sin() + latitude.cos() * declination.cos()).asin();
-    altitude > 0.0
+/// Convert UTC minutes of day to a rounded local time.
+fn local_time_from_utc_minutes(minutes: f64, offset: i16) -> TimeOfDay {
+    let local = (minutes + f64::from(offset)).round();
+    TimeOfDay(local.rem_euclid(24.0 * 60.0) as u16)
 }
 
 /// What happened to auto brightness after a manual change.
@@ -782,6 +865,13 @@ mod tests {
         match LocalDateTime::new(year, month, day, hour, minute, offset) {
             Some(time) => time,
             None => panic!("the test time should be valid"),
+        }
+    }
+
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        match Date::new(year, month, day) {
+            Some(date) => date,
+            None => panic!("the test date should be valid"),
         }
     }
 
@@ -926,6 +1016,41 @@ mod tests {
         assert!((50..=60).contains(&level_at(7, 6)));
         // The real sunset is about 19:24 local.
         assert!((50..=60).contains(&level_at(19, 24)));
+    }
+
+    #[test]
+    fn sun_mode_matches_london_in_june() {
+        let config = sun_config();
+        let location = Some((51.51, -0.13));
+        // London is on BST (UTC+1) in June. Its real local sunrise is about
+        // 04:43 and sunset about 21:21; in UTC that is 03:43 and 20:21.
+        let offset = 60;
+        let level_at =
+            |hour, minute| level(&config, at(2026, 6, 21, hour, minute, offset), location);
+        let utc_level_at =
+            |hour, minute| level(&config, at(2026, 6, 21, hour, minute, 0), location);
+
+        assert_eq!(level_at(2, 0), 30);
+        assert_eq!(level_at(12, 0), 80);
+        assert_eq!(level_at(23, 0), 30);
+
+        assert!((50..=60).contains(&level_at(4, 43)));
+        assert!((50..=60).contains(&level_at(21, 21)));
+        // The same moments in UTC are 03:43 and 20:21.
+        assert!((50..=60).contains(&utc_level_at(3, 43)));
+        assert!((50..=60).contains(&utc_level_at(20, 21)));
+        assert_near(
+            next_change(&config, at(2026, 6, 21, 3, 0, offset), location),
+            at(2026, 6, 21, 4, 43, offset),
+        );
+    }
+
+    #[test]
+    fn dates_validate_and_advance_across_leap_day() {
+        assert_eq!(date(2024, 2, 28).next_day(), Some(date(2024, 2, 29)));
+        assert_eq!(date(2024, 2, 29).next_day(), Some(date(2024, 3, 1)));
+        assert_eq!(date(2023, 2, 28).next_day(), Some(date(2023, 3, 1)));
+        assert_eq!(Date::new(2023, 2, 29), None);
     }
 
     #[test]

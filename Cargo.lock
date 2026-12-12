@@ -2576,7 +2576,6 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lumenix"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "directories",
  "global-hotkey",
  "ico",
@@ -2584,7 +2583,6 @@ dependencies = [
  "serde",
  "slint",
  "slint-build",
- "sunrise",
  "toml",
  "tray-icon",
  "windows",
@@ -4298,15 +4296,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "sunrise"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15eecb5ec59a060dd9fe8f88c48b701abecd6be9d9c28d55081b80bdda73981c"
-dependencies = [
- "chrono",
 ]
 
 [[package]]
