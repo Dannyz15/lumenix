@@ -27,6 +27,12 @@ toml = "1"
 # Windows) for the settings file.
 directories = "6"
 
+# `sunrise` calculates sunrise and sunset for the auto brightness sun mode.
+# It is MIT licensed. It uses `chrono` for its date/time types, so `chrono` is
+# a direct dependency too; it is already in the build through Slint.
+sunrise = "3.0"
+chrono = { version = "0.4", default-features = false }
+
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
 # display enumeration), the DWM and shell calls that style the flyout, and the
 # per-user registry for the tray theme and "Start with Windows".
@@ -51,6 +57,7 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

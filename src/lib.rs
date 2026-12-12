@@ -11,6 +11,7 @@ pub mod controls;
 pub mod hotkeys;
 pub mod monitors;
 pub mod profiles;
+pub mod schedule;
 pub mod tray;
 pub mod window_style;
 pub mod worker;
