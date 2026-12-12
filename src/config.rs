@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
+use crate::schedule::AutoConfig;
 use crate::updater::UpdatesConfig;
 
 /// Version of the settings file format written by this build.
@@ -90,6 +91,9 @@ pub struct Config {
     /// Global hotkey strings.
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
+    /// Auto brightness settings.
+    #[serde(default)]
+    pub auto: AutoConfig,
     /// Approximate place for sunrise/sunset mode, when one was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<StoredLocation>,
@@ -114,6 +118,7 @@ impl Default for Config {
             version: VERSION,
             settings: Settings::default(),
             hotkeys: HotkeyConfig::default(),
+            auto: AutoConfig::default(),
             location: None,
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
@@ -321,8 +326,16 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+    use crate::schedule::{AutoMode, PausePolicy, SchedulePoint};
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn point(hour: u16, minute: u16, level: u8) -> SchedulePoint {
+        match SchedulePoint::new(hour, minute, level) {
+            Some(point) => point,
+            None => panic!("the test point should be valid"),
+        }
+    }
 
     /// A unique temporary folder for one test, removed when the test ends.
     struct TempDir(PathBuf);
@@ -629,6 +642,73 @@ autostart = true
         assert_eq!(hotkeys.brightness_up, "Ctrl+Alt+Up");
         assert_eq!(hotkeys.brightness_down, "Ctrl+Alt+Down");
         assert_eq!(hotkeys.next_profile, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn auto_defaults_are_the_documented_ones() {
+        let auto = Config::default().auto;
+
+        assert!(!auto.enabled);
+        assert_eq!(auto.mode, AutoMode::Sun);
+        assert_eq!(auto.day_level, 80);
+        assert_eq!(auto.night_level, 30);
+        assert_eq!(auto.fade_minutes, 45);
+        assert_eq!(auto.pause, PausePolicy::OneHour);
+        assert_eq!(
+            auto.points,
+            vec![point(7, 0, 80), point(19, 0, 40), point(23, 0, 20)]
+        );
+        assert!(auto.validate().is_ok());
+    }
+
+    #[test]
+    fn auto_settings_round_trip() -> TestResult {
+        let dir = TempDir::new("auto")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.auto.enabled = true;
+        config.auto.mode = AutoMode::Schedule;
+        config.auto.day_level = 90;
+        config.auto.night_level = 15;
+        config.auto.fade_minutes = 30;
+        config.auto.pause = PausePolicy::UntilNextChange;
+        config.auto.points = vec![point(6, 30, 70), point(21, 45, 25)];
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[auto]"));
+        assert!(text.contains("mode = \"schedule\""));
+        assert!(text.contains("[[auto.points]]"));
+        assert!(text.contains("time = \"06:30\""));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_auto_still_loads() -> TestResult {
+        let dir = TempDir::new("old-auto")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+
+[hotkeys]
+brightness_up = ""
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config.auto, AutoConfig::default());
+        assert!(config.settings.autostart);
+        assert_eq!(config.hotkeys.brightness_up, "");
+        Ok(())
     }
 
     #[test]
