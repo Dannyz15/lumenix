@@ -1,7 +1,8 @@
 //! The settings file: `%APPDATA%\Lumenix\config.toml`.
 //!
-//! Lumenix remembers a few app settings and the last display values here. The
-//! file is only a record: loading it never writes anything to a monitor.
+//! Lumenix remembers a few app settings, the last display values and the named
+//! profiles here. The file is only a record: loading it never writes anything
+//! to a monitor.
 //!
 //! Loading is forgiving, so a damaged file can never stop the app from
 //! starting. A missing file gives the defaults, and a file that can't be read
@@ -17,6 +18,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::monitors::{MonitorId, VcpCode, vcp};
+use crate::profiles::Profile;
 
 /// Version of the settings file format written by this build.
 pub const VERSION: u32 = 1;
@@ -87,6 +89,9 @@ pub struct Config {
     /// Remembered display values, keyed by [`MonitorId`] text.
     #[serde(default)]
     pub monitors: BTreeMap<String, MonitorValues>,
+    /// Named profiles the user saved, in the order they are cycled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<Profile>,
 }
 
 fn default_version() -> u32 {
@@ -99,6 +104,7 @@ impl Default for Config {
             version: VERSION,
             settings: Settings::default(),
             monitors: BTreeMap::new(),
+            profiles: Vec::new(),
         }
     }
 }
@@ -134,6 +140,9 @@ pub struct Settings {
     pub autostart: bool,
     /// Start with the flyout hidden in the tray.
     pub start_hidden: bool,
+    /// Name of the profile to apply and show as active, when one is selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
 }
 
 impl Default for Settings {
@@ -141,6 +150,7 @@ impl Default for Settings {
         Self {
             autostart: false,
             start_hidden: true,
+            active_profile: None,
         }
     }
 }
@@ -315,6 +325,125 @@ mod tests {
         save_to(&config, &path)?;
 
         assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn profiles_round_trip_with_the_active_profile() -> TestResult {
+        let dir = TempDir::new("profiles")?;
+        let path = dir.config_path();
+        let id = monitor_id();
+
+        let mut config = Config::default();
+        config.settings.active_profile = Some("Evening".into());
+        config.profiles.push(Profile {
+            name: "Evening".into(),
+            include_colour: true,
+            monitors: BTreeMap::from([(
+                id.0.clone(),
+                MonitorValues {
+                    brightness: Some(30),
+                    contrast: Some(70),
+                    preset: Some(0x05),
+                    red: Some(40),
+                    green: Some(41),
+                    blue: Some(42),
+                },
+            )]),
+        });
+        config.profiles.push(Profile {
+            name: "Bright".into(),
+            include_colour: false,
+            monitors: BTreeMap::from([(
+                id.0.clone(),
+                MonitorValues {
+                    brightness: Some(100),
+                    ..MonitorValues::default()
+                },
+            )]),
+        });
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[[profiles]]"));
+        assert!(text.contains("active_profile = \"Evening\""));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_profiles_still_loads() -> TestResult {
+        let dir = TempDir::new("old-config")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+start_hidden = false
+
+[monitors.'DISPLAY\CND60D2\TEST']
+brightness = 45
+contrast = 80
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert!(!config.settings.start_hidden);
+        assert_eq!(config.settings.active_profile, None);
+        assert!(config.profiles.is_empty());
+        assert_eq!(
+            config.monitors.get(&monitor_id().0),
+            Some(&MonitorValues {
+                brightness: Some(45),
+                contrast: Some(80),
+                ..MonitorValues::default()
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_profiles_are_left_out_of_the_file() -> TestResult {
+        let dir = TempDir::new("no-profiles")?;
+        let path = dir.config_path();
+
+        save_to(&Config::default(), &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(!text.contains("profiles"));
+        assert!(!text.contains("active_profile"));
+        Ok(())
+    }
+
+    #[test]
+    fn profile_values_that_were_not_saved_are_left_out() -> TestResult {
+        let dir = TempDir::new("profile-unset-values")?;
+        let path = dir.config_path();
+        let mut config = Config::default();
+        config.profiles.push(Profile {
+            name: "Bright".into(),
+            include_colour: false,
+            monitors: BTreeMap::from([(
+                monitor_id().0,
+                MonitorValues {
+                    brightness: Some(50),
+                    ..MonitorValues::default()
+                },
+            )]),
+        });
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("brightness = 50"));
+        assert!(!text.contains("contrast"));
+        assert!(!text.contains("red ="));
         Ok(())
     }
 
