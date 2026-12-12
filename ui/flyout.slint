@@ -529,28 +529,27 @@ component ProfileButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
 
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 6px;
-        spacing: 4px;
-        alignment: center;
+    Text {
+        x: 8px;
+        y: 0;
+        width: parent.width - 28px;
+        height: parent.height;
+        text: root.text;
+        font-size: 12px;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
 
-        Text {
-            text: root.text;
-            font-size: 12px;
-            horizontal-stretch: 1;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-
-        Image {
-            source: @image-url("icons/chevron-down.svg");
-            width: 10px;
-            height: 10px;
-            colorize: Theme.secondary-text;
-            accessible-role: none;
-        }
+    Image {
+        x: parent.width - self.width - 7px;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        source: @image-url("icons/chevron-down.svg");
+        colorize: Theme.secondary-text;
+        accessible-role: none;
     }
 
     touch := TouchArea {
@@ -1231,7 +1230,8 @@ export component Flyout inherits Window {
                             wrap: word-wrap;
                         }
 
-                        if (root.profile-error != "") : Text {
+                        // The Replace question replaces the duplicate error.
+                        if (root.profile-error != "" && !root.profile-save-confirm) : Text {
                             text: root.profile-error;
                             font-size: 11px;
                             color: Theme.error-text;
