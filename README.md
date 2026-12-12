@@ -49,13 +49,14 @@ Uninstall from **Settings → Apps**. The uninstaller also removes the "Start wi
 ```powershell
 git clone https://github.com/Dannyz15/lumenix
 cd lumenix
-cargo run                # open the flyout and control your monitors
-cargo run -- --fake      # try the flyout with two simulated monitors
+cargo run                # start in the notification area
+cargo run -- --show      # start with the flyout open
+cargo run -- --fake --show  # try it with two simulated monitors
 ```
 
 You need [Rust](https://rustup.rs) (stable, MSVC toolchain). The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
 
-The flyout opens without a frame in the bottom-right corner of the primary screen, next to the taskbar. Press **Esc** or click anywhere else to close it.
+Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
 
 ## Command line
 

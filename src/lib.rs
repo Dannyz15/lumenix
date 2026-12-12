@@ -8,5 +8,6 @@ pub mod cli;
 pub mod config;
 pub mod controls;
 pub mod monitors;
+pub mod tray;
 pub mod window_style;
 pub mod worker;

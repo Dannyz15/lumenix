@@ -32,11 +32,20 @@ directories = "6"
 # Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+# The notification-area icon, its tooltip and its right-click menu. The crate
+# also gives us the icon rectangle used to place the flyout above it. Lumenix
+# is Windows only, so the Linux/BSD libappindicator backend is not needed.
+tray-icon = { version = "0.28", default-features = false }
+# Decodes the embedded .ico files into the RGBA pixels that tray-icon accepts.
+ico = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Devices_Display",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -69,6 +78,10 @@ template = "packaging/nsis/installer.nsi"
 
 [build-dependencies]
 slint-build = "1.19"
+
+# Embeds branding/generated/lumenix.ico into lumenix.exe on Windows.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

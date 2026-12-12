@@ -1,8 +1,9 @@
 //! Command-line mode.
 //!
 //! A small check tool for real screens before the UI can do the same: list
-//! every monitor, read one VCP feature and write one. `main` opens the window
-//! when no CLI flags are given, so the app still starts as usual.
+//! every monitor, read one VCP feature and write one. `main` starts in the
+//! notification area when no CLI command is given, so the app still starts as
+//! usual.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,7 +17,8 @@ use crate::monitors::{
 /// Usage text, shown with every argument error.
 pub const USAGE: &str = "\
 Usage:
-  lumenix                        Open the window
+  lumenix                        Start in the notification area
+  lumenix --show                 Start with the flyout open
   lumenix --list                 List every monitor and its controls
   lumenix --get <monitor> <code>
   lumenix --set <monitor> <code> <value>
@@ -46,8 +48,8 @@ pub enum Command {
 /// The result of parsing the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
-    /// No CLI command was given: open the window as usual.
-    Ui { fake: bool },
+    /// No CLI command was given: start in the notification area.
+    Ui { fake: bool, show: bool },
     /// Run one command, then exit.
     Run { command: Command, fake: bool },
 }
@@ -107,15 +109,18 @@ impl From<std::io::Error> for Error {
 /// Parse the arguments, without touching any hardware.
 ///
 /// `--fake` may appear anywhere. Exactly one of `--list`, `--get` or `--set`
-/// selects a command; none of them means the window opens as usual.
+/// selects a command; none of them means the app starts in the notification
+/// area. `--show` opens the flyout at startup and only applies to the UI.
 pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
     let mut fake = false;
+    let mut show = false;
     let mut command = None;
     let mut operands = Vec::new();
 
     for arg in args {
         match arg.as_str() {
             "--fake" => fake = true,
+            "--show" => show = true,
             flag @ ("--list" | "--get" | "--set") => {
                 if let Some(previous) = command {
                     return Err(usage_error(format!(
@@ -133,7 +138,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
 
     let Some(flag) = command else {
         return if operands.is_empty() {
-            Ok(Invocation::Ui { fake })
+            Ok(Invocation::Ui { fake, show })
         } else {
             Err(usage_error(format!(
                 "unexpected argument {:?}: no command given",
@@ -141,6 +146,10 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, Error> {
             )))
         };
     };
+
+    if show {
+        return Err(usage_error("--show only applies when opening the window"));
+    }
 
     let command = match flag {
         "--list" => {
@@ -423,11 +432,27 @@ mod tests {
     }
 
     #[test]
-    fn no_arguments_opens_the_window() -> Result<(), Error> {
-        assert_eq!(parse_args(&args(&[]))?, Invocation::Ui { fake: false });
+    fn no_arguments_start_in_the_notification_area() -> Result<(), Error> {
+        assert_eq!(
+            parse_args(&args(&[]))?,
+            Invocation::Ui {
+                fake: false,
+                show: false
+            }
+        );
         assert_eq!(
             parse_args(&args(&["--fake"]))?,
-            Invocation::Ui { fake: true }
+            Invocation::Ui {
+                fake: true,
+                show: false
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["--show", "--fake"]))?,
+            Invocation::Ui {
+                fake: true,
+                show: true
+            }
         );
         Ok(())
     }
@@ -481,6 +506,8 @@ mod tests {
             vec!["--get", "1", "zz"],
             vec!["--list", "extra"],
             vec!["--wat"],
+            vec!["--list", "--show"],
+            vec!["--show", "--get", "1", "0x10"],
             vec!["--list", "--get", "1", "0x10"],
             vec!["1"],
         ] {

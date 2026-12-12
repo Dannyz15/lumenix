@@ -2,10 +2,11 @@
 //!
 //! Slint creates the native window; [`apply`] then turns it into a Windows 11
 //! flyout: rounded corners, an Acrylic backdrop, dark mode when the UI is dark,
-//! no taskbar or Alt+Tab entry, and a spot at the taskbar's edge.
+//! no taskbar or Alt+Tab entry, and a spot above the tray icon.
 //!
-//! The positioning maths in [`position`] is pure and tested for every taskbar
-//! edge. On other systems the module compiles to no-ops.
+//! The positioning maths in [`position`] and [`position_at_tray`] is pure and
+//! tested for every taskbar edge. On other systems the module compiles to
+//! no-ops.
 
 use slint::Window;
 
@@ -28,6 +29,16 @@ pub struct Rect {
     pub top: i32,
     pub right: i32,
     pub bottom: i32,
+}
+
+impl Rect {
+    fn width(self) -> i32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> i32 {
+        self.bottom - self.top
+    }
 }
 
 /// The size of the flyout in physical pixels.
@@ -67,34 +78,89 @@ pub fn position(work_area: Rect, edge: TaskbarEdge, size: Size, margin: i32) -> 
     }
 }
 
-/// Style the flyout and place it at the taskbar edge.
+/// Where to place a flyout of `size` next to the tray icon at `tray`.
 ///
-/// Returns the native window handle for [`is_foreground`], or `None` when the
-/// window has no Win32 handle yet.
-#[cfg(windows)]
-pub fn apply(window: &Window, dark: bool) -> Option<isize> {
-    platform::apply(window, dark)
+/// The flyout sits on the side of the icon that faces the work area, with
+/// `margin` pixels between them. Along the taskbar it is centred on the icon
+/// and clamped to the work area, so an icon near a screen edge cannot push the
+/// flyout off screen.
+pub fn position_at_tray(
+    work_area: Rect,
+    edge: TaskbarEdge,
+    tray: Rect,
+    size: Size,
+    margin: i32,
+) -> Position {
+    let left = work_area.left + margin;
+    let top = work_area.top + margin;
+    let right = (work_area.right - margin - size.width).max(left);
+    let bottom = (work_area.bottom - margin - size.height).max(top);
+
+    match edge {
+        TaskbarEdge::Bottom => Position {
+            x: clamp(tray.left + (tray.width() - size.width) / 2, left, right),
+            y: clamp(tray.top - margin - size.height, top, bottom),
+        },
+        TaskbarEdge::Top => Position {
+            x: clamp(tray.left + (tray.width() - size.width) / 2, left, right),
+            y: clamp(tray.bottom + margin, top, bottom),
+        },
+        TaskbarEdge::Left => Position {
+            x: clamp(tray.right + margin, left, right),
+            y: clamp(tray.top + (tray.height() - size.height) / 2, top, bottom),
+        },
+        TaskbarEdge::Right => Position {
+            x: clamp(tray.left - margin - size.width, left, right),
+            y: clamp(tray.top + (tray.height() - size.height) / 2, top, bottom),
+        },
+    }
 }
 
-/// Style the flyout and place it at the taskbar edge.
+fn clamp(value: i32, min: i32, max: i32) -> i32 {
+    value.max(min).min(max)
+}
+
+/// Style the flyout and place it next to the taskbar and tray icon.
+///
+/// `tray` is the icon's screen rectangle when Windows reports one. Returns the
+/// native window handle for [`is_foreground`], or `None` when the window has no
+/// Win32 handle yet.
+#[cfg(windows)]
+pub fn apply(window: &Window, dark: bool, tray: Option<Rect>) -> Option<isize> {
+    platform::apply(window, dark, tray)
+}
+
+/// Style the flyout and place it next to the taskbar and tray icon.
 ///
 /// This is a no-op on other systems and always returns `None`.
 #[cfg(not(windows))]
-pub fn apply(_window: &Window, _dark: bool) -> Option<isize> {
+pub fn apply(_window: &Window, _dark: bool, _tray: Option<Rect>) -> Option<isize> {
     None
 }
 
-/// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
+/// Move `hwnd` back next to the tray icon, for example after the flyout grew.
 #[cfg(windows)]
-pub fn reposition(hwnd: isize) {
-    platform::reposition(hwnd);
+pub fn reposition(hwnd: isize, tray: Option<Rect>) {
+    platform::reposition(hwnd, tray);
 }
 
-/// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
+/// Move `hwnd` back next to the tray icon, for example after the flyout grew.
 ///
 /// This is a no-op on other systems, where [`apply`] returns `None`.
 #[cfg(not(windows))]
-pub fn reposition(_hwnd: isize) {}
+pub fn reposition(_hwnd: isize, _tray: Option<Rect>) {}
+
+/// Bring `hwnd` to the foreground after the flyout is shown again.
+#[cfg(windows)]
+pub fn activate(hwnd: isize) {
+    platform::activate(hwnd);
+}
+
+/// Bring `hwnd` to the foreground after the flyout is shown again.
+///
+/// This is a no-op on other systems, where [`apply`] returns `None`.
+#[cfg(not(windows))]
+pub fn activate(_hwnd: isize) {}
 
 /// Whether `hwnd` (returned by [`apply`]) is the foreground window.
 #[cfg(windows)]
@@ -133,13 +199,13 @@ mod platform {
     };
     use windows::core::BOOL;
 
-    use super::{MARGIN, Rect, Size, TaskbarEdge, position};
+    use super::{MARGIN, Rect, Size, TaskbarEdge, position, position_at_tray};
 
     /// Apply the Windows 11 look to the Slint window and return its HWND.
     ///
     /// Every call is best effort: older Windows versions don't know some DWM
     /// attributes and simply keep the default look.
-    pub fn apply(window: &Window, dark: bool) -> Option<isize> {
+    pub fn apply(window: &Window, dark: bool, tray: Option<Rect>) -> Option<isize> {
         let handle = window.window_handle();
         let handle = handle.window_handle().ok()?;
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
@@ -154,7 +220,7 @@ mod platform {
         set_rounded_corners(hwnd);
         set_backdrop(hwnd);
         set_dark_mode(hwnd, dark);
-        place_at_taskbar(hwnd);
+        place_at_taskbar(hwnd, tray);
 
         // SAFETY: `hwnd` is our own visible window. Windows may refuse to
         // change the foreground window, in which case the flyout stays open
@@ -164,11 +230,18 @@ mod platform {
         Some(raw.hwnd.get())
     }
 
-    /// Move an existing window back to the taskbar corner.
-    pub fn reposition(hwnd: isize) {
+    /// Move an existing window back next to the tray icon.
+    pub fn reposition(hwnd: isize, tray: Option<Rect>) {
         // SAFETY: the caller passes a handle returned by `apply`, for a window
         // that is still alive. Only the position changes.
-        place_at_taskbar(HWND(hwnd as *mut c_void));
+        place_at_taskbar(HWND(hwnd as *mut c_void), tray);
+    }
+
+    /// Bring an existing window to the foreground.
+    pub fn activate(hwnd: isize) {
+        // SAFETY: the caller passes a handle returned by `apply`, for a window
+        // that is still alive. Windows may refuse, which is fine.
+        let _ = unsafe { SetForegroundWindow(HWND(hwnd as *mut c_void)) };
     }
 
     /// Whether the window still has the foreground, used to close the flyout
@@ -235,15 +308,20 @@ mod platform {
         };
     }
 
-    /// Move the window into the corner next to the taskbar.
-    fn place_at_taskbar(hwnd: HWND) {
+    /// Move the window next to the tray icon, or to a taskbar corner when the
+    /// icon's rectangle is unknown.
+    fn place_at_taskbar(hwnd: HWND, tray: Option<Rect>) {
         let Some(work_area) = work_area() else {
             return;
         };
         let Some(size) = window_size(hwnd) else {
             return;
         };
-        let target = position(work_area, taskbar_edge(), size, MARGIN);
+        let edge = taskbar_edge();
+        let target = match tray {
+            Some(tray) => position_at_tray(work_area, edge, tray, size, MARGIN),
+            None => position(work_area, edge, size, MARGIN),
+        };
 
         // SAFETY: `hwnd` is valid and `target` is a plain screen position.
         let _ = unsafe {
@@ -361,6 +439,141 @@ mod tests {
         assert_eq!(
             position(work_area(), TaskbarEdge::Right, SIZE, MARGIN),
             Position { x: 1548, y: 428 }
+        );
+    }
+
+    #[test]
+    fn bottom_taskbar_places_the_flyout_centred_above_the_tray_icon() {
+        let tray = Rect {
+            left: 800,
+            top: 1040,
+            right: 816,
+            bottom: 1056,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Bottom, tray, SIZE, MARGIN),
+            Position { x: 628, y: 428 }
+        );
+    }
+
+    #[test]
+    fn bottom_taskbar_clamps_icons_near_both_edges() {
+        let left_icon = Rect {
+            left: 20,
+            top: 1040,
+            right: 36,
+            bottom: 1056,
+        };
+        let right_icon = Rect {
+            left: 1800,
+            top: 1040,
+            right: 1816,
+            bottom: 1056,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Bottom, left_icon, SIZE, MARGIN),
+            Position { x: 12, y: 428 }
+        );
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Bottom, right_icon, SIZE, MARGIN),
+            Position { x: 1548, y: 428 }
+        );
+    }
+
+    #[test]
+    fn top_taskbar_places_the_flyout_below_the_tray_icon() {
+        let tray = Rect {
+            left: 800,
+            top: 0,
+            right: 816,
+            bottom: 16,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Top, tray, SIZE, MARGIN),
+            Position { x: 628, y: 28 }
+        );
+    }
+
+    #[test]
+    fn top_taskbar_clamps_icons_near_both_edges() {
+        let left_icon = Rect {
+            left: 20,
+            top: 0,
+            right: 36,
+            bottom: 16,
+        };
+        let right_icon = Rect {
+            left: 1800,
+            top: 0,
+            right: 1816,
+            bottom: 16,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Top, left_icon, SIZE, MARGIN),
+            Position { x: 12, y: 28 }
+        );
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Top, right_icon, SIZE, MARGIN),
+            Position { x: 1548, y: 28 }
+        );
+    }
+
+    #[test]
+    fn left_taskbar_places_the_flyout_right_of_the_tray_icon() {
+        let tray = Rect {
+            left: 0,
+            top: 500,
+            right: 16,
+            bottom: 516,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Left, tray, SIZE, MARGIN),
+            Position { x: 28, y: 208 }
+        );
+    }
+
+    #[test]
+    fn right_taskbar_places_the_flyout_left_of_the_tray_icon() {
+        let tray = Rect {
+            left: 1904,
+            top: 500,
+            right: 1920,
+            bottom: 516,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Right, tray, SIZE, MARGIN),
+            Position { x: 1532, y: 208 }
+        );
+    }
+
+    #[test]
+    fn side_taskbars_clamp_icons_near_the_top_and_bottom() {
+        let top_icon = Rect {
+            left: 0,
+            top: 0,
+            right: 16,
+            bottom: 16,
+        };
+        let bottom_icon = Rect {
+            left: 0,
+            top: 1024,
+            right: 16,
+            bottom: 1040,
+        };
+
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Left, top_icon, SIZE, MARGIN),
+            Position { x: 28, y: 12 }
+        );
+        assert_eq!(
+            position_at_tray(work_area(), TaskbarEdge::Left, bottom_icon, SIZE, MARGIN),
+            Position { x: 28, y: 428 }
         );
     }
 

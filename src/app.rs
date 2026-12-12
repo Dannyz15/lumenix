@@ -1,8 +1,12 @@
-//! The flyout window.
+//! The tray icon and flyout window.
 //!
 //! The UI never talks to a monitor itself: slider changes become [`Command`]s
 //! for the worker thread, and a timer drains the worker's [`Event`]s into the
 //! card model. That keeps every slow DDC/WMI call off the UI thread.
+//!
+//! The app starts hidden in the notification area. The tray icon's clicks and
+//! menu are polled from the same UI thread, and closing the flyout only hides
+//! it; "Quit" in the tray menu is the way out.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,6 +19,7 @@ use slint::{
 use crate::cli;
 use crate::controls::{self, Card};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
+use crate::tray::{Action as TrayAction, Tray};
 use crate::window_style;
 use crate::worker::{Command, Event, MonitorState, Worker, WorkerHandle};
 
@@ -39,17 +44,33 @@ const STYLE_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 /// How often the flyout checks whether it still has the foreground.
 const FOCUS_INTERVAL: Duration = Duration::from_millis(100);
 
+/// How long the flyout waits after losing the foreground before hiding.
+///
+/// The short delay lets a click on the tray icon toggle the flyout instead of
+/// being mistaken for a click elsewhere: the tray click arrives first, hides
+/// the flyout, and the focus timer then has nothing left to do.
+const FOCUS_LOSS_DELAY: Duration = Duration::from_millis(200);
+
 /// How often the flyout checks whether its content changed height.
 const SIZE_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Smallest height of the flyout, so it doesn't collapse before cards arrive.
 const MIN_FLYOUT_HEIGHT: f32 = 300.0;
 
-/// Show the flyout and control the monitors until the window closes.
+/// Start the tray app and control the monitors until the user quits.
 ///
-/// All monitor I/O runs on the worker thread; this only sends commands and
-/// polls its events.
-pub fn run(fake: bool) -> Result<(), slint::PlatformError> {
+/// The flyout starts hidden unless `show` is set. All monitor I/O runs on the
+/// worker thread; this only sends commands and polls its events. Tray clicks
+/// and menu items are polled by a `slint::Timer`, never from another thread.
+pub fn run(fake: bool, show: bool) -> Result<(), slint::PlatformError> {
+    let Some(_instance) = SingleInstance::acquire().map_err(single_instance_error)? else {
+        // Another Lumenix already owns the tray icon.
+        return Ok(());
+    };
+
+    let tray = Rc::new(Tray::new().map_err(|error| {
+        slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
+    })?);
     let window = Flyout::new()?;
 
     let worker = Rc::new(Worker::spawn(cli::create_backends(fake)));
@@ -64,11 +85,19 @@ pub fn run(fake: bool) -> Result<(), slint::PlatformError> {
 
     connect_callbacks(&window, &worker, &cards);
 
-    // Until the tray icon exists, closing the flyout quits the app. Esc and
-    // losing the foreground window both end up here.
-    window.on_close_requested(|| {
-        let _ = slint::quit_event_loop();
-    });
+    let state = Rc::new(FlyoutState::default());
+
+    // Esc, the window's close button and clicking elsewhere all hide the
+    // flyout; only "Quit" in the tray menu ends the app.
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(&state);
+        window.on_close_requested(move || {
+            if let Some(window) = weak.upgrade() {
+                hide_flyout(&window, &state);
+            }
+        });
+    }
 
     let timer = Timer::default();
     {
@@ -82,41 +111,58 @@ pub fn run(fake: bool) -> Result<(), slint::PlatformError> {
 
     // Slint creates the native window on the first event-loop iteration, so
     // style and place it from a timer once the Win32 handle exists.
-    window.show()?;
-    window.set_shown(true);
-    let native = Rc::new(Cell::new(None));
     let style_timer = Rc::new(Timer::default());
     {
         let weak = window.as_weak();
-        let native = Rc::clone(&native);
+        let state = Rc::clone(&state);
+        let tray = Rc::clone(&tray);
         let timer = Rc::clone(&style_timer);
         style_timer.start(TimerMode::Repeated, STYLE_RETRY_INTERVAL, move || {
+            if !state.visible.get() {
+                return;
+            }
             let Some(window) = weak.upgrade() else {
                 timer.stop();
                 return;
             };
-            if let Some(hwnd) = window_style::apply(window.window(), window.get_dark()) {
-                native.set(Some(hwnd));
+            if let Some(hwnd) = window_style::apply(window.window(), window.get_dark(), tray.rect())
+            {
+                state.native.set(Some(hwnd));
                 timer.stop();
             }
         });
     }
 
-    // A Windows 11 flyout closes when another window takes the foreground.
+    // A Windows 11 flyout hides when another window takes the foreground.
     // Start watching only after the flyout had the foreground once, so a
     // refused SetForegroundWindow doesn't close it on the spot.
     let focus_timer = Timer::default();
     {
-        let native = Rc::clone(&native);
-        let mut was_foreground = false;
+        let weak = window.as_weak();
+        let state = Rc::clone(&state);
         focus_timer.start(TimerMode::Repeated, FOCUS_INTERVAL, move || {
-            let Some(native) = native.get() else {
+            let Some(window) = weak.upgrade() else {
                 return;
             };
-            if window_style::is_foreground(native) {
-                was_foreground = true;
-            } else if was_foreground {
-                let _ = slint::quit_event_loop();
+            if !state.visible.get() {
+                state.focused.set(false);
+                state.lost_since.set(None);
+                return;
+            }
+            let Some(hwnd) = state.native.get() else {
+                return;
+            };
+            if window_style::is_foreground(hwnd) {
+                state.focused.set(true);
+                state.lost_since.set(None);
+            } else if state.focused.get() {
+                match state.lost_since.get() {
+                    None => state.lost_since.set(Some(Instant::now())),
+                    Some(since) if since.elapsed() >= FOCUS_LOSS_DELAY => {
+                        hide_flyout(&window, &state);
+                    }
+                    Some(_) => {}
+                }
             }
         });
     }
@@ -126,27 +172,111 @@ pub fn run(fake: bool) -> Result<(), slint::PlatformError> {
     let size_timer = Timer::default();
     {
         let weak = window.as_weak();
-        let native = Rc::clone(&native);
+        let state = Rc::clone(&state);
+        let tray = Rc::clone(&tray);
         size_timer.start(TimerMode::Repeated, SIZE_INTERVAL, move || {
-            if let Some(window) = weak.upgrade() {
-                fit_to_content(&window, native.get());
+            if let Some(window) = weak.upgrade()
+                && state.visible.get()
+            {
+                fit_to_content(&window, &tray, &state);
             }
         });
     }
 
-    let result = window.run();
+    let tray_timer = Timer::default();
+    {
+        let weak = window.as_weak();
+        let tray = Rc::clone(&tray);
+        let state = Rc::clone(&state);
+        tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
+            while let Some(action) = tray.poll() {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                match action {
+                    TrayAction::Toggle => {
+                        if state.visible.get() {
+                            hide_flyout(&window, &state);
+                        } else if let Err(error) = show_flyout(&window, &tray, &state) {
+                            eprintln!("lumenix: cannot show the flyout: {error}");
+                        }
+                    }
+                    TrayAction::Open => {
+                        if let Err(error) = show_flyout(&window, &tray, &state) {
+                            eprintln!("lumenix: cannot show the flyout: {error}");
+                        }
+                    }
+                    TrayAction::Quit => {
+                        hide_flyout(&window, &state);
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    if show && let Err(error) = show_flyout(&window, &tray, &state) {
+        eprintln!("lumenix: cannot show the flyout: {error}");
+    }
+
+    let result = slint::run_event_loop_until_quit();
     style_timer.stop();
     focus_timer.stop();
     size_timer.stop();
     timer.stop();
+    tray_timer.stop();
     // The worker normally exits when its handle is dropped, but stopping it
-    // here also writes any slider value still queued before the window closed.
+    // here also writes any slider value still queued before the app quit.
     let _ = worker.send(Command::Shutdown);
     result
 }
 
-/// Keep the window as tall as its content, next to the taskbar.
-fn fit_to_content(window: &Flyout, native: Option<isize>) {
+/// State shared by the flyout, focus and tray timers.
+#[derive(Debug, Default)]
+struct FlyoutState {
+    visible: Cell<bool>,
+    focused: Cell<bool>,
+    lost_since: Cell<Option<Instant>>,
+    native: Cell<Option<isize>>,
+}
+
+/// Show the flyout above the tray icon and bring it to the foreground.
+fn show_flyout(
+    window: &Flyout,
+    tray: &Tray,
+    state: &FlyoutState,
+) -> Result<(), slint::PlatformError> {
+    let was_visible = state.visible.get();
+    state.lost_since.set(None);
+    if !was_visible {
+        state.focused.set(false);
+        window.show()?;
+        state.visible.set(true);
+        window.set_shown(true);
+    }
+    if let Some(hwnd) = state.native.get() {
+        window_style::reposition(hwnd, tray.rect());
+        window_style::activate(hwnd);
+    }
+    Ok(())
+}
+
+/// Hide the flyout without ending the app.
+fn hide_flyout(window: &Flyout, state: &FlyoutState) {
+    if !state.visible.replace(false) {
+        return;
+    }
+    state.focused.set(false);
+    state.lost_since.set(None);
+    window.set_shown(false);
+    if let Err(error) = window.hide() {
+        eprintln!("lumenix: cannot hide the flyout: {error}");
+    }
+}
+
+/// Keep the window as tall as its content, next to the tray icon.
+fn fit_to_content(window: &Flyout, tray: &Tray, state: &FlyoutState) {
     let scale = window.window().scale_factor();
     if scale <= 0.0 {
         return;
@@ -157,9 +287,73 @@ fn fit_to_content(window: &Flyout, native: Option<isize>) {
     if current.height != target {
         let width = current.width as f32 / scale;
         window.window().set_size(LogicalSize::new(width, height));
-        if let Some(native) = native {
-            window_style::reposition(native);
+        if let Some(native) = state.native.get() {
+            window_style::reposition(native, tray.rect());
         }
+    }
+}
+
+/// Turn a single-instance failure into the error type `main` already returns.
+fn single_instance_error(error: std::io::Error) -> slint::PlatformError {
+    slint::PlatformError::from(format!("cannot enforce a single instance: {error}"))
+}
+
+/// The named mutex that keeps a second Lumenix out of the tray.
+#[cfg(windows)]
+struct SingleInstance {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl SingleInstance {
+    /// Claim the app's single-instance mutex, or return `None` when another
+    /// copy already holds it.
+    fn acquire() -> std::io::Result<Option<Self>> {
+        Self::acquire_named(r"Local\Lumenix.SingleInstance")
+    }
+
+    fn acquire_named(name: &str) -> std::io::Result<Option<Self>> {
+        use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::HSTRING;
+
+        let name = HSTRING::from(name);
+        // SAFETY: `name` is a valid null-terminated string and the mutex has no
+        // security descriptor. Windows returns an owned handle on success.
+        let handle: HANDLE = unsafe { CreateMutexW(None, false, &name) }
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        // SAFETY: `GetLastError` only reads this thread's last error code. It
+        // is called immediately after CreateMutexW, as ERROR_ALREADY_EXISTS is
+        // only meaningful then.
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already_exists {
+            // SAFETY: `handle` is a valid handle owned by this function.
+            let _ = unsafe { CloseHandle(handle) };
+            Ok(None)
+        } else {
+            Ok(Some(Self { handle }))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        // SAFETY: `handle` is the mutex handle stored by `acquire_named` and
+        // is closed exactly once, here.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };
+    }
+}
+
+/// Outside Windows there is no named mutex to hold.
+#[cfg(not(windows))]
+struct SingleInstance;
+
+#[cfg(not(windows))]
+impl SingleInstance {
+    fn acquire() -> std::io::Result<Option<Self>> {
+        Ok(Some(Self))
     }
 }
 
@@ -566,5 +760,33 @@ mod tests {
             error_message(vcp::BRIGHTNESS, &MonitorError::NotFound(id)),
             "Monitor disconnected"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_instance_cannot_claim_the_same_mutex() -> std::io::Result<()> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+
+        let name = format!(
+            r"Local\Lumenix.Test.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+
+        let first = SingleInstance::acquire_named(&name)?;
+        assert!(first.is_some(), "the first instance should get the mutex");
+        assert!(
+            SingleInstance::acquire_named(&name)?.is_none(),
+            "a second instance should see the existing mutex"
+        );
+
+        drop(first);
+        assert!(
+            SingleInstance::acquire_named(&name)?.is_some(),
+            "the mutex should be free after the first instance exits"
+        );
+        Ok(())
     }
 }
