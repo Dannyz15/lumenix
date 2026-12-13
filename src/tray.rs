@@ -14,15 +14,18 @@ pub use stub::{Action, Tray};
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::io::{self, Cursor};
+    use std::sync::mpsc::Receiver;
 
     use tray_icon::menu::{
         CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
     };
     use tray_icon::{
-        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        Icon, MouseButton, MouseButtonState, Rect as TrayRect, TrayIcon, TrayIconBuilder,
+        TrayIconEvent,
     };
 
     use crate::profiles::Profile;
+    use crate::tray_scroll::{self, IconRect, ScrollAccumulator};
 
     /// The light-glyph icon, for a dark taskbar.
     const TRAY_DARK: &[u8] = include_bytes!("../branding/generated/tray-dark.ico");
@@ -63,6 +66,17 @@ mod imp {
         Quit,
     }
 
+    /// The wheel hook and the deltas it collected, while the pointer is over
+    /// the icon and the Tray scroll feature is on.
+    struct WheelInput {
+        /// Dropping this removes the hook, which is why it is never read.
+        _hook: tray_scroll::MouseHook,
+        /// Every wheel delta the hook sent, in arrival order.
+        deltas: Receiver<i16>,
+        /// Turns partial touchpad deltas into whole notches.
+        accumulator: ScrollAccumulator,
+    }
+
     /// The notification-area icon and its menu.
     pub struct Tray {
         icon: TrayIcon,
@@ -76,6 +90,12 @@ mod imp {
         profile_items: RefCell<Vec<(MenuId, String)>>,
         /// The glyph currently shown, or `None` while it is being changed.
         icon_dark: Cell<Option<bool>>,
+        /// Whether the cursor is over the icon right now.
+        hovered: Cell<bool>,
+        /// Whether the Tray scroll feature is switched on.
+        scroll_enabled: Cell<bool>,
+        /// The wheel hook, present only while both of the above are true.
+        wheel: RefCell<Option<WheelInput>>,
     }
 
     impl Tray {
@@ -128,6 +148,9 @@ mod imp {
                 install_version: RefCell::new(None),
                 profile_items: RefCell::new(Vec::new()),
                 icon_dark: Cell::new(Some(dark)),
+                hovered: Cell::new(false),
+                scroll_enabled: Cell::new(false),
+                wheel: RefCell::new(None),
             })
         }
 
@@ -147,6 +170,73 @@ mod imp {
         /// Show the real autostart state in the menu, e.g. after a failed change.
         pub fn set_autostart(&self, enabled: bool) {
             self.autostart.set_checked(enabled);
+        }
+
+        /// Turn the Tray scroll feature on or off at once.
+        ///
+        /// Turning it off removes the mouse hook even if the pointer is still
+        /// over the icon. Turning it on while the pointer rests on the icon
+        /// installs the hook straight away.
+        pub fn set_scroll_enabled(&self, enabled: bool) {
+            if self.scroll_enabled.replace(enabled) == enabled {
+                return;
+            }
+            self.sync_wheel_hook();
+        }
+
+        /// The wheel notches over the icon since the last call.
+        ///
+        /// Positive is wheel up. Partial notches from a precision touchpad
+        /// stay in the accumulator until they make a whole notch.
+        pub fn poll_scroll(&self) -> Option<i32> {
+            let mut wheel = self.wheel.borrow_mut();
+            let input = wheel.as_mut()?;
+            let mut steps = 0;
+            while let Ok(delta) = input.deltas.try_recv() {
+                steps += input.accumulator.push(i32::from(delta));
+            }
+            (steps != 0).then_some(steps)
+        }
+
+        /// Remember whether the cursor is over the icon and keep the hook in step.
+        fn update_hover(&self, position: tray_icon::dpi::PhysicalPosition<f64>, rect: TrayRect) {
+            let icon = IconRect::new(
+                rect.position.x,
+                rect.position.y,
+                f64::from(rect.size.width),
+                f64::from(rect.size.height),
+            );
+            let over = icon.contains(position.x, position.y);
+            if self.hovered.replace(over) == over {
+                return;
+            }
+            self.sync_wheel_hook();
+        }
+
+        /// Install the wheel hook only while both the cursor and the feature
+        /// allow it, and remove it at every other time.
+        fn sync_wheel_hook(&self) {
+            let wanted = self.hovered.get() && self.scroll_enabled.get();
+            let mut wheel = self.wheel.borrow_mut();
+            if !wanted {
+                *wheel = None;
+                return;
+            }
+            if wheel.is_some() {
+                return;
+            }
+            match tray_scroll::MouseHook::install() {
+                Ok((hook, deltas)) => {
+                    *wheel = Some(WheelInput {
+                        _hook: hook,
+                        deltas,
+                        accumulator: ScrollAccumulator::default(),
+                    });
+                }
+                Err(error) => {
+                    eprintln!("lumenix: cannot watch the mouse wheel over the tray icon: {error}");
+                }
+            }
         }
 
         /// Rebuild the "Profiles" submenu with one check item per profile.
@@ -215,13 +305,22 @@ mod imp {
                 if event.id() != self.icon.id() {
                     continue;
                 }
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    return Some(Action::Toggle);
+                match event {
+                    TrayIconEvent::Enter { position, rect, .. }
+                    | TrayIconEvent::Move { position, rect, .. } => {
+                        self.update_hover(position, rect);
+                    }
+                    TrayIconEvent::Leave { .. } => {
+                        if self.hovered.replace(false) {
+                            self.sync_wheel_hook();
+                        }
+                    }
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } => return Some(Action::Toggle),
+                    _ => {}
                 }
             }
 
@@ -366,6 +465,14 @@ mod stub {
 
         /// There is no menu to update.
         pub fn set_autostart(&self, _enabled: bool) {}
+
+        /// There is no tray icon to watch for the wheel.
+        pub fn set_scroll_enabled(&self, _enabled: bool) {}
+
+        /// There are no wheel events to poll.
+        pub fn poll_scroll(&self) -> Option<i32> {
+            None
+        }
 
         /// There is no profiles submenu to rebuild.
         pub fn set_profiles(&self, _profiles: &[Profile], _active: Option<&str>) -> io::Result<()> {

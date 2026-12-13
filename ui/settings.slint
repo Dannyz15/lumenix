@@ -163,6 +163,10 @@ export component SettingsWindow inherits Window {
     in property <[FeatureData]> automation-features: [];
     in property <[FeatureData]> monitor-features: [];
     in property <[FeatureData]> app-features: [];
+    // Tray scroll: 0 = all screens, 1 = the screen with the taskbar.
+    in-out property <int> tray-scroll-target: 0;
+    // 0 = 5 %, 1 = 10 % per wheel notch.
+    in-out property <int> tray-scroll-step: 0;
 
     // 0 = General, 1 = Hotkeys, 2 = Profiles, 3 = Auto brightness,
     // 4 = Features, 5 = About.
@@ -206,6 +210,8 @@ export component SettingsWindow inherits Window {
     callback auto-refresh-location;
 
     callback feature-toggled(key: string, checked: bool);
+    callback tray-scroll-target-selected(target: int);
+    callback tray-scroll-step-selected(step: int);
 
     focus-scope := FocusScope {
         init => { self.focus(); }
@@ -463,9 +469,17 @@ export component SettingsWindow inherits Window {
                             automation-features: root.automation-features;
                             monitor-features: root.monitor-features;
                             app-features: root.app-features;
+                            tray-scroll-target <=> root.tray-scroll-target;
+                            tray-scroll-step <=> root.tray-scroll-step;
 
                             feature-toggled(key, checked) => {
                                 root.feature-toggled(key, checked);
+                            }
+                            tray-scroll-target-selected(target) => {
+                                root.tray-scroll-target-selected(target);
+                            }
+                            tray-scroll-step-selected(step) => {
+                                root.tray-scroll-step-selected(step);
                             }
                         }
 

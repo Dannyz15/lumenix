@@ -6,6 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar. It shows the on-screen popup and pauses auto brightness like a slider.
 - **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
 
 ## [0.2.0] - 2026-12-13

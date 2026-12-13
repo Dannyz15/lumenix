@@ -95,6 +95,18 @@ pub fn should_show(enabled: bool, source: OsdSource, changes: &[(MonitorId, u8)]
     enabled && source.shows_osd() && !changes.is_empty()
 }
 
+/// The device path of the monitor that holds the primary taskbar and tray.
+///
+/// `None` outside Windows, or when Windows reports no physical path for the
+/// primary screen. Tray scroll falls back to every screen in that case.
+pub fn primary_monitor_id() -> Option<MonitorId> {
+    platform::displays()
+        .into_iter()
+        .find(|display| display.primary)
+        .and_then(|display| display.id)
+        .map(MonitorId)
+}
+
 /// Where to place the pill on a monitor.
 ///
 /// `work_area` is the monitor's work area in physical pixels (without the

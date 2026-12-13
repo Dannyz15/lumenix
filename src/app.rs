@@ -26,7 +26,7 @@ use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
-use crate::osd::{Osd, OsdSource};
+use crate::osd::{self, Osd, OsdSource};
 use crate::profiles::{self, NameError, Profile};
 use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
@@ -35,6 +35,7 @@ use crate::settings_window::{self, UpdateState, UpdateSummary};
 use crate::system_events::{self, RestoreState, SystemEvents};
 use crate::theme;
 use crate::tray::{Action as TrayAction, Tray};
+use crate::tray_scroll::{self, ScrollStep, ScrollTarget};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
 use crate::window_style;
 use crate::worker::{Command, Event, MonitorState, Worker, WorkerHandle};
@@ -129,6 +130,10 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
         })?,
     );
+    tray.set_scroll_enabled(features::is_enabled(
+        &settings.borrow().config,
+        Feature::TrayScroll,
+    ));
     let window = Flyout::new()?;
     let settings_window = SettingsWindow::new()?;
     let osd = Rc::new(Osd::new(
@@ -506,6 +511,28 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                     },
                 );
             }
+
+            // A scroll over the tray icon is a manual change, like a hotkey.
+            if let Some(steps) = tray.poll_scroll() {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let settings_window = settings_weak.upgrade();
+                apply_tray_scroll(
+                    steps,
+                    settings_window.as_ref(),
+                    &ApplyContext {
+                        window: &window,
+                        model: &model,
+                        cards: &cards,
+                        settings: &settings,
+                        worker: &worker,
+                        tray: &tray,
+                        auto: &auto,
+                        osd: &osd,
+                    },
+                );
+            }
         });
     }
 
@@ -789,6 +816,8 @@ fn sync_settings_window(
     window.set_update_check_automatic(config.updates.check_automatically);
     window.set_theme_mode(config.settings.theme.index());
     window.set_accent_choice(config.settings.accent.index());
+    window.set_tray_scroll_target(config.tray_scroll.target.index());
+    window.set_tray_scroll_step(config.tray_scroll.step.index());
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
 
@@ -1689,6 +1718,9 @@ fn set_feature(
             for problem in problems {
                 eprintln!("lumenix: {problem}");
             }
+            if feature == Feature::TrayScroll {
+                tray.set_scroll_enabled(enabled);
+            }
         }
     }
     true
@@ -2014,6 +2046,26 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         };
         let mut settings = accent_settings.borrow_mut();
         settings.config.settings.accent = accent;
+        settings.save_now();
+    });
+
+    let scroll_settings = Rc::clone(settings);
+    window.on_tray_scroll_target_selected(move |target| {
+        let Some(target) = ScrollTarget::from_index(target) else {
+            return;
+        };
+        let mut settings = scroll_settings.borrow_mut();
+        settings.config.tray_scroll.target = target;
+        settings.save_now();
+    });
+
+    let scroll_settings = Rc::clone(settings);
+    window.on_tray_scroll_step_selected(move |step| {
+        let Some(step) = ScrollStep::from_index(step) else {
+            return;
+        };
+        let mut settings = scroll_settings.borrow_mut();
+        settings.config.tray_scroll.step = step;
         settings.save_now();
     });
 
@@ -4026,6 +4078,75 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
             }
         }
     }
+}
+
+/// Change the screens the tray scroll targets, like a brightness hotkey.
+///
+/// The manual claims and the auto brightness pause come from the same path as
+/// a hotkey, so auto brightness steps aside in the same way. The on-screen
+/// popup shows the new level of every changed screen.
+fn apply_tray_scroll(
+    steps: i32,
+    settings_window: Option<&SettingsWindow>,
+    context: &ApplyContext<'_>,
+) {
+    let config = context.settings.borrow().config.tray_scroll;
+    let primary = match config.target {
+        ScrollTarget::Taskbar => osd::primary_monitor_id(),
+        ScrollTarget::All => None,
+    };
+
+    let targets = {
+        let cards = context.cards.borrow();
+        tray_scroll::target_monitors(config.target, &cards.states, primary.as_ref())
+    };
+
+    let changes: Vec<(usize, MonitorId, VcpValue, u8)> = {
+        let cards = context.cards.borrow();
+        targets
+            .iter()
+            .filter_map(|id| {
+                let row = cards.data.iter().position(|card| &card.id == id)?;
+                let brightness = cards.data.get(row)?.brightness?;
+                if brightness.max == 0 {
+                    return None;
+                }
+                let current = level_from_value(brightness.current, brightness.max);
+                let level = tray_scroll::stepped_level(current, steps, config.step.percent());
+                let value = VcpValue {
+                    current: scale_level(level, brightness.max),
+                    max: brightness.max,
+                };
+                Some((row, id.clone(), value, level))
+            })
+            .collect()
+    };
+    if changes.is_empty() {
+        return;
+    }
+
+    pause_auto_for_manual_change(
+        context.window,
+        settings_window,
+        context.settings,
+        context.auto,
+    );
+
+    let mut shown = Vec::with_capacity(changes.len());
+    for (row, id, value, level) in changes {
+        apply_manual_brightness(
+            row,
+            value,
+            context.model,
+            context.cards,
+            context.settings,
+            context.worker,
+            context.auto,
+        );
+        shown.push((id, level));
+    }
+    show_osd(context.osd, OsdSource::TrayScroll, &shown);
+    mark_profile_custom(context.window, context.settings);
 }
 
 /// Change every monitor with a known brightness by `step`, clamped to its max.
