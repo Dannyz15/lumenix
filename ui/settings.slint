@@ -34,6 +34,7 @@ component NavItem inherits Rectangle {
     forward-focus: focus-scope;
 
     HorizontalLayout {
+        alignment: center;
         padding-left: 14px;
         padding-right: 10px;
         spacing: 12px;
@@ -245,6 +246,7 @@ export component SettingsWindow inherits Window {
                 scroll := ScrollView {
                     VerticalLayout {
                         width: scroll.visible-width;
+                        height: self.preferred-height;
                         padding-left: 28px;
                         padding-right: 28px;
                         padding-top: 24px;

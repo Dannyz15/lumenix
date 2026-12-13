@@ -12,6 +12,7 @@ export component PageHeader inherits VerticalLayout {
     in property <string> title;
     in property <string> description;
 
+    vertical-stretch: 0;
     spacing: 4px;
 
     Text {
@@ -60,10 +61,10 @@ export component SettingRow inherits Rectangle {
     in property <string> description: "";
     in property <bool> description-error: false;
 
-    min-height: 58px;
+    height: max(58px, content.preferred-height);
     background: transparent;
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
         padding-top: 10px;
@@ -104,10 +105,10 @@ export component ToggleRow inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(checked: bool);
 
-    min-height: 58px;
+    height: max(58px, content.preferred-height);
     background: transparent;
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
         padding-top: 10px;
@@ -238,6 +239,7 @@ export component PlaceholderPage inherits VerticalLayout {
     in property <string> title;
     in property <string> description;
 
+    vertical-stretch: 0;
     spacing: 18px;
 
     PageHeader {
