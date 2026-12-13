@@ -16,6 +16,7 @@ pub mod monitors;
 pub mod profiles;
 pub mod schedule;
 pub mod settings_window;
+pub mod theme;
 pub mod tray;
 pub mod updater;
 pub mod window_style;

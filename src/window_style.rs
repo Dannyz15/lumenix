@@ -97,6 +97,21 @@ pub fn apply(_window: &Window, _dark: bool) -> Option<isize> {
     None
 }
 
+/// Switch an open window between the light and dark title bar.
+///
+/// This only changes the DWM dark-mode attribute, so a live theme change does
+/// not move the flyout or grab the foreground again.
+#[cfg(windows)]
+pub fn apply_dark_mode(window: &Window, dark: bool) {
+    platform::apply_dark_mode(window, dark);
+}
+
+/// Switch an open window between the light and dark title bar.
+///
+/// This is a no-op on other systems.
+#[cfg(not(windows))]
+pub fn apply_dark_mode(_window: &Window, _dark: bool) {}
+
 /// Style the Settings window: rounded corners and a matching title bar.
 ///
 /// Unlike the flyout, the Settings window keeps its normal frame and taskbar
@@ -207,6 +222,13 @@ mod platform {
         set_rounded_corners(hwnd);
         set_dark_mode(hwnd, dark);
         Some(native)
+    }
+
+    /// Change only the title-bar theme of an already styled window.
+    pub fn apply_dark_mode(window: &Window, dark: bool) {
+        if let Some((hwnd, _)) = native_hwnd(window) {
+            set_dark_mode(hwnd, dark);
+        }
     }
 
     /// Bring the Settings window to the foreground.
