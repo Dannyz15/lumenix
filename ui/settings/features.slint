@@ -4,6 +4,8 @@ import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
+    ChoiceButton,
+    ChoiceRow,
     PageHeader,
     SectionHeader,
     SettingsCard,
@@ -115,13 +117,76 @@ component FeatureRow inherits Rectangle {
     }
 }
 
+// The two choices under the Tray scroll switch.
+component TrayScrollOptions inherits VerticalLayout {
+    in-out property <int> target: 0;
+    in-out property <int> step: 0;
+
+    callback target-selected(target: int);
+    callback step-selected(step: int);
+
+    ChoiceRow {
+        title: "Tray scroll target";
+        description: "Which screens change when you scroll over the tray icon.";
+
+        ChoiceButton {
+            text: "All screens";
+            selected: root.target == 0;
+            clicked => {
+                root.target = 0;
+                root.target-selected(0);
+            }
+        }
+
+        ChoiceButton {
+            text: "Screen with the taskbar";
+            selected: root.target == 1;
+            clicked => {
+                root.target = 1;
+                root.target-selected(1);
+            }
+        }
+    }
+
+    SettingsDivider { }
+
+    ChoiceRow {
+        title: "Tray scroll step";
+        description: "How much one wheel notch changes the brightness.";
+
+        ChoiceButton {
+            text: "5%";
+            selected: root.step == 0;
+            clicked => {
+                root.step = 0;
+                root.step-selected(0);
+            }
+        }
+
+        ChoiceButton {
+            text: "10%";
+            selected: root.step == 1;
+            clicked => {
+                root.step = 1;
+                root.step-selected(1);
+            }
+        }
+    }
+}
+
 export component FeaturesPage inherits VerticalLayout {
     in property <[FeatureData]> brightness-features: [];
     in property <[FeatureData]> automation-features: [];
     in property <[FeatureData]> monitor-features: [];
     in property <[FeatureData]> app-features: [];
+    // 0 = all screens, 1 = the screen with the taskbar.
+    in-out property <int> tray-scroll-target: 0;
+    // 0 = 5 %, 1 = 10 % per wheel notch.
+    in-out property <int> tray-scroll-step: 0;
 
     callback feature-toggled(key: string, checked: bool);
+    callback tray-scroll-target-selected(target: int);
+    callback tray-scroll-step-selected(step: int);
 
     vertical-stretch: 0;
     spacing: 18px;
@@ -189,6 +254,21 @@ export component FeaturesPage inherits VerticalLayout {
                 available: feature.available;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            // The options only make sense while the feature can be used, and
+            // sit directly under its switch.
+            if (feature.key == "tray_scroll" && feature.available) : SettingsDivider { }
+
+            if (feature.key == "tray_scroll" && feature.available) : TrayScrollOptions {
+                target <=> root.tray-scroll-target;
+                step <=> root.tray-scroll-step;
+                target-selected(target) => {
+                    root.tray-scroll-target-selected(target);
+                }
+                step-selected(step) => {
+                    root.tray-scroll-step-selected(step);
+                }
             }
 
             if (index < root.app-features.length - 1) : SettingsDivider { }

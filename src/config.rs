@@ -21,6 +21,7 @@ use crate::features::FeatureFlags;
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
 use crate::schedule::AutoConfig;
+use crate::tray_scroll::TrayScrollConfig;
 use crate::updater::UpdatesConfig;
 
 /// Version of the settings file format written by this build.
@@ -113,6 +114,9 @@ pub struct Config {
     /// existing settings; see [`crate::features`].
     #[serde(default)]
     pub features: FeatureFlags,
+    /// Target and step for a scroll over the tray icon.
+    #[serde(default)]
+    pub tray_scroll: TrayScrollConfig,
 }
 
 fn default_version() -> u32 {
@@ -131,6 +135,7 @@ impl Default for Config {
             profiles: Vec::new(),
             updates: UpdatesConfig::default(),
             features: FeatureFlags::default(),
+            tray_scroll: TrayScrollConfig::default(),
         }
     }
 }
@@ -405,6 +410,7 @@ mod tests {
 
     use super::*;
     use crate::schedule::{AutoMode, PausePolicy, SchedulePoint};
+    use crate::tray_scroll::{ScrollStep, ScrollTarget};
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -638,6 +644,77 @@ enabled = true
         assert!(config.settings.autostart);
         assert!(config.auto.enabled);
         assert_eq!(config.features, FeatureFlags::default());
+        Ok(())
+    }
+
+    #[test]
+    fn tray_scroll_defaults_to_all_screens_and_five_percent() {
+        let tray_scroll = Config::default().tray_scroll;
+
+        assert_eq!(tray_scroll, TrayScrollConfig::default());
+        assert_eq!(tray_scroll.target, ScrollTarget::All);
+        assert_eq!(tray_scroll.step, ScrollStep::Five);
+    }
+
+    #[test]
+    fn tray_scroll_settings_round_trip_in_their_own_table() -> TestResult {
+        let dir = TempDir::new("tray-scroll")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.tray_scroll.target = ScrollTarget::Taskbar;
+        config.tray_scroll.step = ScrollStep::Ten;
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[tray_scroll]"));
+        assert!(text.contains("target = \"taskbar\""));
+        assert!(text.contains("step = 10"));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_tray_scroll_still_loads() -> TestResult {
+        let dir = TempDir::new("old-tray-scroll")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.tray_scroll, TrayScrollConfig::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tray_scroll_step_other_than_ten_loads_as_five() -> TestResult {
+        let dir = TempDir::new("odd-tray-step")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[tray_scroll]
+target = "taskbar"
+step = 7
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert_eq!(config.tray_scroll.target, ScrollTarget::Taskbar);
+        assert_eq!(config.tray_scroll.step, ScrollStep::Five);
         Ok(())
     }
 
