@@ -81,7 +81,9 @@ Left-click the tray icon to open the flyout above it; left-click again, press **
 Open **Settings** from the ⚙ button in the flyout header, or with **Settings…** in the tray menu. It opens a normal Windows 11 window with a sidebar:
 
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
-- **Hotkeys**, **Profiles**, **Auto brightness** and **Features:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
+- **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
+- **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
+- **Hotkeys** and **Profiles:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
 
 Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it, while **Esc** leaves it open.
@@ -106,17 +108,17 @@ Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns
 
 ### Auto brightness
 
-Turn on **Auto brightness** under the flyout header, then open the panel next to it to set it up. The line under the switch shows what is happening, for example `Auto: following the sun (day)`, `Auto: 19:00 schedule`, `Paused until 14:05` or `Off`.
+Turn on **Auto brightness** with the switch under the flyout header. The line under the switch shows what is happening, for example `Auto: following the sun (day)`, `Auto: 19:00 schedule`, `Paused until 14:05` or `Off`. The chevron next to the switch opens **Settings → Auto brightness**, where the full setup lives.
 
-- **Sun** follows sunrise and sunset for your approximate location. Set the day and night levels and a fade of 0-180 minutes around each change. While this mode is on, Lumenix asks Windows for a position when it has none and refreshes it once a week. The position is rounded to about 1 km and kept on the PC. If Windows location is off, the panel shows the reason and a **Use time schedule** button.
-- **Schedule** uses up to eight time-and-brightness points and fades between them. The default is 07:00 at 80 %, 19:00 at 40 % and 23:00 at 20 %; add or remove points in the panel.
+- **Sun** follows sunrise and sunset for your approximate location. Set the day and night levels and a fade of 0-180 minutes around each change. While this mode is on, Lumenix asks Windows for a position when it has none and refreshes it once a week. The position is rounded to about 1 km and kept on the PC. If Windows location is off, the page shows the reason and a **Use time schedule** button. **Refresh location** asks Windows again and shows the date the saved position was updated.
+- **Schedule** uses up to eight time-and-brightness points and fades between them. The default is 07:00 at 80 %, 19:00 at 40 % and 23:00 at 20 %; add or remove points on the same page.
 - **When I change brightness myself** chooses what a manual slider, hotkey or profile change does: pause for one hour, pause until the next sunrise/sunset or schedule point, or turn auto brightness off.
 
 Lumenix moves each monitor about 1 % every two seconds, so a change is a smooth ramp rather than a jump. The card sliders and the remembered values follow along. Auto brightness settings are stored in `config.toml` and survive a restart; a pause is only for the current run.
 
 ### Feature switches
 
-Every optional feature has an on/off flag. The Features page that will list them is still to come, but the flags are already stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
+Every optional feature has its own switch on **Settings → Features**, grouped under *Brightness & display*, *Automation*, *Monitors* and *App*. The flags are stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
 
 | Feature | `config.toml` key | Default |
 | --- | --- | --- |
@@ -134,7 +136,7 @@ Every optional feature has an on/off flag. The Features page that will list them
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The Features page will show the planned features as **Coming soon**.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 Three switches keep their existing setting instead of being duplicated in `[features]`: auto brightness is `[auto] enabled`, the update check is `[updates] check_automatically`, and Start with Windows is `[settings] autostart` (plus the Run key that the tray menu changes).
 

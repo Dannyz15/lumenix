@@ -1,8 +1,197 @@
-// Settings → Features. Filled in by the feature switches issue.
+// Settings → Features: every optional feature, with its own switch.
 
-import { PlaceholderPage } from "components.slint";
+import { Palette } from "std-widgets.slint";
 
-export component FeaturesPage inherits PlaceholderPage {
-    title: "Features";
-    description: "Turn optional extras on or off.";
+import { Theme } from "../theme.slint";
+import {
+    PageHeader,
+    SectionHeader,
+    SettingsCard,
+    SettingsDivider,
+    ThemeSwitch,
+} from "components.slint";
+
+// One row of the Features page, written by Rust from `features::Feature`.
+export struct FeatureData {
+    key: string,
+    name: string,
+    description: string,
+    available: bool,
+    enabled: bool,
+}
+
+// A feature row with a switch. Unbuilt features are greyed out and tagged.
+component FeatureRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> available: true;
+    in-out property <bool> checked: false;
+    callback toggled(checked: bool);
+
+    height: max(58px, content.preferred-height);
+    background: transparent;
+
+    content := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                color: root.available ? Palette.foreground : Theme.disabled-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.description;
+                font-size: 11px;
+                color: root.available ? Theme.secondary-text : Theme.disabled-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        // A fixed-width trailing block, vertically centred, so every switch
+        // and tag lines up on the same right edge whatever the text wraps to.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            HorizontalLayout {
+                width: 152px;
+                spacing: 8px;
+
+                // A fixed tag column keeps every switch on the same right edge.
+                HorizontalLayout {
+                    width: 104px;
+                    alignment: end;
+
+                    if (!root.available) : Rectangle {
+                        height: 20px;
+                        border-radius: 10px;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.card-stroke;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+
+                            Text {
+                                text: "Coming soon";
+                                font-size: 10px;
+                                color: Theme.disabled-text;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                }
+
+                // The switch column stays reserved for coming-soon rows, so the
+                // tag sits just left of it and the switches never move.
+                Rectangle {
+                    width: 40px;
+                    height: 20px;
+                    background: transparent;
+
+                    if (root.available) : ThemeSwitch {
+                        checked <=> root.checked;
+                        label: root.title + " switch";
+                        toggled(checked) => { root.toggled(root.checked); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component FeaturesPage inherits VerticalLayout {
+    in property <[FeatureData]> brightness-features: [];
+    in property <[FeatureData]> automation-features: [];
+    in property <[FeatureData]> monitor-features: [];
+    in property <[FeatureData]> app-features: [];
+
+    callback feature-toggled(key: string, checked: bool);
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Features";
+        description: "Turn optional extras on or off. They take effect at once.";
+    }
+
+    SectionHeader { text: "Brightness & display"; }
+
+    SettingsCard {
+        for feature[index] in root.brightness-features : VerticalLayout {
+            FeatureRow {
+                title: feature.name;
+                description: feature.description;
+                available: feature.available;
+                checked: feature.enabled;
+                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            if (index < root.brightness-features.length - 1) : SettingsDivider { }
+        }
+    }
+
+    SectionHeader { text: "Automation"; }
+
+    SettingsCard {
+        for feature[index] in root.automation-features : VerticalLayout {
+            FeatureRow {
+                title: feature.name;
+                description: feature.description;
+                available: feature.available;
+                checked: feature.enabled;
+                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            if (index < root.automation-features.length - 1) : SettingsDivider { }
+        }
+    }
+
+    SectionHeader { text: "Monitors"; }
+
+    SettingsCard {
+        for feature[index] in root.monitor-features : VerticalLayout {
+            FeatureRow {
+                title: feature.name;
+                description: feature.description;
+                available: feature.available;
+                checked: feature.enabled;
+                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            if (index < root.monitor-features.length - 1) : SettingsDivider { }
+        }
+    }
+
+    SectionHeader { text: "App"; }
+
+    SettingsCard {
+        for feature[index] in root.app-features : VerticalLayout {
+            FeatureRow {
+                title: feature.name;
+                description: feature.description;
+                available: feature.available;
+                checked: feature.enabled;
+                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            if (index < root.app-features.length - 1) : SettingsDivider { }
+        }
+    }
 }

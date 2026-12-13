@@ -1,8 +1,11 @@
 //! Helpers for the Settings window.
 //!
 //! The window itself is declared in `ui/settings.slint`. This module keeps the
-//! small, pure decisions about what Settings → General says about updates, so
-//! they can be tested without a window or a network.
+//! small, pure decisions about what Settings → General says about updates and
+//! how Settings → Auto brightness writes the location date, so they can be
+//! tested without a window or a network.
+
+use crate::schedule::LocalDateTime;
 
 /// The line under the update setting in Settings → General.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +134,43 @@ fn plural(value: u64, singular: &str, plural: &str) -> String {
     }
 }
 
+/// The local date a stored location was updated, for the Auto page.
+///
+/// The stored value is Unix seconds. Subtracting the elapsed minutes from the
+/// local clock keeps the answer right across midnight without a calendar crate.
+pub fn updated_date_text(updated: u64, now: LocalDateTime, now_unix: u64) -> String {
+    let minutes_ago = now_unix.saturating_sub(updated) / 60;
+    let minutes_ago = i32::try_from(minutes_ago).unwrap_or(i32::MAX);
+    let date = now
+        .checked_add_minutes(-minutes_ago)
+        .map_or_else(|| now.date(), |then| then.date());
+    format!(
+        "{} {} {}",
+        date.day(),
+        month_name(date.month()),
+        date.year()
+    )
+}
+
+/// The short English month name, as Windows writes it in en-GB/en-US.
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => "?",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +222,25 @@ mod tests {
         assert_eq!(
             last_check_text(Some(now + 100), now),
             "Last checked just now"
+        );
+    }
+
+    #[test]
+    fn updated_date_text_uses_the_local_calendar_date() {
+        let now = LocalDateTime::new(2026, 12, 13, 0, 30, 60).unwrap_or_else(|| {
+            panic!("the test time should be valid");
+        });
+        let now_unix = 1_800_000_000;
+
+        assert_eq!(updated_date_text(now_unix, now, now_unix), "13 Dec 2026");
+        assert_eq!(
+            updated_date_text(now_unix - 2 * 60 * 60, now, now_unix),
+            "12 Dec 2026"
+        );
+        // A clock that moved backwards must not claim a future date.
+        assert_eq!(
+            updated_date_text(now_unix + 100, now, now_unix),
+            "13 Dec 2026"
         );
     }
 

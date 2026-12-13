@@ -1,8 +1,667 @@
-// Settings → Auto brightness. Filled in by the auto brightness settings issue.
+// Settings → Auto brightness: sunrise/sunset or a time schedule.
 
-import { PlaceholderPage } from "components.slint";
+import { Palette } from "std-widgets.slint";
 
-export component AutoPage inherits PlaceholderPage {
-    title: "Auto brightness";
-    description: "Set up sunrise and sunset or your own time schedule.";
+import { Theme } from "../theme.slint";
+import {
+    ChoiceButton,
+    PageHeader,
+    SectionHeader,
+    SettingRow,
+    SettingsCard,
+    SettingsDivider,
+    ThemeButton,
+    ToggleRow,
+} from "components.slint";
+
+// A slider that follows the chosen theme accent instead of the Fluent blue.
+// It keeps the Fluent interaction model (click, drag, arrow keys, Home/End).
+component ThemeSlider inherits Rectangle {
+    in-out property <float> value: 0;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    in property <string> accessible-label-text;
+
+    callback changed(value: float);
+    callback released(value: float);
+
+    height: 28px;
+    min-width: 40px;
+    horizontal-stretch: 1;
+
+    property <bool> handle-pressed;
+    property <float> press-start-value;
+    // The value the handle shows. A drag sets it without touching `value`,
+    // and a model change moves it back in step.
+    property <float> gesture-value: value;
+    changed value => {
+        if (!root.handle-pressed) {
+            root.gesture-value = value;
+        }
+    }
+    property <length> thumb-size: 16px;
+    property <float> progress: maximum > minimum
+        ? clamp((root.shown-value() - minimum) / (maximum - minimum), 0, 1)
+        : 0;
+
+    accessible-role: slider;
+    accessible-label: accessible-label-text;
+    accessible-enabled: enabled;
+    accessible-value: root.shown-value();
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: min(step, (maximum - minimum) / 100);
+    accessible-action-set-value(v) => {
+        if (v.is-float()) {
+            root.set-value(v.to-float());
+            root.emit-released();
+        }
+    }
+    accessible-action-increment => {
+        root.increment();
+        root.emit-released();
+    }
+    accessible-action-decrement => {
+        root.decrement();
+        root.emit-released();
+    }
+    forward-focus: focus-scope;
+
+    rail := Rectangle {
+        x: root.thumb-size / 2;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - root.thumb-size;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.rail;
+    }
+
+    fill := Rectangle {
+        x: rail.x;
+        y: rail.y;
+        width: rail.width * root.progress;
+        height: rail.height;
+        border-radius: rail.border-radius;
+        background: root.enabled ? Theme.accent : Theme.rail;
+    }
+
+    thumb := Rectangle {
+        x: root.progress * (parent.width - root.thumb-size);
+        y: (parent.height - self.height) / 2;
+        width: root.thumb-size;
+        height: root.thumb-size;
+        border-radius: root.thumb-size / 2;
+        background: root.enabled ? Palette.background : Theme.card;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent : Theme.rail;
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        x: thumb.x - 3px;
+        y: thumb.y - 3px;
+        width: thumb.width + 6px;
+        height: thumb.height + 6px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: root.enabled ? Theme.accent : Theme.rail;
+        background: transparent;
+    }
+
+    touch-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+
+        property <float> pressed-value;
+
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+
+            if (event.kind == PointerEventKind.up) {
+                if (root.handle-pressed) {
+                    root.released(root.gesture-value);
+                    if (root.value != root.press-start-value) {
+                        root.gesture-value = root.value;
+                    }
+                }
+                root.handle-pressed = false;
+                return;
+            }
+
+            if (event.kind == PointerEventKind.cancel) {
+                root.handle-pressed = false;
+                return;
+            }
+
+            if (!root.handle-pressed) {
+                root.press-start-value = root.value;
+                root.handle-pressed = true;
+                root.set-value(root.value-at(touch-area.mouse-x));
+                self.pressed-value = root.gesture-value;
+                focus-scope.focus();
+            }
+        }
+
+        moved => {
+            if (!root.enabled || !root.handle-pressed || root.width <= root.thumb-size) {
+                return;
+            }
+            root.set-value(self.pressed-value
+                + ((touch-area.mouse-x - touch-area.pressed-x) / (root.width - root.thumb-size))
+                    * (root.maximum - root.minimum));
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (!self.enabled || root.step <= 0) {
+                return reject;
+            }
+
+            if (event.text == Key.RightArrow) {
+                root.increment();
+                return accept;
+            } else if (event.text == Key.LeftArrow) {
+                root.decrement();
+                return accept;
+            } else if (event.text == Key.Home) {
+                root.set-value(root.minimum);
+                return accept;
+            } else if (event.text == Key.End) {
+                root.set-value(root.maximum);
+                return accept;
+            }
+
+            return reject;
+        }
+
+        key-released(event) => {
+            if (!self.enabled) {
+                return reject;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.LeftArrow
+                || event.text == Key.Home || event.text == Key.End) {
+                root.released(root.shown-value());
+            }
+            return accept;
+        }
+    }
+
+    pure function value-at(mouse-x: length) -> float {
+        if (root.width <= root.thumb-size) {
+            return root.minimum;
+        }
+        let travel = root.width - root.thumb-size;
+        let normalized = clamp((mouse-x - root.thumb-size / 2) / travel, 0, 1);
+        return root.minimum + normalized * (root.maximum - root.minimum);
+    }
+
+    pure public function shown-value() -> float {
+        return root.gesture-value;
+    }
+
+    public function set-value(new-value: float) {
+        if (!root.enabled) {
+            return;
+        }
+        let clamped = max(root.minimum, min(root.maximum, new-value));
+        if (root.shown-value() == clamped) {
+            return;
+        }
+        root.gesture-value = clamped;
+        root.changed(clamped);
+    }
+
+    public function increment() {
+        root.set-value(root.shown-value() + root.step);
+    }
+
+    public function decrement() {
+        root.set-value(root.shown-value() - root.step);
+    }
+
+    public function emit-released() {
+        if (root.enabled) {
+            root.released(root.value);
+        }
+    }
+}
+
+// One time-and-brightness point in the auto brightness schedule.
+export struct AutoPointData {
+    time: string,
+    level: int,
+}
+
+// A label, a slider and the current value in one row.
+component AutoSliderRow inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <int> value;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    callback changed(value: int);
+
+    height: 34px;
+    spacing: 12px;
+
+    Text {
+        text: root.label;
+        width: 92px;
+        font-size: 13px;
+        color: Theme.secondary-text;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    slider := ThemeSlider {
+        minimum: 0;
+        maximum: root.maximum;
+        step: root.step;
+        value: root.value;
+        accessible-label-text: root.label;
+        changed(value) => { root.changed(round(value)); }
+    }
+
+    Text {
+        text: round(slider.shown-value());
+        width: 40px;
+        font-size: 12px;
+        color: Theme.secondary-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// One choice in the manual-change pause policy.
+component PauseChoiceRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 32px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.hover : transparent;
+
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: root.selected ? Theme.accent : Theme.rail;
+            background: transparent;
+
+            if (root.selected) : Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.accent;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One editable schedule point: "HH:MM" and a level slider.
+component SchedulePointRow inherits HorizontalLayout {
+    in property <string> time;
+    in property <int> level;
+    in property <string> point-label;
+    callback time-edited(text: string);
+    callback level-changed(value: int);
+    callback remove-clicked;
+
+    height: 36px;
+    spacing: 10px;
+
+    Rectangle {
+        width: 78px;
+        height: 30px;
+        border-radius: 4px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: time-input.has-focus ? Theme.accent : Theme.card-stroke;
+
+        time-input := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.time;
+            single-line: true;
+            font-size: 12px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: "Time for " + root.point-label;
+            edited => { root.time-edited(self.text); }
+            accepted => { root.time-edited(self.text); }
+        }
+    }
+
+    level-slider := ThemeSlider {
+        minimum: 0;
+        maximum: 100;
+        step: 1;
+        value: root.level;
+        accessible-label-text: "Brightness for " + root.point-label;
+        changed(value) => { root.level-changed(round(value)); }
+    }
+
+    Text {
+        text: round(level-slider.shown-value());
+        width: 36px;
+        font-size: 12px;
+        color: Theme.secondary-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    ThemeButton {
+        text: "Remove";
+        clicked => { root.remove-clicked(); }
+    }
+}
+
+export component AutoPage inherits VerticalLayout {
+    // The mode is 0 = Sun, 1 = Schedule; the pause policy is 0 = one hour,
+    // 1 = until the next change, 2 = turn auto off.
+    in-out property <bool> auto-enabled: false;
+    in-out property <int> auto-mode: 0;
+    in-out property <int> auto-day-level: 80;
+    in-out property <int> auto-night-level: 30;
+    in-out property <int> auto-fade-minutes: 45;
+    in-out property <int> auto-pause-policy: 0;
+    in-out property <[AutoPointData]> auto-points: [];
+    in property <string> auto-status: "Off";
+    in property <string> auto-location-status: "";
+    in property <bool> auto-location-error: false;
+    in property <bool> auto-location-busy: false;
+    in property <string> auto-error: "";
+
+    callback auto-enabled-toggled(checked: bool);
+    callback auto-mode-selected(mode: int);
+    callback auto-day-changed(value: int);
+    callback auto-night-changed(value: int);
+    callback auto-fade-changed(value: int);
+    callback auto-pause-selected(policy: int);
+    callback auto-point-time-changed(index: int, text: string);
+    callback auto-point-level-changed(index: int, value: int);
+    callback auto-point-add;
+    callback auto-point-remove(index: int);
+    callback auto-refresh-location;
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Auto brightness";
+        description: "Follow sunrise and sunset, or set your own time schedule.";
+    }
+
+    ToggleRow {
+        title: "Auto brightness";
+        description: root.auto-status;
+        checked <=> root.auto-enabled;
+        toggled(checked) => { root.auto-enabled-toggled(checked); }
+    }
+
+    SectionHeader { text: "Mode"; }
+
+    SettingsCard {
+        SettingRow {
+            title: "Mode";
+            description: root.auto-mode == 0
+                ? "Follows sunrise and sunset at your approximate location."
+                : "Fades between the times and levels you add.";
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+
+                ChoiceButton {
+                    text: "Sun";
+                    selected: root.auto-mode == 0;
+                    clicked => {
+                        if (root.auto-mode != 0) {
+                            root.auto-mode = 0;
+                            root.auto-mode-selected(0);
+                        }
+                    }
+                }
+
+                ChoiceButton {
+                    text: "Schedule";
+                    selected: root.auto-mode == 1;
+                    clicked => {
+                        if (root.auto-mode != 1) {
+                            root.auto-mode = 1;
+                            root.auto-mode-selected(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (root.auto-mode == 0) : VerticalLayout {
+        spacing: 18px;
+
+        SectionHeader { text: "Levels"; }
+
+        SettingsCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                AutoSliderRow {
+                    label: "Day";
+                    value: root.auto-day-level;
+                    maximum: 100;
+                    changed(value) => {
+                        root.auto-day-level = value;
+                        root.auto-day-changed(value);
+                    }
+                }
+
+                AutoSliderRow {
+                    label: "Night";
+                    value: root.auto-night-level;
+                    maximum: 100;
+                    changed(value) => {
+                        root.auto-night-level = value;
+                        root.auto-night-changed(value);
+                    }
+                }
+
+                AutoSliderRow {
+                    label: "Fade (min)";
+                    value: root.auto-fade-minutes;
+                    maximum: 180;
+                    step: 5;
+                    changed(value) => {
+                        root.auto-fade-minutes = value;
+                        root.auto-fade-changed(value);
+                    }
+                }
+            }
+        }
+
+        SectionHeader { text: "Location"; }
+
+        SettingsCard {
+            SettingRow {
+                title: "Approximate location";
+                description: root.auto-location-status;
+                description-error: root.auto-location-error;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+
+                    ThemeButton {
+                        text: "Refresh location";
+                        enabled: !root.auto-location-busy;
+                        clicked => { root.auto-refresh-location(); }
+                    }
+
+                    if (root.auto-location-error) : ThemeButton {
+                        text: "Use time schedule";
+                        clicked => {
+                            root.auto-mode = 1;
+                            root.auto-mode-selected(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (root.auto-mode == 1) : VerticalLayout {
+        spacing: 18px;
+
+        SectionHeader { text: "Schedule points"; }
+
+        SettingsCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                for point[index] in root.auto-points : VerticalLayout {
+                    SchedulePointRow {
+                        time: point.time;
+                        level: point.level;
+                        point-label: point.time;
+                        time-edited(text) => {
+                            root.auto-point-time-changed(index, text);
+                        }
+                        level-changed(value) => {
+                            root.auto-point-level-changed(index, value);
+                        }
+                        remove-clicked => {
+                            root.auto-point-remove(index);
+                        }
+                    }
+
+                    if (index < root.auto-points.length - 1) : SettingsDivider { }
+                }
+
+                if (root.auto-points.length == 0) : Text {
+                    text: "Add a point to start the schedule.";
+                    font-size: 12px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                if (root.auto-points.length < 8) : HorizontalLayout {
+                    alignment: start;
+
+                    ThemeButton {
+                        text: "Add point";
+                        clicked => { root.auto-point-add(); }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionHeader { text: "When I change brightness myself"; }
+
+    SettingsCard {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+
+            PauseChoiceRow {
+                label: "Pause for 1 hour";
+                selected: root.auto-pause-policy == 0;
+                clicked => {
+                    root.auto-pause-policy = 0;
+                    root.auto-pause-selected(0);
+                }
+            }
+
+            PauseChoiceRow {
+                label: "Pause until the next change";
+                selected: root.auto-pause-policy == 1;
+                clicked => {
+                    root.auto-pause-policy = 1;
+                    root.auto-pause-selected(1);
+                }
+            }
+
+            PauseChoiceRow {
+                label: "Turn auto brightness off";
+                selected: root.auto-pause-policy == 2;
+                clicked => {
+                    root.auto-pause-policy = 2;
+                    root.auto-pause-selected(2);
+                }
+            }
+        }
+    }
+
+    if (root.auto-error != "") : Text {
+        text: root.auto-error;
+        font-size: 12px;
+        color: Theme.error-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
 }
