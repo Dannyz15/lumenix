@@ -13,6 +13,7 @@ pub mod location;
 pub mod monitors;
 pub mod profiles;
 pub mod schedule;
+pub mod settings_window;
 pub mod tray;
 pub mod updater;
 pub mod window_style;

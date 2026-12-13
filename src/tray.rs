@@ -40,6 +40,7 @@ mod imp {
     const MENU_NO_PROFILES: &str = "profiles-empty";
     const MENU_CHECK_UPDATES: &str = "check-updates";
     const MENU_INSTALL_UPDATE: &str = "install-update";
+    const MENU_SETTINGS: &str = "settings";
     const MENU_AUTOSTART: &str = "autostart";
     const MENU_QUIT: &str = "quit";
 
@@ -59,6 +60,8 @@ mod imp {
         CheckForUpdates,
         /// "Install update v0.x.y" in the right-click menu.
         InstallUpdate,
+        /// "Settings…" in the right-click menu.
+        Settings,
         /// "Start with Windows" was toggled; the flag is the new check state.
         SetAutostart(bool),
         /// "Quit" in the right-click menu.
@@ -95,6 +98,7 @@ mod imp {
             let profiles_menu = Submenu::with_id(MENU_PROFILES, "Profiles", true);
             let check_updates =
                 MenuItem::with_id(MENU_CHECK_UPDATES, "Check for updates", true, None);
+            let settings = MenuItem::with_id(MENU_SETTINGS, "Settings…", true, None);
             let autostart_item =
                 CheckMenuItem::with_id(MENU_AUTOSTART, "Start with Windows", true, autostart, None);
             let separator = PredefinedMenuItem::separator();
@@ -103,6 +107,7 @@ mod imp {
                 &open,
                 &profiles_menu,
                 &check_updates,
+                &settings,
                 &autostart_item,
                 &separator,
                 &quit,
@@ -228,6 +233,7 @@ mod imp {
                     MENU_OPEN => return Some(Action::Open),
                     MENU_CHECK_UPDATES => return Some(Action::CheckForUpdates),
                     MENU_INSTALL_UPDATE => return Some(Action::InstallUpdate),
+                    MENU_SETTINGS => return Some(Action::Settings),
                     // Muda flips the check mark before it sends the event.
                     MENU_AUTOSTART => {
                         return Some(Action::SetAutostart(self.autostart.is_checked()));
@@ -350,6 +356,7 @@ mod stub {
         ApplyProfile(String),
         CheckForUpdates,
         InstallUpdate,
+        Settings,
         SetAutostart(bool),
         Quit,
     }

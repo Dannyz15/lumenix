@@ -29,6 +29,7 @@ use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, Pause, PausePolicy, PauseState, SchedulePoint,
     TimeOfDay,
 };
+use crate::settings_window::{self, UpdateState, UpdateSummary};
 use crate::tray::{Action as TrayAction, Tray};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
 use crate::window_style;
@@ -41,7 +42,7 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{AutoPointData, CardData, Flyout};
+use ui::{AutoPointData, CardData, Flyout, SettingsWindow};
 
 /// How often the UI checks for events from the worker thread.
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
@@ -113,6 +114,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         })?,
     );
     let window = Flyout::new()?;
+    let settings_window = SettingsWindow::new()?;
 
     let worker = Rc::new(Worker::spawn(cli::create_backends(fake)));
     let _ = worker.send(Command::Refresh);
@@ -126,8 +128,9 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let auto = Rc::new(RefCell::new(AutoState::default()));
 
     let state = Rc::new(FlyoutState::default());
+    let settings_state = Rc::new(SettingsState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
-    window.set_update_check_automatic(settings.borrow().config.updates.check_automatically);
+    settings_window.set_version(env!("CARGO_PKG_VERSION").into());
 
     connect_callbacks(
         &window,
@@ -140,6 +143,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &tray,
         &updates,
         &auto,
+    );
+    connect_settings_callbacks(
+        &settings_window,
+        &settings,
+        &tray,
+        &updates,
+        &settings_state,
+    );
+    sync_settings_window(
+        &settings_window,
+        &settings.borrow(),
+        &updates.borrow(),
+        &settings_state,
     );
     sync_profiles(&window, &settings, &tray);
     sync_auto_panel(&window, &settings.borrow());
@@ -160,23 +176,49 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         });
     }
 
+    {
+        let flyout = window.as_weak();
+        let settings = settings_window.as_weak();
+        let flyout_state = Rc::clone(&state);
+        let settings_state = Rc::clone(&settings_state);
+        window.on_settings_clicked(move || {
+            let (Some(flyout), Some(settings)) = (flyout.upgrade(), settings.upgrade()) else {
+                return;
+            };
+            if let Err(error) =
+                show_settings_window(&settings, &settings_state, &flyout, &flyout_state)
+            {
+                eprintln!("lumenix: cannot show the Settings window: {error}");
+            }
+        });
+    }
+
     let timer = Timer::default();
     {
         let weak = window.as_weak();
+        let settings_window = settings_window.as_weak();
         let worker = Rc::clone(&worker);
         let model = Rc::clone(&model);
         let cards = Rc::clone(&cards);
         let settings = Rc::clone(&settings);
+        let settings_state = Rc::clone(&settings_state);
         let tray = Rc::clone(&tray);
         let updates = Rc::clone(&updates);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings);
             settings.borrow_mut().save_when_due();
-            if let Some(window) = weak.upgrade() {
-                updates
-                    .borrow_mut()
-                    .poll(&window, &tray, &mut settings.borrow_mut());
-            }
+            let (Some(window), Some(settings_window)) = (weak.upgrade(), settings_window.upgrade())
+            else {
+                return;
+            };
+            let mut settings = settings.borrow_mut();
+            updates.borrow_mut().poll(&window, &tray, &mut settings);
+            sync_settings_window(
+                &settings_window,
+                &settings,
+                &updates.borrow(),
+                &settings_state,
+            );
         });
     }
 
@@ -234,8 +276,10 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let tray_timer = Timer::default();
     {
         let weak = window.as_weak();
+        let settings_weak = settings_window.as_weak();
         let tray = Rc::clone(&tray);
         let state = Rc::clone(&state);
+        let settings_state = Rc::clone(&settings_state);
         let settings = Rc::clone(&settings);
         let style_timer = Rc::clone(&style_timer);
         let model = Rc::clone(&model);
@@ -278,6 +322,18 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         updates.install();
                         updates.sync(&window, &tray);
                     }
+                    TrayAction::Settings => {
+                        if let Some(settings_window) = settings_weak.upgrade()
+                            && let Err(error) = show_settings_window(
+                                &settings_window,
+                                &settings_state,
+                                &window,
+                                &state,
+                            )
+                        {
+                            eprintln!("lumenix: cannot show the Settings window: {error}");
+                        }
+                    }
                     TrayAction::ApplyProfile(name) => {
                         let index = settings
                             .borrow()
@@ -299,6 +355,9 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                     }
                     TrayAction::Quit => {
                         hide_flyout(&window, &state);
+                        if let Some(settings_window) = settings_weak.upgrade() {
+                            hide_settings_window(&settings_window, &settings_state);
+                        }
                         settings.borrow_mut().save_now();
                         let _ = slint::quit_event_loop();
                         return;
@@ -364,6 +423,14 @@ struct FlyoutState {
     native: Cell<Option<isize>>,
 }
 
+/// Whether the Settings window is open, and which title-bar theme it has.
+#[derive(Debug, Default)]
+struct SettingsState {
+    visible: Cell<bool>,
+    /// `Some(dark)` once the native title bar was styled for that theme.
+    styled: Cell<Option<bool>>,
+}
+
 /// Show the flyout in the taskbar corner and bring it to the foreground.
 fn show_flyout(
     window: &Flyout,
@@ -418,6 +485,70 @@ fn hide_flyout(window: &Flyout, state: &FlyoutState) {
     if let Err(error) = window.hide() {
         eprintln!("lumenix: cannot hide the flyout: {error}");
     }
+}
+
+/// Open Settings, closing the flyout first and raising an open window.
+fn show_settings_window(
+    window: &SettingsWindow,
+    state: &SettingsState,
+    flyout: &Flyout,
+    flyout_state: &FlyoutState,
+) -> Result<(), slint::PlatformError> {
+    hide_flyout(flyout, flyout_state);
+    window.show()?;
+    state.visible.set(true);
+    state.styled.set(None);
+    if let Some(hwnd) = window_style::apply_settings(window.window(), window.get_dark()) {
+        state.styled.set(Some(window.get_dark()));
+        window_style::bring_to_front(hwnd);
+    }
+    Ok(())
+}
+
+/// Hide the Settings window; the app keeps running in the tray.
+fn hide_settings_window(window: &SettingsWindow, state: &SettingsState) {
+    if !state.visible.replace(false) {
+        return;
+    }
+    state.styled.set(None);
+    if let Err(error) = window.hide() {
+        eprintln!("lumenix: cannot hide the Settings window: {error}");
+    }
+}
+
+/// Copy the settings and update state to the Settings window.
+fn sync_settings_window(
+    window: &SettingsWindow,
+    settings: &Settings,
+    updates: &UpdateCheck,
+    state: &SettingsState,
+) {
+    let config = &settings.config;
+    let dark = window.get_dark();
+    if state.visible.get()
+        && state.styled.get() != Some(dark)
+        && window_style::apply_settings(window.window(), dark).is_some()
+    {
+        state.styled.set(Some(dark));
+    }
+    window.set_start_with_windows(config.settings.autostart);
+    window.set_start_hidden(config.settings.start_hidden);
+    window.set_update_check_automatic(config.updates.check_automatically);
+    window.set_version(env!("CARGO_PKG_VERSION").into());
+
+    let summary = updates.settings_summary(config.updates.last_check);
+    window.set_update_status(summary.text.as_str().into());
+    window.set_update_error(summary.error);
+    window.set_update_available(summary.available);
+    window.set_update_busy(summary.busy);
+    window.set_update_version(
+        updates
+            .available
+            .as_ref()
+            .map(|update| update.version.as_str())
+            .unwrap_or("")
+            .into(),
+    );
 }
 
 /// Keep the window as tall as its content, in the taskbar corner.
@@ -1122,6 +1253,65 @@ struct CardContext<'a> {
     model: &'a Rc<VecModel<CardData>>,
 }
 
+/// Wire the Settings window to the config, the tray and the update check.
+fn connect_settings_callbacks(
+    window: &SettingsWindow,
+    settings: &Rc<RefCell<Settings>>,
+    tray: &Rc<Tray>,
+    updates: &Rc<RefCell<UpdateCheck>>,
+    state: &Rc<SettingsState>,
+) {
+    let weak = window.as_weak();
+    let settings_state = Rc::clone(state);
+    window.on_close_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            hide_settings_window(&window, &settings_state);
+        }
+    });
+
+    let autostart_settings = Rc::clone(settings);
+    let autostart_tray = Rc::clone(tray);
+    window.on_start_with_windows_toggled(move |enabled| {
+        let actual = {
+            let mut settings = autostart_settings.borrow_mut();
+            settings.set_autostart(enabled);
+            settings.config.settings.autostart
+        };
+        autostart_tray.set_autostart(actual);
+    });
+
+    let hidden_settings = Rc::clone(settings);
+    window.on_start_hidden_toggled(move |enabled| {
+        let mut settings = hidden_settings.borrow_mut();
+        settings.config.settings.start_hidden = enabled;
+        settings.save_now();
+    });
+
+    let check_settings = Rc::clone(settings);
+    window.on_update_check_toggled(move |enabled| {
+        let mut settings = check_settings.borrow_mut();
+        settings.config.updates.check_automatically = enabled;
+        settings.save_now();
+    });
+
+    let check_now_settings = Rc::clone(settings);
+    let check_now_updates = Rc::clone(updates);
+    window.on_check_now(move || {
+        check_now_updates
+            .borrow_mut()
+            .start_check(&mut check_now_settings.borrow_mut(), true);
+    });
+
+    let install_updates = Rc::clone(updates);
+    window.on_install_update(move || {
+        install_updates.borrow_mut().install();
+    });
+
+    window.on_open_url(move |url| {
+        open_in_browser(url.as_str());
+    });
+}
+
 /// Wire every flyout callback to a command for the worker thread.
 fn connect_callbacks(
     window: &Flyout,
@@ -1426,13 +1616,6 @@ fn connect_callbacks(
         if let Some(url) = update_state.borrow().release_url() {
             open_in_browser(&url);
         }
-    });
-
-    let update_settings = Rc::clone(settings);
-    window.on_update_check_toggled(move |enabled| {
-        let mut settings = update_settings.borrow_mut();
-        settings.config.updates.check_automatically = enabled;
-        settings.save_now();
     });
 }
 
@@ -2045,6 +2228,16 @@ struct UpdateCheck {
     notice: Notice,
     /// A short status line such as "Lumenix is up to date".
     message: Option<UpdateMessage>,
+    /// The last manual check, kept on the General page after the flyout line
+    /// has gone.
+    settings_result: Option<CheckSummary>,
+}
+
+/// The result of the last manual update check.
+#[derive(Debug, Clone)]
+struct CheckSummary {
+    text: &'static str,
+    error: bool,
 }
 
 impl UpdateCheck {
@@ -2083,6 +2276,7 @@ impl UpdateCheck {
         if self.receiver.is_some() {
             self.manual |= manual;
             if manual {
+                self.settings_result = None;
                 self.show_message("Checking for updates…", false);
             }
             return;
@@ -2102,6 +2296,7 @@ impl UpdateCheck {
         ));
         self.manual = manual;
         if manual {
+            self.settings_result = None;
             self.show_message("Checking for updates…", false);
         }
     }
@@ -2122,6 +2317,10 @@ impl UpdateCheck {
                 let manual = std::mem::take(&mut self.manual);
                 eprintln!("lumenix: the update check stopped without a result");
                 if manual {
+                    self.settings_result = Some(CheckSummary {
+                        text: "Couldn't check for updates",
+                        error: true,
+                    });
                     self.show_message("Couldn't check for updates", true);
                 }
             }
@@ -2147,17 +2346,26 @@ impl UpdateCheck {
                 self.notice.show(&update.version);
                 self.available = Some(update);
                 self.message = None;
+                self.settings_result = None;
             }
             Ok(None) => {
                 self.available = None;
                 self.notice.clear();
                 if manual {
+                    self.settings_result = Some(CheckSummary {
+                        text: "Lumenix is up to date",
+                        error: false,
+                    });
                     self.show_message("Lumenix is up to date", false);
                 }
             }
             Err(error) => {
                 eprintln!("lumenix: update check failed: {error}");
                 if manual {
+                    self.settings_result = Some(CheckSummary {
+                        text: "Couldn't check for updates",
+                        error: true,
+                    });
                     self.show_message("Couldn't check for updates", true);
                 }
             }
@@ -2235,7 +2443,33 @@ impl UpdateCheck {
         self.manual = false;
         self.install = None;
         self.notice.clear();
+        self.settings_result = None;
         self.show_message("This version won't be offered again", false);
+    }
+
+    /// The line shown on Settings → General.
+    fn settings_summary(&self, last_check: Option<u64>) -> UpdateSummary {
+        let install_status = self
+            .install
+            .as_ref()
+            .map(|_| self.notice.status())
+            .filter(|status| !status.is_empty());
+        settings_window::update_summary(UpdateState {
+            available_version: self
+                .available
+                .as_ref()
+                .map(|update| update.version.as_str()),
+            install_status,
+            error: self.notice.error.as_deref(),
+            checking: self.receiver.is_some() && self.manual,
+            last_result: self.settings_result.as_ref().map(|result| result.text),
+            last_result_error: self
+                .settings_result
+                .as_ref()
+                .is_some_and(|result| result.error),
+            last_check,
+            now: updater::now_unix(),
+        })
     }
 
     /// The release page for the offered version, for "What's new".

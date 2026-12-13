@@ -72,9 +72,19 @@ You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
 
 Lumenix starts in the notification area. The flyout shows one card per monitor. Moving a slider sends the change to the worker thread and the card shows the value read back, so the window stays responsive while a monitor updates.
 
-Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Profiles**, **Check for updates**, **Start with Windows** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
+Left-click the tray icon to open the flyout above it; left-click again, press **Esc** or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Profiles**, **Check for updates**, **Settings…**, **Start with Windows** and **Quit**. Lumenix runs as a single instance: starting it again while it is already running exits at once.
 
 **Start with Windows** is a per-user setting, so it needs no admin rights: it writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Lumenix` with the app path and `--tray`, and removes that value when turned off. Lumenix also remembers the last brightness, contrast, colour preset and RGB gain values in `%APPDATA%\Lumenix\config.toml`, saving about a second after the last change. The remembered values are only a record for now; Lumenix doesn't apply them to monitors at startup. To open the flyout at startup instead of staying in the tray, set `start_hidden = false` in the file's `[settings]` table.
+
+### Settings
+
+Open **Settings** from the ⚙ button in the flyout header, or with **Settings…** in the tray menu. It opens a normal Windows 11 window with a sidebar:
+
+- **General:** Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
+- **Hotkeys**, **Profiles**, **Auto brightness** and **Features:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
+- **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
+
+Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it, while **Esc** leaves it open. The window follows the Windows light or dark setting.
 
 ### Profiles and hotkeys
 
@@ -108,9 +118,9 @@ Lumenix checks for a new version once at startup and then every 24 hours. When o
 
 - **Later** hides the notice until the next check.
 - **Skip this version** stops that version from being offered again; a later release is still offered.
-- **Check for updates** in the tray menu starts a check yourself, even when automatic checks are off. If there is nothing new, the flyout briefly says **Lumenix is up to date**.
+- **Check for updates** in the tray menu or **Check now** in Settings starts a check yourself, even when automatic checks are off. If there is nothing new, the flyout and Settings briefly say **Lumenix is up to date**.
 
-Turn automatic checks off with the **Check for updates automatically** switch at the bottom of the flyout, or set `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`. A manual check from the tray still works while automatic checks are off.
+Turn automatic checks off with the **Check for updates automatically** switch in **Settings → General**, or set `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`. A manual check from **Settings → General** or the tray still works while automatic checks are off.
 
 Every update is checked against the release signing key built into Lumenix before it is installed. A download that is tampered with or not signed by the Lumenix release key is refused, so an unsigned update can never be installed.
 
@@ -134,7 +144,7 @@ Add `--fake` to any command to use simulated monitors instead of real hardware. 
 
 Lumenix has no telemetry, no analytics and no account. **The update check is the only network request:** a normal HTTPS `GET` for the `latest.json` manifest of [Lumenix Releases](https://github.com/Dannyz15/lumenix/releases/latest), with no personal data and no special headers. It runs when Lumenix starts (at most once every 24 hours) and then every 24 hours while it is running.
 
-To switch it off, use the **Check for updates automatically** switch in the flyout or set `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`. Lumenix then makes no automatic request; the manual **Check for updates** in the tray still works. See [Updates](#updates).
+To switch it off, use the **Check for updates automatically** switch in **Settings → General** or set `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`. Lumenix then makes no automatic request; the manual **Check now** in Settings and **Check for updates** in the tray still work. See [Updates](#updates).
 
 An update is only installed when you ask for it, and every download is signature-checked with the key built into Lumenix: a tampered or unsigned download is refused, never installed.
 
