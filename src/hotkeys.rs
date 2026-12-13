@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use crate::config::HotkeyConfig;
 use crate::monitors::VcpValue;
 
 /// How much one brightness hotkey changes a screen.
@@ -29,7 +30,6 @@ pub enum HotkeyAction {
 
 impl HotkeyAction {
     /// A short name for problem reports.
-    #[cfg(windows)]
     fn label(self) -> &'static str {
         match self {
             Self::BrightnessUp => "brightness up",
@@ -37,6 +37,36 @@ impl HotkeyAction {
             Self::NextProfile => "next profile",
         }
     }
+}
+
+/// The keys a config asks for, parsed, plus the problems to report.
+///
+/// An empty key string is off and an invalid one is reported. The feature
+/// switch is applied here too: a disabled feature registers no keys at all.
+fn plan(config: &HotkeyConfig, enabled: bool) -> (Vec<(KeyChord, HotkeyAction)>, Vec<String>) {
+    if !enabled {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut keys = Vec::new();
+    let mut problems = Vec::new();
+    for (action, text) in [
+        (HotkeyAction::BrightnessUp, config.brightness_up.as_str()),
+        (
+            HotkeyAction::BrightnessDown,
+            config.brightness_down.as_str(),
+        ),
+        (HotkeyAction::NextProfile, config.next_profile.as_str()),
+    ] {
+        match KeyChord::parse(text) {
+            Ok(Some(chord)) => keys.push((chord, action)),
+            Ok(None) => {}
+            Err(error) => {
+                problems.push(format!("hotkey {}: `{text}`: {error}", action.label()));
+            }
+        }
+    }
+    (keys, problems)
 }
 
 /// Add `step` to a brightness value, clamped to `0..=max`.
@@ -223,16 +253,18 @@ mod imp {
     /// event loop.
     pub struct Hotkeys {
         _manager: Option<GlobalHotKeyManager>,
-        bindings: Vec<(u32, HotkeyAction)>,
+        /// The keys to register again after the feature is turned back on.
+        config: HotkeyConfig,
+        bindings: Vec<(HotKey, HotkeyAction)>,
     }
 
     impl Hotkeys {
         /// Register the configured keys, skipping and reporting the ones that
         /// are invalid or already owned by another app.
         ///
-        /// Registration never fails as a whole: the app still starts with the
-        /// keys that did register.
-        pub fn register(config: &HotkeyConfig) -> (Self, Vec<String>) {
+        /// A disabled feature registers nothing. Registration never fails as a
+        /// whole: the app still starts with the keys that did register.
+        pub fn register(config: &HotkeyConfig, enabled: bool) -> (Self, Vec<String>) {
             let mut problems = Vec::new();
             let manager = match GlobalHotKeyManager::new() {
                 Ok(manager) => Some(manager),
@@ -241,24 +273,32 @@ mod imp {
                     None
                 }
             };
+            let mut hotkeys = Self {
+                _manager: manager,
+                config: config.clone(),
+                bindings: Vec::new(),
+            };
+            problems.extend(hotkeys.set_enabled(config, enabled));
+            (hotkeys, problems)
+        }
 
-            let mut bindings = Vec::new();
-            for (action, text) in [
-                (HotkeyAction::BrightnessUp, config.brightness_up.as_str()),
-                (
-                    HotkeyAction::BrightnessDown,
-                    config.brightness_down.as_str(),
-                ),
-                (HotkeyAction::NextProfile, config.next_profile.as_str()),
-            ] {
-                let chord = match KeyChord::parse(text) {
-                    Ok(Some(chord)) => chord,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        problems.push(format!("hotkey {}: `{text}`: {error}", action.label()));
-                        continue;
-                    }
-                };
+        /// Turn the global keys on or off, taking effect at once.
+        ///
+        /// Turning them off unregisters every key; turning them back on uses
+        /// `config`. Problems with individual keys are returned for logging.
+        pub fn set_enabled(&mut self, config: &HotkeyConfig, enabled: bool) -> Vec<String> {
+            self.unregister_all();
+            self.config = config.clone();
+            if enabled { self.bind() } else { Vec::new() }
+        }
+
+        /// Register every key in `self.config` and return the problems.
+        fn bind(&mut self) -> Vec<String> {
+            let Some(manager) = self._manager.as_ref() else {
+                return Vec::new();
+            };
+            let (keys, mut problems) = super::plan(&self.config, true);
+            for (chord, action) in keys {
                 let Some(hotkey) = to_hotkey(chord) else {
                     problems.push(format!(
                         "hotkey {}: `{chord}` is not supported on this keyboard",
@@ -266,25 +306,26 @@ mod imp {
                     ));
                     continue;
                 };
-                let Some(manager) = manager.as_ref() else {
-                    continue;
-                };
                 match manager.register(hotkey) {
-                    Ok(()) => bindings.push((hotkey.id(), action)),
+                    Ok(()) => self.bindings.push((hotkey, action)),
                     Err(error) => problems.push(format!(
                         "hotkey {}: cannot register `{chord}`: {error}",
                         action.label()
                     )),
                 }
             }
+            problems
+        }
 
-            (
-                Self {
-                    _manager: manager,
-                    bindings,
-                },
-                problems,
-            )
+        /// Unregister every binding this manager owns.
+        fn unregister_all(&mut self) {
+            if let Some(manager) = self._manager.as_ref() {
+                for (hotkey, _) in self.bindings.drain(..) {
+                    let _ = manager.unregister(hotkey);
+                }
+            } else {
+                self.bindings.clear();
+            }
         }
 
         /// Return the next pressed hotkey, if one is waiting.
@@ -296,7 +337,11 @@ mod imp {
                 if event.state() != HotKeyState::Pressed {
                     continue;
                 }
-                if let Some((_, action)) = self.bindings.iter().find(|(id, _)| *id == event.id()) {
+                if let Some((_, action)) = self
+                    .bindings
+                    .iter()
+                    .find(|(hotkey, _)| hotkey.id() == event.id())
+                {
                     return Some(*action);
                 }
             }
@@ -355,8 +400,13 @@ mod stub {
 
     impl Hotkeys {
         /// There is nothing to register.
-        pub fn register(_config: &HotkeyConfig) -> (Self, Vec<String>) {
+        pub fn register(_config: &HotkeyConfig, _enabled: bool) -> (Self, Vec<String>) {
             (Self, Vec::new())
+        }
+
+        /// There is nothing to unregister or register again.
+        pub fn set_enabled(&mut self, _config: &HotkeyConfig, _enabled: bool) -> Vec<String> {
+            Vec::new()
         }
 
         /// There are no hotkey events to poll.
@@ -455,6 +505,48 @@ mod tests {
                 "`{text}` should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn enabling_plans_every_configured_key() {
+        let (keys, problems) = plan(&HotkeyConfig::default(), true);
+
+        assert!(problems.is_empty());
+        assert_eq!(
+            keys.iter()
+                .map(|(chord, action)| (chord.to_string(), *action))
+                .collect::<Vec<_>>(),
+            [
+                ("Ctrl+Alt+Up".to_owned(), HotkeyAction::BrightnessUp),
+                ("Ctrl+Alt+Down".to_owned(), HotkeyAction::BrightnessDown),
+                ("Ctrl+Alt+P".to_owned(), HotkeyAction::NextProfile),
+            ]
+        );
+    }
+
+    #[test]
+    fn disabling_plans_no_keys() {
+        let (keys, problems) = plan(&HotkeyConfig::default(), false);
+
+        assert!(keys.is_empty());
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn empty_keys_are_skipped_and_invalid_ones_are_reported() {
+        let config = HotkeyConfig {
+            brightness_up: String::new(),
+            brightness_down: "Hyper+Down".to_owned(),
+            next_profile: "Ctrl+Alt+P".to_owned(),
+        };
+
+        let (keys, problems) = plan(&config, true);
+
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].1, HotkeyAction::NextProfile);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("brightness down"));
+        assert!(problems[0].contains("Hyper+Down"));
     }
 
     #[test]
