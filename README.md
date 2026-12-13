@@ -34,7 +34,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 ## Download
 
-Get the latest installer from [Releases](https://github.com/Dannyz15/lumenix/releases/latest):
+Get the latest installer from [Releases](https://github.com/Dannyz15/lumenix/releases/latest). See [what's new](CHANGELOG.md) in each version.
 
 - **`lumenix_<version>_x64-setup.exe`** (recommended): installs for your user only, no admin needed.
 - **`lumenix_<version>_x64_en-US.msi`**: the same app as a Windows Installer package.

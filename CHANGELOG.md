@@ -1,0 +1,41 @@
+# What's new in Lumenix
+
+Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
+
+## [0.2.0] - 2026-12-13
+
+### New
+
+- **Profiles:** save the current brightness, and optionally the colour settings, under a name. Switch profiles from the flyout, from the tray menu, or with **Ctrl+Alt+P**.
+- **Global hotkeys:** **Ctrl+Alt+↑** and **Ctrl+Alt+↓** change the brightness of all screens, even when the flyout is closed. You can change the keys in `config.toml`.
+- **Auto brightness:** follow sunrise and sunset for your approximate location (from Windows), or set your own time schedule. Brightness fades smoothly, and you choose what happens when you change it yourself: pause for an hour, pause until the next change, or turn auto brightness off.
+- **Updates inside the app:** Lumenix tells you when a new version is out and installs it only when you click **Install**, after checking its signature. You can turn the update check off.
+
+### Improved
+
+- The flyout now opens in the taskbar corner, like Windows notifications.
+- Clearer colour preset names: **Warm** (5000K), **Normal** (6500K), **Cool** (9300K) and **Custom** (R/G/B).
+
+### Good to know
+
+- Coming from 0.1.0? Install 0.2.0 once by hand. From 0.2.0 on, Lumenix updates itself.
+
+### Download
+
+Get **`lumenix_0.2.0_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
+
+## [0.1.0] - 2026-12-12
+
+The first public version.
+
+### New
+
+- **Brightness for every screen:** external monitors over DDC/CI and laptop screens, from a Windows 11 style flyout in the notification area.
+- **Hardware colour controls** on DDC/CI monitors: contrast, colour presets and R/G/B gain.
+- **Tray app** with a light/dark icon and an optional **Start with Windows**.
+- Lumenix **remembers** each monitor's last values.
+- A **per-user installer** (no admin needed) or an `.msi`, plus a `--list` / `--get` / `--set` command line.
+
+### Download
+
+Get **`lumenix_0.1.0_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
