@@ -770,6 +770,19 @@ impl PauseState {
             Self::Running | Self::TurnOff => false,
         }
     }
+
+    /// When a manual request made at `now` should stop winning.
+    ///
+    /// A paused-until state keeps the request until that moment. An open-ended
+    /// pause and [`PauseState::TurnOff`] keep it until the caller clears it.
+    /// [`PauseState::Running`] gives it no time at all.
+    pub fn manual_until(self, now: LocalDateTime) -> Option<LocalDateTime> {
+        match self {
+            Self::PausedUntil(until) => until,
+            Self::Running => Some(now),
+            Self::TurnOff => None,
+        }
+    }
 }
 
 /// Decide the new pause state after a manual brightness change.
@@ -1146,6 +1159,20 @@ mod tests {
 
         assert_eq!(state, PauseState::TurnOff);
         assert!(!is_paused(state, now));
+    }
+
+    #[test]
+    fn manual_until_follows_the_pause_state() {
+        let now = at(2026, 6, 21, 12, 0, 8 * 60);
+        let next = at(2026, 6, 21, 19, 0, 8 * 60);
+
+        assert_eq!(
+            PauseState::PausedUntil(Some(next)).manual_until(now),
+            Some(next)
+        );
+        assert_eq!(PauseState::PausedUntil(None).manual_until(now), None);
+        assert_eq!(PauseState::TurnOff.manual_until(now), None);
+        assert_eq!(PauseState::Running.manual_until(now), Some(now));
     }
 
     #[test]

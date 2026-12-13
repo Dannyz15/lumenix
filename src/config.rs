@@ -1,8 +1,8 @@
 //! The settings file: `%APPDATA%\Lumenix\config.toml`.
 //!
-//! Lumenix remembers a few app settings, the last display values and the named
-//! profiles here. The file is only a record: loading it never writes anything
-//! to a monitor.
+//! Lumenix remembers a few app settings, the last display values, the named
+//! profiles and the optional feature switches here. The file is only a record:
+//! loading it never writes anything to a monitor.
 //!
 //! Loading is forgiving, so a damaged file can never stop the app from
 //! starting. A missing file gives the defaults, and a file that can't be read
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::features::FeatureFlags;
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
 use crate::schedule::AutoConfig;
@@ -106,6 +107,12 @@ pub struct Config {
     /// Update check settings and the last check.
     #[serde(default)]
     pub updates: UpdatesConfig,
+    /// Optional feature switches that have no setting of their own.
+    ///
+    /// Auto brightness, the update check and Start with Windows keep their
+    /// existing settings; see [`crate::features`].
+    #[serde(default)]
+    pub features: FeatureFlags,
 }
 
 fn default_version() -> u32 {
@@ -123,6 +130,7 @@ impl Default for Config {
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
             updates: UpdatesConfig::default(),
+            features: FeatureFlags::default(),
         }
     }
 }
@@ -519,6 +527,51 @@ start_hidden = false
     }
 
     #[test]
+    fn feature_flags_round_trip_in_their_own_table() -> TestResult {
+        let dir = TempDir::new("features")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.features.osd = false;
+        config.features.linked_brightness = true;
+        config.features.software_dimming = false;
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[features]"));
+        assert!(text.contains("osd = false"));
+        assert!(text.contains("linked_brightness = true"));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_features_still_loads() -> TestResult {
+        let dir = TempDir::new("old-features")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+
+[auto]
+enabled = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert!(config.auto.enabled);
+        assert_eq!(config.features, FeatureFlags::default());
+        Ok(())
+    }
+
+    #[test]
     fn empty_profiles_are_left_out_of_the_file() -> TestResult {
         let dir = TempDir::new("no-profiles")?;
         let path = dir.config_path();
@@ -526,7 +579,7 @@ start_hidden = false
         save_to(&Config::default(), &path)?;
 
         let text = fs::read_to_string(&path)?;
-        assert!(!text.contains("profiles"));
+        assert!(!text.contains("[[profiles]]"));
         assert!(!text.contains("active_profile"));
         Ok(())
     }

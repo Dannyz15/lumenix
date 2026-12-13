@@ -17,17 +17,18 @@ use slint::{
     ComponentHandle, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
 use crate::cli;
 use crate::config::{self, Config, SaveDebounce, StoredLocation};
 use crate::controls::{self, Card};
+use crate::features::{self, Feature};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::profiles::{self, NameError, Profile};
 use crate::schedule::{
-    self, AutoConfig, AutoMode, LocalDateTime, Pause, PausePolicy, PauseState, SchedulePoint,
-    TimeOfDay,
+    self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
 };
 use crate::tray::{Action as TrayAction, Tray};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
@@ -102,11 +103,13 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let settings = Rc::new(RefCell::new(Settings::load()));
     // The manager must live on the UI thread for the whole run, next to the
     // Slint event loop. A refused or invalid key is reported, never fatal.
-    let (hotkey_manager, problems) = Hotkeys::register(&settings.borrow().config.hotkeys);
+    let hotkeys_enabled = features::is_enabled(&settings.borrow().config, Feature::Hotkeys);
+    let (hotkey_manager, problems) =
+        Hotkeys::register(&settings.borrow().config.hotkeys, hotkeys_enabled);
     for problem in problems {
         eprintln!("lumenix: {problem}");
     }
-    let hotkey_manager = Rc::new(hotkey_manager);
+    let hotkey_manager = Rc::new(RefCell::new(hotkey_manager));
     let tray = Rc::new(
         Tray::new(settings.borrow().config.settings.autostart).map_err(|error| {
             slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
@@ -140,6 +143,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &tray,
         &updates,
         &auto,
+        &hotkey_manager,
     );
     sync_profiles(&window, &settings, &tray);
     sync_auto_panel(&window, &settings.borrow());
@@ -288,12 +292,29 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         if let Some(index) = index {
                             pause_auto_for_manual_change(&window, &settings, &auto);
                             apply_profile(
-                                index, &window, &model, &cards, &settings, &worker, &tray,
+                                index,
+                                &ApplyContext {
+                                    window: &window,
+                                    model: &model,
+                                    cards: &cards,
+                                    settings: &settings,
+                                    worker: &worker,
+                                    tray: &tray,
+                                    auto: &auto,
+                                },
                             );
                         }
                     }
                     TrayAction::SetAutostart(enabled) => {
-                        if !settings.borrow_mut().set_autostart(enabled) {
+                        if !set_feature(
+                            Feature::StartWithWindows,
+                            enabled,
+                            &window,
+                            &settings,
+                            &hotkey_manager,
+                            &tray,
+                            &auto,
+                        ) {
                             tray.set_autostart(!enabled);
                         }
                     }
@@ -307,12 +328,23 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             }
 
             // Hotkeys work whether or not the flyout is open.
-            while let Some(action) = hotkey_manager.poll() {
+            while let Some(action) = hotkey_manager.borrow().poll() {
                 let Some(window) = weak.upgrade() else {
                     return;
                 };
                 pause_auto_for_manual_change(&window, &settings, &auto);
-                apply_hotkey(action, &window, &model, &cards, &settings, &worker, &tray);
+                apply_hotkey(
+                    action,
+                    &ApplyContext {
+                        window: &window,
+                        model: &model,
+                        cards: &cards,
+                        settings: &settings,
+                        worker: &worker,
+                        tray: &tray,
+                        auto: &auto,
+                    },
+                );
             }
         });
     }
@@ -441,11 +473,11 @@ fn fit_to_content(window: &Flyout, state: &FlyoutState) {
 /// Runtime state of the auto brightness engine.
 ///
 /// The settings themselves live in [`Settings::config`]; this only keeps what
-/// is not part of the file: the pause, the target being ramped to and any
-/// location request in flight.
+/// is not part of the file: the brightness arbiter and its pause, the target
+/// being ramped to and any location request in flight.
 #[derive(Debug, Default)]
 struct AutoState {
-    pause: Pause,
+    arbiter: BrightnessArbiter,
     location_request: Option<Receiver<Result<Coordinates, LocationError>>>,
     location_error: Option<String>,
     location_attempt: Option<Instant>,
@@ -549,7 +581,7 @@ fn poll_auto(
         if auto.poll_location(&mut settings.borrow_mut()) {
             auto.invalidate();
         }
-        auto.pause.resume_if_due(now);
+        auto.arbiter.expire(now);
         auto.request_location_if_needed(&settings.borrow());
     }
 
@@ -568,12 +600,12 @@ fn poll_auto(
         auto.target
     };
 
-    let paused = auto.borrow().pause.is_paused(now);
+    let paused = auto.borrow().arbiter.is_paused(now);
     if config.enabled
         && !paused
         && let Some(target) = target
     {
-        ramp_all_brightness(target, model, cards, settings, worker);
+        ramp_all_brightness(target, now, model, cards, settings, worker, auto);
     }
 
     sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
@@ -585,12 +617,15 @@ fn poll_auto(
 /// once, like a hotkey press, so the slider follows the ramp.
 fn ramp_all_brightness(
     target: u8,
+    now: LocalDateTime,
     model: &VecModel<CardData>,
     cards: &RefCell<Cards>,
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
 ) {
     let changes: Vec<(usize, MonitorId, u16)> = {
+        let mut auto = auto.borrow_mut();
         let mut cards = cards.borrow_mut();
         let Cards { data, states, .. } = &mut *cards;
         let mut changes = Vec::new();
@@ -602,7 +637,13 @@ fn ramp_all_brightness(
             if brightness.max == 0 {
                 continue;
             }
-            let next = next_auto_brightness(brightness.current, target, brightness.max);
+            // Auto is the lowest priority, so a slider, idle dimming or a
+            // per-app profile that still has a claim wins over this target.
+            auto.arbiter.request(id.clone(), Source::Auto, target, None);
+            let Some(level) = auto.arbiter.level_for(&id, now) else {
+                continue;
+            };
+            let next = next_auto_brightness(brightness.current, level, brightness.max);
             if next == brightness.current {
                 continue;
             }
@@ -629,6 +670,60 @@ fn ramp_all_brightness(
 fn scale_level(level: u8, maximum: u16) -> u16 {
     let value = (u16::from(level) * maximum + 50) / 100;
     value.min(maximum)
+}
+
+/// The 0-100 level of a monitor value with this maximum.
+fn level_from_value(value: u16, maximum: u16) -> u8 {
+    if maximum == 0 {
+        return 0;
+    }
+    let level = (u32::from(value) * 100 + u32::from(maximum) / 2) / u32::from(maximum);
+    level.min(100) as u8
+}
+
+/// The level a slider move asked for on the card at `row`.
+fn card_level(cards: &RefCell<Cards>, row: i32, value: u16) -> Option<u8> {
+    let row = usize_index(row)?;
+    let maximum = cards.borrow().data.get(row)?.brightness?.max;
+    Some(level_from_value(value, maximum))
+}
+
+/// Register a manual brightness claim, so the arbiter keeps it over auto.
+///
+/// While auto brightness is on, the pause policy decides how long the claim
+/// lasts. When it is off, the claim stays until a later manual change replaces
+/// it; turning auto back on clears the claims.
+fn claim_manual(auto: &RefCell<AutoState>, settings: &RefCell<Settings>, id: MonitorId, level: u8) {
+    let Some(now) = LocalDateTime::now() else {
+        return;
+    };
+    let enabled = settings.borrow().config.auto.enabled;
+    let mut auto = auto.borrow_mut();
+    let until = if enabled {
+        auto.arbiter.manual_until(now)
+    } else {
+        None
+    };
+    auto.arbiter.request(id, Source::Manual, level, until);
+}
+
+/// The manual claims a profile's brightness writes make.
+fn profile_claims(cards: &Cards, commands: &[Command]) -> Vec<(MonitorId, u8)> {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let Command::SetBrightness { id, value } = command else {
+                return None;
+            };
+            let maximum = cards
+                .states
+                .iter()
+                .find(|state| &state.info.id == id)?
+                .brightness?
+                .max;
+            Some((id.clone(), level_from_value(*value, maximum)))
+        })
+        .collect()
 }
 
 /// One auto step, about 1 % of a monitor's range but never zero.
@@ -665,8 +760,8 @@ fn pause_auto_for_manual_change(
 
     let state = auto
         .borrow_mut()
-        .pause
-        .on_manual_change(policy, now, next_change);
+        .arbiter
+        .pause_for_manual_change(policy, now, next_change);
     auto.borrow_mut().invalidate();
 
     if state == PauseState::TurnOff {
@@ -675,7 +770,8 @@ fn pause_auto_for_manual_change(
             settings.config.auto.enabled = false;
             settings.save_now();
         }
-        auto.borrow_mut().pause = Pause::default();
+        auto.borrow_mut().arbiter.release_source(Source::Auto);
+        auto.borrow_mut().arbiter.reset_pause();
         window.set_auto_enabled(false);
     }
 
@@ -754,7 +850,7 @@ fn sync_auto_status(window: &Flyout, settings: &Settings, auto: &AutoState, now:
     let config = &settings.config.auto;
     let status = auto_status_text(
         config,
-        auto.pause.state(),
+        auto.arbiter.pause_state(),
         auto.target,
         now,
         settings.config.location.is_some(),
@@ -917,13 +1013,68 @@ fn toggle_auto(
         settings.config.auto.enabled = enabled;
         settings.save_now();
     }
-    auto.borrow_mut().pause = Pause::default();
-    auto.borrow_mut().invalidate();
+    {
+        let mut auto = auto.borrow_mut();
+        auto.arbiter.clear();
+        auto.invalidate();
+    }
     auto.borrow_mut()
         .request_location_if_needed(&settings.borrow());
     window.set_auto_enabled(enabled);
     window.set_auto_error("".into());
     refresh_auto_status(window, settings, auto);
+}
+
+/// Apply a feature switch at once and save the config.
+///
+/// The Settings pages will call this when they arrive. Today the existing
+/// switches already use it: auto brightness, the update check and Start with
+/// Windows. Turning a feature off always takes effect live:
+///
+/// - hotkeys are unregistered, and registered again when turned back on;
+/// - the update check timer stops, while a manual check still works;
+/// - auto brightness stops ramping and releases its claims;
+/// - Start with Windows writes or removes the per-user Run key.
+///
+/// Returns `false` only when the Run key could not be changed, so the tray menu
+/// can show the old state again.
+fn set_feature(
+    feature: Feature,
+    enabled: bool,
+    window: &Flyout,
+    settings: &RefCell<Settings>,
+    hotkeys: &RefCell<Hotkeys>,
+    tray: &Tray,
+    auto: &RefCell<AutoState>,
+) -> bool {
+    match feature {
+        Feature::StartWithWindows => {
+            if !settings.borrow_mut().set_autostart(enabled) {
+                return false;
+            }
+            tray.set_autostart(enabled);
+        }
+        Feature::AutoBrightness => toggle_auto(window, enabled, settings, auto),
+        _ => {
+            let mut settings = settings.borrow_mut();
+            features::set_enabled(&mut settings.config, feature, enabled);
+            settings.save_now();
+            let problems = if feature == Feature::Hotkeys {
+                hotkeys
+                    .borrow_mut()
+                    .set_enabled(&settings.config.hotkeys, enabled)
+            } else {
+                Vec::new()
+            };
+            for problem in problems {
+                eprintln!("lumenix: {problem}");
+            }
+            if feature == Feature::UpdateCheck {
+                window.set_update_check_automatic(enabled);
+            }
+        }
+    }
+    true
 }
 
 /// Pick Sun or Schedule mode.
@@ -939,8 +1090,11 @@ fn select_auto_mode(
         settings.config.auto.mode = mode;
         settings.save_now();
     }
-    auto.borrow_mut().pause = Pause::default();
-    auto.borrow_mut().invalidate();
+    {
+        let mut auto = auto.borrow_mut();
+        auto.arbiter.clear();
+        auto.invalidate();
+    }
     auto.borrow_mut()
         .request_location_if_needed(&settings.borrow());
     window.set_auto_mode(auto_mode_value(mode));
@@ -1122,6 +1276,17 @@ struct CardContext<'a> {
     model: &'a Rc<VecModel<CardData>>,
 }
 
+/// Everything a profile or hotkey action needs to change the monitors.
+struct ApplyContext<'a> {
+    window: &'a Flyout,
+    model: &'a VecModel<CardData>,
+    cards: &'a RefCell<Cards>,
+    settings: &'a RefCell<Settings>,
+    worker: &'a WorkerHandle,
+    tray: &'a Tray,
+    auto: &'a RefCell<AutoState>,
+}
+
 /// Wire every flyout callback to a command for the worker thread.
 fn connect_callbacks(
     window: &Flyout,
@@ -1130,6 +1295,7 @@ fn connect_callbacks(
     tray: &Rc<Tray>,
     updates: &Rc<RefCell<UpdateCheck>>,
     auto: &Rc<RefCell<AutoState>>,
+    hotkeys: &Rc<RefCell<Hotkeys>>,
 ) {
     let worker = context.worker;
     let cards = context.cards;
@@ -1143,6 +1309,9 @@ fn connect_callbacks(
         if let Some(id) = card_id(&state, index) {
             if let Some(window) = weak.upgrade() {
                 pause_auto_for_manual_change(&window, &profile_settings, &auto_state);
+            }
+            if let Some(level) = card_level(&state, index, vcp_value(value)) {
+                claim_manual(&auto_state, &profile_settings, id.clone(), level);
             }
             let _ = handle.send(Command::SetBrightness {
                 id,
@@ -1238,12 +1407,15 @@ fn connect_callbacks(
             pause_auto_for_manual_change(&window, &profile_settings, &profile_auto);
             apply_profile(
                 index,
-                &window,
-                &profile_model,
-                &state,
-                &profile_settings,
-                &handle,
-                &profile_tray,
+                &ApplyContext {
+                    window: &window,
+                    model: &profile_model,
+                    cards: &state,
+                    settings: &profile_settings,
+                    worker: &handle,
+                    tray: &profile_tray,
+                    auto: &profile_auto,
+                },
             );
         }
     });
@@ -1302,10 +1474,20 @@ fn connect_callbacks(
 
     let auto_settings = Rc::clone(settings);
     let auto_state = Rc::clone(auto);
+    let auto_tray = Rc::clone(tray);
+    let auto_hotkeys = Rc::clone(hotkeys);
     let weak = window.as_weak();
     window.on_auto_toggled(move |enabled| {
         if let Some(window) = weak.upgrade() {
-            toggle_auto(&window, enabled, &auto_settings, &auto_state);
+            set_feature(
+                Feature::AutoBrightness,
+                enabled,
+                &window,
+                &auto_settings,
+                &auto_hotkeys,
+                &auto_tray,
+                &auto_state,
+            );
         }
     });
 
@@ -1429,10 +1611,22 @@ fn connect_callbacks(
     });
 
     let update_settings = Rc::clone(settings);
+    let update_tray = Rc::clone(tray);
+    let update_auto = Rc::clone(auto);
+    let update_hotkeys = Rc::clone(hotkeys);
+    let weak = window.as_weak();
     window.on_update_check_toggled(move |enabled| {
-        let mut settings = update_settings.borrow_mut();
-        settings.config.updates.check_automatically = enabled;
-        settings.save_now();
+        if let Some(window) = weak.upgrade() {
+            set_feature(
+                Feature::UpdateCheck,
+                enabled,
+                &window,
+                &update_settings,
+                &update_hotkeys,
+                &update_tray,
+                &update_auto,
+            );
+        }
     });
 }
 
@@ -1532,51 +1726,48 @@ fn mark_profile_custom(window: &Flyout, settings: &RefCell<Settings>) {
 }
 
 /// Apply the profile at `index` to the monitors connected now.
-fn apply_profile(
-    index: usize,
-    window: &Flyout,
-    model: &VecModel<CardData>,
-    cards: &RefCell<Cards>,
-    settings: &RefCell<Settings>,
-    worker: &WorkerHandle,
-    tray: &Tray,
-) {
-    let profile = settings.borrow().config.profiles.get(index).cloned();
+fn apply_profile(index: usize, context: &ApplyContext<'_>) {
+    let profile = context
+        .settings
+        .borrow()
+        .config
+        .profiles
+        .get(index)
+        .cloned();
     if let Some(profile) = profile {
-        apply_profile_value(&profile, window, model, cards, settings, worker, tray);
+        apply_profile_value(&profile, context);
     }
 }
 
 /// Queue a profile's writes, show its values on the cards and remember it.
-fn apply_profile_value(
-    profile: &Profile,
-    window: &Flyout,
-    model: &VecModel<CardData>,
-    cards: &RefCell<Cards>,
-    settings: &RefCell<Settings>,
-    worker: &WorkerHandle,
-    tray: &Tray,
-) {
-    let commands = {
-        let cards = cards.borrow();
-        profiles::commands(profile, &cards.states)
+fn apply_profile_value(profile: &Profile, context: &ApplyContext<'_>) {
+    let (commands, claims) = {
+        let cards = context.cards.borrow();
+        let commands = profiles::commands(profile, &cards.states);
+        let claims = profile_claims(&cards, &commands);
+        (commands, claims)
     };
 
+    for (id, level) in claims {
+        claim_manual(context.auto, context.settings, id, level);
+    }
+
     for command in &commands {
-        let _ = worker.send(command.clone());
+        let _ = context.worker.send(command.clone());
     }
 
     {
-        let mut cards = cards.borrow_mut();
+        let mut cards = context.cards.borrow_mut();
         cards.apply_commands(&commands);
-        set_all_rows(model, &cards);
+        set_all_rows(context.model, &cards);
     }
 
-    settings
+    context
+        .settings
         .borrow_mut()
         .set_active_profile(Some(profile.name.clone()));
-    settings.borrow_mut().save_now();
-    sync_profiles(window, settings, tray);
+    context.settings.borrow_mut().save_now();
+    sync_profiles(context.window, context.settings, context.tray);
 }
 
 /// Save the current monitor values under `name`.
@@ -2333,27 +2524,33 @@ fn drain_events(
 }
 
 /// Run one global hotkey action, whether the flyout is shown or hidden.
-fn apply_hotkey(
-    action: HotkeyAction,
-    window: &Flyout,
-    model: &VecModel<CardData>,
-    cards: &RefCell<Cards>,
-    settings: &RefCell<Settings>,
-    worker: &WorkerHandle,
-    tray: &Tray,
-) {
+fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
     match action {
         HotkeyAction::BrightnessUp => {
-            step_all_brightness(hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
-            mark_profile_custom(window, settings);
+            step_all_brightness(
+                hotkeys::BRIGHTNESS_STEP,
+                context.model,
+                context.cards,
+                context.settings,
+                context.worker,
+                context.auto,
+            );
+            mark_profile_custom(context.window, context.settings);
         }
         HotkeyAction::BrightnessDown => {
-            step_all_brightness(-hotkeys::BRIGHTNESS_STEP, model, cards, settings, worker);
-            mark_profile_custom(window, settings);
+            step_all_brightness(
+                -hotkeys::BRIGHTNESS_STEP,
+                context.model,
+                context.cards,
+                context.settings,
+                context.worker,
+                context.auto,
+            );
+            mark_profile_custom(context.window, context.settings);
         }
         HotkeyAction::NextProfile => {
             let next = {
-                let settings = settings.borrow();
+                let settings = context.settings.borrow();
                 profiles::next(
                     &settings.config.profiles,
                     settings.config.settings.active_profile.as_deref(),
@@ -2361,7 +2558,7 @@ fn apply_hotkey(
                 .cloned()
             };
             if let Some(profile) = next {
-                apply_profile_value(&profile, window, model, cards, settings, worker, tray);
+                apply_profile_value(&profile, context);
             }
         }
     }
@@ -2378,6 +2575,7 @@ fn step_all_brightness(
     cards: &RefCell<Cards>,
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
 ) {
     let changes: Vec<(usize, MonitorId, VcpValue)> = {
         let mut cards = cards.borrow_mut();
@@ -2393,6 +2591,12 @@ fn step_all_brightness(
     };
 
     for (row, id, value) in changes {
+        claim_manual(
+            auto,
+            settings,
+            id.clone(),
+            level_from_value(value.current, value.max),
+        );
         settings
             .borrow_mut()
             .remember(&id, vcp::BRIGHTNESS, value.current);
@@ -3020,6 +3224,63 @@ mod tests {
         assert_eq!(next_auto_brightness(79, 80, 100), 80);
         assert_eq!(next_auto_brightness(80, 80, 100), 80);
         assert_eq!(next_auto_brightness(0, 100, 255), 2);
+    }
+
+    #[test]
+    fn levels_convert_between_monitor_values_and_percent() {
+        assert_eq!(level_from_value(0, 100), 0);
+        assert_eq!(level_from_value(50, 100), 50);
+        assert_eq!(level_from_value(100, 100), 100);
+        assert_eq!(level_from_value(128, 255), 50);
+        assert_eq!(level_from_value(255, 255), 100);
+        assert_eq!(level_from_value(0, 0), 0);
+        assert_eq!(level_from_value(1, 3), 33);
+        assert_eq!(level_from_value(2, 3), 67);
+    }
+
+    #[test]
+    fn a_slider_move_uses_the_card_scale() {
+        let cards = RefCell::new(Cards::from_states(&[msi_state()]));
+
+        assert_eq!(card_level(&cards, 0, 40), Some(40));
+        assert_eq!(card_level(&cards, 0, 100), Some(100));
+        assert_eq!(card_level(&cards, -1, 40), None);
+        assert_eq!(card_level(&cards, 99, 40), None);
+    }
+
+    #[test]
+    fn a_profile_registers_a_manual_claim_for_each_brightness_write() {
+        let cards = Cards::from_states(&[msi_state()]);
+        let profile = profile(
+            "Evening",
+            false,
+            MonitorValues {
+                brightness: Some(40),
+                ..MonitorValues::default()
+            },
+        );
+
+        let commands = profiles::commands(&profile, &cards.states);
+
+        assert_eq!(profile_claims(&cards, &commands), vec![(msi_id(), 40)]);
+    }
+
+    #[test]
+    fn a_colour_only_profile_makes_no_manual_claims() {
+        let cards = Cards::from_states(&[msi_state()]);
+        let profile = profile(
+            "Colour",
+            true,
+            MonitorValues {
+                contrast: Some(60),
+                ..MonitorValues::default()
+            },
+        );
+
+        let commands = profiles::commands(&profile, &cards.states);
+
+        assert!(!commands.is_empty());
+        assert!(profile_claims(&cards, &commands).is_empty());
     }
 
     #[test]
