@@ -6,6 +6,12 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **Settings window:** open it with the ⚙ button. Pages for General, Hotkeys, Profiles, Auto brightness, Features and About. The flyout stays small: auto brightness keeps its switch and status there, and its setup moved to Settings.
+- **Theme:** follow Windows, or always light or dark, with Lumenix violet or your Windows accent colour.
+- **Change your hotkeys:** click a shortcut in **Settings → Hotkeys** and press the keys you want; **Reset** brings back the default.
+- **Manage profiles:** apply, rename, delete and reorder them in **Settings → Profiles**.
+- **Feature switches:** every optional feature has an on/off switch in **Settings → Features**. Features that are not built yet are shown as *Coming soon*.
+- **Restore after sleep:** when the PC wakes up or a monitor is plugged back in, each screen gets its last brightness and colour back. Turn it off with the **Restore after sleep** switch.
 - **Linked brightness:** an **All screens** master slider moves every screen together while keeping the gaps between them. Move one screen's own slider to change only that gap; hotkeys and auto brightness move the master too. Turn it on with the **Linked brightness** switch.
 - **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar. It shows the on-screen popup and pauses auto brightness like a slider.
 - **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
