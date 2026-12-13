@@ -261,6 +261,14 @@ pub fn rename(profiles: &mut [Profile], old_name: &str, new_name: &str) -> Resul
     else {
         return Err(NameError::NotFound);
     };
+    rename_at(profiles, index, new_name)
+}
+
+/// Rename the profile at `index`, keeping its place in the list.
+pub fn rename_at(profiles: &mut [Profile], index: usize, new_name: &str) -> Result<(), NameError> {
+    if index >= profiles.len() {
+        return Err(NameError::NotFound);
+    }
     let new_name = validate_name_except(new_name, profiles, Some(index))?;
     profiles[index].name = new_name;
     Ok(())
@@ -276,8 +284,33 @@ pub fn remove(profiles: &mut Vec<Profile>, name: &str) -> bool {
     else {
         return false;
     };
-    profiles.remove(index);
-    true
+    remove_at(profiles, index).is_some()
+}
+
+/// Remove and return the profile at `index`.
+pub fn remove_at(profiles: &mut Vec<Profile>, index: usize) -> Option<Profile> {
+    (index < profiles.len()).then(|| profiles.remove(index))
+}
+
+/// Move the profile at `index` one place up (`delta` below zero) or down
+/// (`delta` above zero).
+///
+/// Returns its new index, or `None` when the index is gone or already at the
+/// end it would move to. The order is the order the next-profile hotkey uses.
+pub fn move_profile(profiles: &mut [Profile], index: usize, delta: i32) -> Option<usize> {
+    if index >= profiles.len() {
+        return None;
+    }
+    let target = if delta < 0 {
+        index.checked_sub(1)?
+    } else if delta > 0 {
+        let next = index.checked_add(1)?;
+        (next < profiles.len()).then_some(next)?
+    } else {
+        return Some(index);
+    };
+    profiles.swap(index, target);
+    Some(target)
 }
 
 /// Whether two profile names are the same, ignoring surrounding space and case.
@@ -937,5 +970,92 @@ mod tests {
             Some("Day")
         );
         assert!(!remove(&mut profiles, "night"));
+    }
+
+    #[test]
+    fn rename_at_keeps_the_position_and_checks_the_name() -> TestResult {
+        let mut profiles = vec![
+            profile("Day", false, MonitorValues::default()),
+            profile("Night", false, MonitorValues::default()),
+        ];
+
+        rename_at(&mut profiles, 1, "  Evening ")?;
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Day", "Evening"]
+        );
+
+        // Only the case changes: it does not clash with itself.
+        rename_at(&mut profiles, 1, "EVENING")?;
+        assert_eq!(profiles[1].name, "EVENING");
+
+        assert_eq!(
+            rename_at(&mut profiles, 1, "day"),
+            Err(NameError::Duplicate)
+        );
+        assert_eq!(rename_at(&mut profiles, 1, "  "), Err(NameError::Empty));
+        assert_eq!(rename_at(&mut profiles, 9, "New"), Err(NameError::NotFound));
+        assert_eq!(profiles[1].name, "EVENING");
+        Ok(())
+    }
+
+    #[test]
+    fn remove_at_deletes_by_index() {
+        let mut profiles = vec![
+            profile("Day", false, MonitorValues::default()),
+            profile("Night", false, MonitorValues::default()),
+        ];
+
+        let removed = remove_at(&mut profiles, 0);
+        assert_eq!(removed.map(|profile| profile.name), Some("Day".to_owned()));
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Night"]
+        );
+        assert!(remove_at(&mut profiles, 1).is_none());
+    }
+
+    #[test]
+    fn move_profile_swaps_neighbours_and_stops_at_the_ends() {
+        let mut profiles = vec![
+            profile("Day", false, MonitorValues::default()),
+            profile("Evening", false, MonitorValues::default()),
+            profile("Night", false, MonitorValues::default()),
+        ];
+
+        assert_eq!(move_profile(&mut profiles, 0, 1), Some(1));
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Evening", "Day", "Night"]
+        );
+
+        assert_eq!(move_profile(&mut profiles, 1, -1), Some(0));
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Day", "Evening", "Night"]
+        );
+
+        assert_eq!(move_profile(&mut profiles, 2, 1), None);
+        assert_eq!(move_profile(&mut profiles, 0, -1), None);
+        assert_eq!(move_profile(&mut profiles, 9, 1), None);
+        assert_eq!(move_profile(&mut profiles, 1, 0), Some(1));
+
+        // The order is what the next-profile hotkey follows.
+        assert_eq!(
+            next(&profiles, Some("Day")).map(|profile| profile.name.as_str()),
+            Some("Evening")
+        );
     }
 }

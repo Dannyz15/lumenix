@@ -23,7 +23,7 @@ use crate::cli;
 use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, ThemeMode};
 use crate::controls::{self, Card};
 use crate::features::{self, Feature, FeatureGroup};
-use crate::hotkeys::{self, HotkeyAction, Hotkeys};
+use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::profiles::{self, NameError, Profile};
@@ -45,8 +45,8 @@ mod ui {
 }
 
 use ui::{
-    AutoPointData, CardData, FeatureData, Flyout, Palette as UiPalette, SettingsWindow,
-    Theme as UiTheme,
+    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, Palette as UiPalette,
+    ProfileRowData, SettingsWindow, Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -177,10 +177,14 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         auto: &auto,
         hotkeys: &hotkey_manager,
         flyout: &window,
+        model: &model,
+        cards: &cards,
+        worker: &worker,
     });
     sync_settings_window(
         &settings_window,
         &settings.borrow(),
+        &hotkey_manager,
         &updates.borrow(),
         &settings_state,
     );
@@ -252,6 +256,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let theme_state = Rc::clone(&theme_state);
         let tray = Rc::clone(&tray);
         let updates = Rc::clone(&updates);
+        let hotkey_manager = Rc::clone(&hotkey_manager);
         let auto = Rc::clone(&auto);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings);
@@ -273,6 +278,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             sync_settings_window(
                 &settings_window,
                 &settings,
+                &hotkey_manager,
                 &updates.borrow(),
                 &settings_state,
             );
@@ -531,13 +537,45 @@ struct FlyoutState {
 }
 
 /// Whether the Settings window is open, and which title-bar theme it has.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SettingsState {
     visible: Cell<bool>,
     /// `Some(dark)` once the native title bar was styled for that theme.
     styled: Cell<Option<bool>>,
+    /// The native handle, once Slint has created the window.
+    native: Cell<Option<isize>>,
+    /// The hotkey row waiting for keys, if any. While this is set, the global
+    /// keys are unregistered so a combination already in use can be pressed.
+    hotkey_capture: Cell<Option<HotkeyAction>>,
+    /// One error line per hotkey row, in [`HotkeyAction::ALL`] order.
+    hotkey_errors: RefCell<[Option<String>; HotkeyAction::ALL.len()]>,
+    /// The error shown in the Profiles panel.
+    profile_error: RefCell<Option<String>>,
+    /// Whether the save panel asks to replace an existing profile.
+    profile_save_confirm: Cell<bool>,
+    /// The row models last sent to the window, so the 30 ms timer only
+    /// rebuilds them when something changed.
+    hotkey_rows: RefCell<String>,
+    profile_rows: RefCell<String>,
     /// Bitmask of the feature switches last written to the page.
     features: Cell<Option<u16>>,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            visible: Cell::new(false),
+            styled: Cell::new(None),
+            native: Cell::new(None),
+            hotkey_capture: Cell::new(None),
+            hotkey_errors: RefCell::new(std::array::from_fn(|_| None)),
+            profile_error: RefCell::new(None),
+            profile_save_confirm: Cell::new(false),
+            hotkey_rows: RefCell::new(String::new()),
+            profile_rows: RefCell::new(String::new()),
+            features: Cell::new(None),
+        }
+    }
 }
 
 /// The current Windows theme plus the colours derived from the user's choices.
@@ -675,8 +713,10 @@ fn show_settings_window(
     window.show()?;
     state.visible.set(true);
     state.styled.set(None);
+    state.native.set(None);
     if let Some(hwnd) = window_style::apply_settings(window.window(), window.get_dark()) {
         state.styled.set(Some(window.get_dark()));
+        state.native.set(Some(hwnd));
         window_style::bring_to_front(hwnd);
     }
     Ok(())
@@ -688,6 +728,7 @@ fn hide_settings_window(window: &SettingsWindow, state: &SettingsState) {
         return;
     }
     state.styled.set(None);
+    state.native.set(None);
     if let Err(error) = window.hide() {
         eprintln!("lumenix: cannot hide the Settings window: {error}");
     }
@@ -697,6 +738,7 @@ fn hide_settings_window(window: &SettingsWindow, state: &SettingsState) {
 fn sync_settings_window(
     window: &SettingsWindow,
     settings: &Settings,
+    hotkeys: &RefCell<Hotkeys>,
     updates: &UpdateCheck,
     state: &SettingsState,
 ) {
@@ -704,9 +746,10 @@ fn sync_settings_window(
     let dark = window.get_dark();
     if state.visible.get()
         && state.styled.get() != Some(dark)
-        && window_style::apply_settings(window.window(), dark).is_some()
+        && let Some(hwnd) = window_style::apply_settings(window.window(), dark)
     {
         state.styled.set(Some(dark));
+        state.native.set(Some(hwnd));
     }
     window.set_start_with_windows(config.settings.autostart);
     window.set_start_hidden(config.settings.start_hidden);
@@ -714,6 +757,13 @@ fn sync_settings_window(
     window.set_theme_mode(config.settings.theme.index());
     window.set_accent_choice(config.settings.accent.index());
     window.set_version(env!("CARGO_PKG_VERSION").into());
+    window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
+
+    sync_hotkey_rows(window, settings, state);
+    sync_profile_rows(window, settings, state);
+
+    window.set_profile_error(state.profile_error.borrow().as_deref().unwrap_or("").into());
+    window.set_profile_save_confirm(state.profile_save_confirm.get());
 
     let summary = updates.settings_summary(config.updates.last_check);
     window.set_update_status(summary.text.as_str().into());
@@ -730,6 +780,89 @@ fn sync_settings_window(
     );
 
     sync_feature_switches(window, settings, state);
+
+    // A capture unregisters the keys. If the page or the window went away, or
+    // another app took the foreground, put them back rather than leaving them
+    // off.
+    let capture_focus_lost = state
+        .native
+        .get()
+        .is_some_and(|hwnd| !window_style::is_foreground(hwnd));
+    if state.hotkey_capture.get().is_some()
+        && (!state.visible.get() || window.get_page() != 1 || capture_focus_lost)
+    {
+        resume_hotkeys(config, hotkeys, state);
+    }
+}
+
+/// Build and send the Hotkeys page rows.
+fn sync_hotkey_rows(window: &SettingsWindow, settings: &Settings, state: &SettingsState) {
+    let errors = state.hotkey_errors.borrow();
+    let rows = HotkeyAction::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, action)| HotkeyRowData {
+            title: action.title().into(),
+            keys: hotkeys::display_text(action.text(&settings.config.hotkeys)).into(),
+            error: errors
+                .get(index)
+                .and_then(|error| error.clone())
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect::<Vec<_>>();
+    let signature = rows
+        .iter()
+        .map(|row| format!("{}\u{1d}{}\u{1d}{}", row.title, row.keys, row.error))
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.hotkey_rows.borrow_mut();
+    if *cached != signature {
+        window.set_hotkey_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        *cached = signature;
+    }
+}
+
+/// Build and send the Profiles page rows.
+fn sync_profile_rows(window: &SettingsWindow, settings: &Settings, state: &SettingsState) {
+    let active = settings.active_profile();
+    let rows = settings
+        .config
+        .profiles
+        .iter()
+        .map(|profile| ProfileRowData {
+            name: profile.name.as_str().into(),
+            detail: if profile.include_colour {
+                "Brightness + colour"
+            } else {
+                "Brightness only"
+            }
+            .into(),
+            active: active.is_some_and(|name| same_profile_name(name, &profile.name)),
+        })
+        .collect::<Vec<_>>();
+    let signature = rows
+        .iter()
+        .map(|row| format!("{}\u{1d}{}\u{1d}{}", row.name, row.detail, row.active))
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.profile_rows.borrow_mut();
+    if *cached != signature {
+        window.set_profile_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+        *cached = signature;
+    }
+}
+
+/// Put the global keys back after a Settings capture turned them off.
+fn resume_hotkeys(config: &Config, hotkeys: &RefCell<Hotkeys>, state: &SettingsState) {
+    if state.hotkey_capture.take().is_none() {
+        return;
+    }
+    let enabled = features::is_enabled(config, Feature::Hotkeys);
+    let problems = hotkeys.borrow_mut().set_enabled(&config.hotkeys, enabled);
+    for problem in problems {
+        eprintln!("lumenix: {problem}");
+    }
 }
 
 /// Keep the window as tall as its content, in the taskbar corner.
@@ -1354,6 +1487,7 @@ fn sync_feature_switches(window: &SettingsWindow, settings: &Settings, state: &S
     window.set_automation_features(feature_model(config, FeatureGroup::Automation));
     window.set_monitor_features(feature_model(config, FeatureGroup::Monitors));
     window.set_app_features(feature_model(config, FeatureGroup::App));
+    window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
 }
 
 /// Turn an auto mode into the panel's integer value.
@@ -1753,6 +1887,9 @@ struct SettingsContext<'a> {
     auto: &'a Rc<RefCell<AutoState>>,
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
     flyout: &'a Flyout,
+    model: &'a Rc<VecModel<CardData>>,
+    cards: &'a Rc<RefCell<Cards>>,
+    worker: &'a Rc<WorkerHandle>,
 }
 
 /// Everything the flyout callbacks need.
@@ -1766,7 +1903,8 @@ struct CallbackContext<'a> {
     settings_window: slint::Weak<SettingsWindow>,
 }
 
-/// Wire the Settings window to the config, the tray and the update check.
+/// Wire the Settings window to the config, the tray, the update check, the
+/// hotkeys, auto brightness, the feature switches and the saved profiles.
 fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let SettingsContext {
         window,
@@ -1777,12 +1915,22 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         auto,
         hotkeys,
         flyout,
+        model,
+        cards,
+        worker,
     } = context;
     let weak = window.as_weak();
     let flyout_window = flyout.as_weak();
     let settings_state = Rc::clone(state);
+    let close_settings = Rc::clone(settings);
+    let close_hotkeys = Rc::clone(hotkeys);
     window.on_close_requested(move || {
         if let Some(window) = weak.upgrade() {
+            resume_hotkeys(
+                &close_settings.borrow().config,
+                &close_hotkeys,
+                &settings_state,
+            );
             hide_settings_window(&window, &settings_state);
         }
     });
@@ -1847,6 +1995,296 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
 
     window.on_open_url(move |url| {
         open_in_browser(url.as_str());
+    });
+
+    // The master switch follows the same feature flag as the Features page.
+    let toggle_settings = Rc::clone(settings);
+    let toggle_hotkeys = Rc::clone(hotkeys);
+    let toggle_tray = Rc::clone(tray);
+    let toggle_auto = Rc::clone(auto);
+    let toggle_state = Rc::clone(state);
+    let toggle_window = window.as_weak();
+    window.on_hotkeys_toggled(move |enabled| {
+        set_feature(
+            Feature::Hotkeys,
+            enabled,
+            &toggle_settings,
+            &toggle_hotkeys,
+            &toggle_tray,
+            &toggle_auto,
+        );
+        if let Some(window) = toggle_window.upgrade() {
+            sync_feature_switches(&window, &toggle_settings.borrow(), &toggle_state);
+        }
+    });
+
+    let start_settings = Rc::clone(settings);
+    let start_hotkeys = Rc::clone(hotkeys);
+    let start_state = Rc::clone(state);
+    window.on_hotkey_capture_started(move |action| {
+        let Some(action) = HotkeyAction::from_index(action) else {
+            return;
+        };
+        start_state.hotkey_capture.set(Some(action));
+        set_hotkey_error(&start_state, action, None);
+
+        // Unregister while capturing, so pressing a combination that Lumenix
+        // already owns still reaches the window and can be checked.
+        let config = start_settings.borrow().config.hotkeys.clone();
+        let _ = start_hotkeys.borrow_mut().set_enabled(&config, false);
+    });
+
+    let cancel_settings = Rc::clone(settings);
+    let cancel_hotkeys = Rc::clone(hotkeys);
+    let cancel_state = Rc::clone(state);
+    window.on_hotkey_capture_cancelled(move || {
+        resume_hotkeys(
+            &cancel_settings.borrow().config,
+            &cancel_hotkeys,
+            &cancel_state,
+        );
+    });
+
+    let captured_settings = Rc::clone(settings);
+    let captured_hotkeys = Rc::clone(hotkeys);
+    let captured_state = Rc::clone(state);
+    window.on_hotkey_captured(move |action, text, ctrl, shift, alt, win| {
+        resume_hotkeys(
+            &captured_settings.borrow().config,
+            &captured_hotkeys,
+            &captured_state,
+        );
+        let Some(action) = HotkeyAction::from_index(action) else {
+            return;
+        };
+        let modifiers = hotkeys::CaptureModifiers {
+            ctrl,
+            shift,
+            alt,
+            win,
+        };
+        let result = hotkeys::capture_chord(text.as_str(), modifiers).and_then(|chord| {
+            change_hotkey(
+                action,
+                Some(chord),
+                &captured_settings,
+                &captured_hotkeys,
+                &captured_state,
+            )
+        });
+        set_hotkey_error(&captured_state, action, result.err());
+    });
+
+    let clear_settings = Rc::clone(settings);
+    let clear_hotkeys = Rc::clone(hotkeys);
+    let clear_state = Rc::clone(state);
+    window.on_hotkey_cleared(move |action| {
+        let Some(action) = HotkeyAction::from_index(action) else {
+            return;
+        };
+        let result = change_hotkey(action, None, &clear_settings, &clear_hotkeys, &clear_state);
+        set_hotkey_error(&clear_state, action, result.err());
+    });
+
+    let reset_settings = Rc::clone(settings);
+    let reset_hotkeys = Rc::clone(hotkeys);
+    let reset_state = Rc::clone(state);
+    window.on_hotkey_reset(move |action| {
+        let Some(action) = HotkeyAction::from_index(action) else {
+            return;
+        };
+        let result = default_chord(action)
+            .ok_or_else(|| "The default key is not valid".to_owned())
+            .and_then(|chord| {
+                change_hotkey(
+                    action,
+                    Some(chord),
+                    &reset_settings,
+                    &reset_hotkeys,
+                    &reset_state,
+                )
+            });
+        set_hotkey_error(&reset_state, action, result.err());
+    });
+
+    let apply_flyout = flyout.as_weak();
+    let apply_window = window.as_weak();
+    let apply_model = Rc::clone(model);
+    let apply_cards = Rc::clone(cards);
+    let apply_settings = Rc::clone(settings);
+    let apply_worker = Rc::clone(worker);
+    let apply_tray = Rc::clone(tray);
+    let apply_auto = Rc::clone(auto);
+    window.on_profile_apply(move |index| {
+        let Some(flyout) = apply_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let settings_window = apply_window.upgrade();
+        pause_auto_for_manual_change(
+            &flyout,
+            settings_window.as_ref(),
+            &apply_settings,
+            &apply_auto,
+        );
+        apply_profile(
+            index,
+            &ApplyContext {
+                window: &flyout,
+                model: &apply_model,
+                cards: &apply_cards,
+                settings: &apply_settings,
+                worker: &apply_worker,
+                tray: &apply_tray,
+                auto: &apply_auto,
+            },
+        );
+    });
+
+    let save_flyout = flyout.as_weak();
+    let save_window = window.as_weak();
+    let save_cards = Rc::clone(cards);
+    let save_settings = Rc::clone(settings);
+    let save_tray = Rc::clone(tray);
+    let save_state = Rc::clone(state);
+    window.on_profile_save(move |name, include_colour, overwrite| {
+        let Some(flyout) = save_flyout.upgrade() else {
+            return;
+        };
+        let result = {
+            let cards = save_cards.borrow();
+            let mut settings = save_settings.borrow_mut();
+            save_profile(
+                &mut settings.config,
+                &cards.states,
+                name.as_str(),
+                include_colour,
+                overwrite,
+            )
+        };
+
+        match result {
+            Ok(name) => {
+                save_settings.borrow_mut().set_active_profile(Some(name));
+                save_settings.borrow_mut().save_now();
+                *save_state.profile_error.borrow_mut() = None;
+                save_state.profile_save_confirm.set(false);
+                if let Some(window) = save_window.upgrade() {
+                    window.set_profile_panel(0);
+                    window.set_profile_name("".into());
+                    window.set_profile_include_colour(false);
+                }
+                sync_profiles(&flyout, &save_settings, &save_tray);
+            }
+            Err(NameError::Duplicate) if !overwrite => {
+                *save_state.profile_error.borrow_mut() = None;
+                save_state.profile_save_confirm.set(true);
+            }
+            Err(error) => {
+                *save_state.profile_error.borrow_mut() = Some(sentence_case(&error.to_string()));
+                save_state.profile_save_confirm.set(false);
+            }
+        }
+    });
+
+    let rename_flyout = flyout.as_weak();
+    let rename_window = window.as_weak();
+    let rename_settings = Rc::clone(settings);
+    let rename_tray = Rc::clone(tray);
+    let rename_state = Rc::clone(state);
+    window.on_profile_rename(move |index, name| {
+        let Some(flyout) = rename_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let result = {
+            let mut settings = rename_settings.borrow_mut();
+            rename_profile_index(&mut settings.config, index, name.as_str())
+        };
+
+        match result {
+            Ok(()) => {
+                rename_settings.borrow_mut().save_now();
+                *rename_state.profile_error.borrow_mut() = None;
+                rename_state.profile_save_confirm.set(false);
+                if let Some(window) = rename_window.upgrade() {
+                    window.set_profile_panel(0);
+                    window.set_profile_name("".into());
+                }
+                sync_profiles(&flyout, &rename_settings, &rename_tray);
+            }
+            Err(error) => {
+                *rename_state.profile_error.borrow_mut() = Some(sentence_case(&error.to_string()));
+            }
+        }
+    });
+
+    let delete_flyout = flyout.as_weak();
+    let delete_window = window.as_weak();
+    let delete_settings = Rc::clone(settings);
+    let delete_tray = Rc::clone(tray);
+    let delete_state = Rc::clone(state);
+    window.on_profile_delete(move |index| {
+        let Some(flyout) = delete_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let removed = {
+            let mut settings = delete_settings.borrow_mut();
+            delete_profile_index(&mut settings.config, index)
+        };
+
+        if removed {
+            delete_settings.borrow_mut().save_now();
+            *delete_state.profile_error.borrow_mut() = None;
+            delete_state.profile_save_confirm.set(false);
+            if let Some(window) = delete_window.upgrade() {
+                window.set_profile_panel(0);
+                window.set_profile_name("".into());
+            }
+            sync_profiles(&flyout, &delete_settings, &delete_tray);
+        } else {
+            *delete_state.profile_error.borrow_mut() =
+                Some(sentence_case(&NameError::NotFound.to_string()));
+        }
+    });
+
+    let move_flyout = flyout.as_weak();
+    let move_settings = Rc::clone(settings);
+    let move_tray = Rc::clone(tray);
+    window.on_profile_move(move |index, delta| {
+        let Some(flyout) = move_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let moved = {
+            let mut settings = move_settings.borrow_mut();
+            profiles::move_profile(&mut settings.config.profiles, index, delta)
+        };
+        if moved.is_some() {
+            move_settings.borrow_mut().save_now();
+            sync_profiles(&flyout, &move_settings, &move_tray);
+        }
+    });
+
+    let open_state = Rc::clone(state);
+    window.on_profile_panel_opened(move || {
+        *open_state.profile_error.borrow_mut() = None;
+        open_state.profile_save_confirm.set(false);
+    });
+
+    let closed_state = Rc::clone(state);
+    window.on_profile_panel_closed(move || {
+        *closed_state.profile_error.borrow_mut() = None;
+        closed_state.profile_save_confirm.set(false);
     });
 
     let feature_settings = Rc::clone(settings);
@@ -2082,6 +2520,110 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             );
         }
     });
+}
+/// The default key for an action, parsed.
+fn default_chord(action: HotkeyAction) -> Option<KeyChord> {
+    KeyChord::parse(action.default_text()).ok().flatten()
+}
+
+/// Store or clear the error line for one hotkey row.
+fn set_hotkey_error(state: &SettingsState, action: HotkeyAction, error: Option<String>) {
+    let Some(index) = HotkeyAction::ALL
+        .iter()
+        .position(|candidate| *candidate == action)
+    else {
+        return;
+    };
+    if let Some(slot) = state.hotkey_errors.borrow_mut().get_mut(index) {
+        *slot = error;
+    }
+}
+
+/// Change one hotkey, re-registering it at once and saving the config.
+///
+/// A refused or duplicate key leaves the old one in place and returns the
+/// reason for the row.
+fn change_hotkey(
+    action: HotkeyAction,
+    chord: Option<KeyChord>,
+    settings: &RefCell<Settings>,
+    hotkeys: &RefCell<Hotkeys>,
+    state: &SettingsState,
+) -> Result<(), String> {
+    resume_hotkeys(&settings.borrow().config, hotkeys, state);
+
+    let enabled = {
+        let settings = settings.borrow();
+        if let Some(chord) = chord
+            && let Some(other) = hotkeys::conflict(&settings.config.hotkeys, action, chord)
+        {
+            return Err(format!(
+                "{} already uses {}. Choose another combination.",
+                other.title(),
+                chord
+            ));
+        }
+        features::is_enabled(&settings.config, Feature::Hotkeys)
+    };
+
+    hotkeys.borrow_mut().set_action(action, chord, enabled)?;
+    {
+        let mut settings = settings.borrow_mut();
+        action.set_text(
+            &mut settings.config.hotkeys,
+            &chord.map(|chord| chord.to_string()).unwrap_or_default(),
+        );
+        settings.save_now();
+    }
+    Ok(())
+}
+
+/// Rename the profile at `index` and keep the active name in step.
+fn rename_profile_index(
+    config: &mut Config,
+    index: usize,
+    new_name: &str,
+) -> Result<(), NameError> {
+    let old_name = config
+        .profiles
+        .get(index)
+        .map(|profile| profile.name.clone())
+        .ok_or(NameError::NotFound)?;
+    profiles::rename_at(&mut config.profiles, index, new_name)?;
+    let new_name = config
+        .profiles
+        .get(index)
+        .map(|profile| profile.name.clone())
+        .ok_or(NameError::NotFound)?;
+    if config
+        .settings
+        .active_profile
+        .as_deref()
+        .is_some_and(|active| same_profile_name(active, &old_name))
+    {
+        config.settings.active_profile = Some(new_name);
+    }
+    Ok(())
+}
+
+/// Delete the profile at `index`, clearing it as active when it was.
+fn delete_profile_index(config: &mut Config, index: usize) -> bool {
+    let Some(name) = config
+        .profiles
+        .get(index)
+        .map(|profile| profile.name.clone())
+    else {
+        return false;
+    };
+    if config
+        .settings
+        .active_profile
+        .as_deref()
+        .is_some_and(|active| same_profile_name(active, &name))
+    {
+        config.settings.active_profile = None;
+    }
+    profiles::remove_at(&mut config.profiles, index).is_some()
 }
 
 /// Wire every flyout callback to a command for the worker thread.
@@ -3825,6 +4367,84 @@ mod tests {
         );
         assert_eq!(config.settings.active_profile, None);
         assert!(!delete_active_profile(&mut config));
+    }
+
+    #[test]
+    fn settings_rename_any_profile_and_keep_the_active_name() {
+        let mut config = Config {
+            profiles: vec![
+                profile("Day", false, MonitorValues::default()),
+                profile("Night", false, MonitorValues::default()),
+                profile("Movie", true, MonitorValues::default()),
+            ],
+            ..Config::default()
+        };
+        config.settings.active_profile = Some("night".into());
+
+        // Renaming another profile leaves the active name alone.
+        assert!(rename_profile_index(&mut config, 0, "Morning").is_ok());
+        assert_eq!(config.settings.active_profile.as_deref(), Some("night"));
+        assert_eq!(config.profiles[0].name, "Morning");
+
+        // Renaming the active profile (ignoring case) updates it.
+        assert!(rename_profile_index(&mut config, 1, "Evening").is_ok());
+        assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
+        assert_eq!(config.profiles[1].name, "Evening");
+
+        assert_eq!(
+            rename_profile_index(&mut config, 2, "morning"),
+            Err(NameError::Duplicate)
+        );
+        assert_eq!(
+            rename_profile_index(&mut config, 9, "Missing"),
+            Err(NameError::NotFound)
+        );
+        assert_eq!(config.profiles[2].name, "Movie");
+    }
+
+    #[test]
+    fn settings_delete_any_profile_and_clear_it_as_active() {
+        let mut config = Config {
+            profiles: vec![
+                profile("Day", false, MonitorValues::default()),
+                profile("Night", false, MonitorValues::default()),
+            ],
+            ..Config::default()
+        };
+        config.settings.active_profile = Some("Night".into());
+
+        assert!(delete_profile_index(&mut config, 0));
+        assert_eq!(config.settings.active_profile.as_deref(), Some("Night"));
+        assert_eq!(config.profiles.len(), 1);
+
+        // "Night" is now the first profile.
+        assert!(delete_profile_index(&mut config, 0));
+        assert_eq!(config.settings.active_profile, None);
+        assert!(config.profiles.is_empty());
+        assert!(!delete_profile_index(&mut config, 0));
+    }
+
+    #[test]
+    fn the_default_hotkeys_parse_and_errors_are_kept_per_row() {
+        for action in HotkeyAction::ALL {
+            assert!(default_chord(action).is_some(), "{action:?}");
+        }
+
+        let state = SettingsState::default();
+        set_hotkey_error(
+            &state,
+            HotkeyAction::BrightnessDown,
+            Some("Another app uses it".into()),
+        );
+        {
+            let errors = state.hotkey_errors.borrow();
+            assert!(errors[0].is_none());
+            assert_eq!(errors[1].as_deref(), Some("Another app uses it"));
+            assert!(errors[2].is_none());
+        }
+
+        set_hotkey_error(&state, HotkeyAction::BrightnessDown, None);
+        assert!(state.hotkey_errors.borrow()[1].is_none());
     }
 
     #[test]

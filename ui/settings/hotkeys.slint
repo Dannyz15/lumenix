@@ -1,8 +1,392 @@
-// Settings → Hotkeys. Filled in by the hotkeys settings issue.
+// Settings → Hotkeys: change, clear or reset the global shortcut keys.
+//
+// Capturing happens in the window: the key box takes focus and the next key
+// combination is sent to Rust, which checks it and re-registers the keys. While
+// a capture is running, Rust unregisters the global keys so a combination that
+// is already in use can be pressed again.
 
-import { PlaceholderPage } from "components.slint";
+import { Palette } from "std-widgets.slint";
 
-export component HotkeysPage inherits PlaceholderPage {
-    title: "Hotkeys";
-    description: "Change the keys that control brightness and profiles.";
+import { Theme } from "../theme.slint";
+import {
+    PageHeader,
+    SectionHeader,
+    SettingRow,
+    SettingsCard,
+    SettingsDivider,
+    ToggleRow,
+} from "components.slint";
+
+// One row of the Hotkeys page. `keys` is e.g. "Ctrl+Alt+Up" or "Off".
+export struct HotkeyRowData {
+    title: string,
+    keys: string,
+    error: string,
+}
+
+// A compact text button used for Clear and Reset.
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: max(24px, label-text.preferred-width + 14px);
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? transparent
+        : (touch.has-hover ? Theme.hover : (focus-scope.has-focus ? Theme.accent-soft : transparent));
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    label-text := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        color: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && root.enabled) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// A small remove button. The X is drawn as a path, so it never depends on a
+// font glyph that may be missing.
+component ClearButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? transparent
+        : (touch.has-hover ? Theme.hover : (focus-scope.has-focus ? Theme.accent-soft : transparent));
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        commands: "M 2.5 2.5 L 9.5 9.5 M 9.5 2.5 L 2.5 9.5";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && root.enabled) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One action: its title, the current keys in a box, and Clear / Reset.
+component HotkeyRow inherits SettingRow {
+    in property <int> index;
+    in property <string> row-title;
+    in property <string> row-keys;
+    in property <string> row-error;
+    in property <bool> row-enabled: true;
+    in property <bool> row-capturing: false;
+
+    callback edit;
+    callback clear;
+    callback reset;
+    callback cancel;
+    callback captured(action: int, text: string, ctrl: bool, shift: bool, alt: bool, win: bool);
+
+    title: root.row-title;
+    description: root.row-error != ""
+        ? root.row-error
+        : "Click the key box and press the new combination.";
+    description-error: root.row-error != "";
+
+    // Give the capture scope the keyboard as soon as this row starts capturing.
+    changed row-capturing => {
+        if (root.row-capturing) {
+            capture-scope.focus();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: center;
+
+        key-box := Rectangle {
+            width: 150px;
+            height: 28px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: root.row-capturing ? Theme.accent : Theme.card-stroke;
+            background: root.row-capturing
+                ? Theme.accent-soft
+                : (key-touch.has-hover && root.row-enabled ? Theme.hover : transparent);
+
+            accessible-role: button;
+            accessible-label: "Change the shortcut for " + root.row-title;
+            accessible-enabled: root.row-enabled;
+            accessible-action-default => {
+                if (root.row-enabled) {
+                    root.edit();
+                }
+            }
+            forward-focus: key-focus;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.row-capturing ? "Press the new keys…" : root.row-keys;
+                font-size: 12px;
+                color: root.row-enabled
+                    ? (root.row-capturing ? Theme.accent-text : Palette.foreground)
+                    : Theme.disabled-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            key-touch := TouchArea {
+                enabled: root.row-enabled;
+                mouse-cursor: pointer;
+                clicked => { root.edit(); }
+            }
+
+            key-focus := FocusScope {
+                x: 0;
+                y: 0;
+                width: 0;
+                height: 0;
+                enabled: root.row-enabled;
+
+                key-pressed(event) => {
+                    if (event.text == Key.Space || event.text == Key.Return) {
+                        root.edit();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            // Invisible but focused while capturing. Slint reports special keys
+            // as private-use characters; Rust turns them into the names the
+            // settings file uses.
+            capture-scope := FocusScope {
+                x: 0;
+                y: 0;
+                width: 0;
+                height: 0;
+
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.cancel();
+                        return accept;
+                    }
+                    // A modifier on its own is not a key yet. Keep waiting.
+                    if (event.text == Key.Shift
+                        || event.text == Key.ShiftR
+                        || event.text == Key.Control
+                        || event.text == Key.ControlR
+                        || event.text == Key.Alt
+                        || event.text == Key.AltGr
+                        || event.text == Key.Meta
+                        || event.text == Key.MetaR) {
+                        return accept;
+                    }
+                    root.captured(
+                        root.index,
+                        event.text,
+                        event.modifiers.control,
+                        event.modifiers.shift,
+                        event.modifiers.alt,
+                        event.modifiers.meta
+                    );
+                    return accept;
+                }
+            }
+
+            if (key-focus.has-focus && root.row-enabled && !root.row-capturing) : Rectangle {
+                border-width: 2px;
+                border-color: Theme.accent;
+                border-radius: 4px;
+                background: transparent;
+            }
+        }
+
+        ClearButton {
+            label: "Clear the shortcut for " + root.row-title;
+            enabled: root.row-enabled;
+            clicked => {
+                root.cancel();
+                root.clear();
+            }
+        }
+
+        SmallButton {
+            text: "Reset";
+            label: "Reset " + root.row-title + " to its default shortcut";
+            enabled: root.row-enabled;
+            clicked => {
+                root.cancel();
+                root.reset();
+            }
+        }
+    }
+}
+
+export component HotkeysPage inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <[HotkeyRowData]> rows: [];
+
+    // The row that is waiting for keys, or -1.
+    in-out property <int> capturing: -1;
+
+    callback toggled(checked: bool);
+    callback capture-started(action: int);
+    callback capture-cancelled;
+    callback captured(action: int, text: string, ctrl: bool, shift: bool, alt: bool, win: bool);
+    callback cleared(action: int);
+    callback reset(action: int);
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Hotkeys";
+        description: "Control brightness and profiles from any app.";
+    }
+
+    SectionHeader { text: "Global hotkeys"; }
+
+    SettingsCard {
+        ToggleRow {
+            title: "Use global hotkeys";
+            description: "Work while Lumenix is in the tray. The key choices stay saved when this is off.";
+            checked: root.enabled;
+            toggled(checked) => {
+                if (root.capturing >= 0) {
+                    root.capturing = -1;
+                    root.capture-cancelled();
+                }
+                root.toggled(checked);
+            }
+        }
+
+        for row[index] in root.rows : VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 0;
+
+            SettingsDivider { }
+
+            HotkeyRow {
+                index: index;
+                row-title: row.title;
+                row-keys: row.keys;
+                row-error: row.error;
+                row-enabled: root.enabled;
+                row-capturing: root.capturing == index;
+
+                edit => {
+                    root.capturing = index;
+                    root.capture-started(index);
+                }
+                clear => { root.cleared(index); }
+                reset => { root.reset(index); }
+                cancel => {
+                    if (root.capturing == index) {
+                        root.capturing = -1;
+                        root.capture-cancelled();
+                    }
+                }
+                captured(action, text, ctrl, shift, alt, win) => {
+                    root.capturing = -1;
+                    root.captured(action, text, ctrl, shift, alt, win);
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Click a key box and press the new combination. It must include Ctrl, Alt or Win. Esc cancels. If Windows refuses a key because another app uses it, the old key stays.";
+        font-size: 11px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
 }

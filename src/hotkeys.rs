@@ -29,12 +29,57 @@ pub enum HotkeyAction {
 }
 
 impl HotkeyAction {
+    /// Every action, in the order Settings → Hotkeys lists them.
+    pub const ALL: [Self; 3] = [Self::BrightnessUp, Self::BrightnessDown, Self::NextProfile];
+
+    /// The action at an index from the Settings window.
+    pub fn from_index(index: i32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+
     /// A short name for problem reports.
-    fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::BrightnessUp => "brightness up",
             Self::BrightnessDown => "brightness down",
             Self::NextProfile => "next profile",
+        }
+    }
+
+    /// The title shown in Settings → Hotkeys.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::BrightnessUp => "Brightness up",
+            Self::BrightnessDown => "Brightness down",
+            Self::NextProfile => "Next profile",
+        }
+    }
+
+    /// The key string for this action in the settings file.
+    pub fn text(self, config: &HotkeyConfig) -> &str {
+        match self {
+            Self::BrightnessUp => &config.brightness_up,
+            Self::BrightnessDown => &config.brightness_down,
+            Self::NextProfile => &config.next_profile,
+        }
+    }
+
+    /// Store a key string for this action. An empty string turns it off.
+    pub fn set_text(self, config: &mut HotkeyConfig, text: &str) {
+        let slot = match self {
+            Self::BrightnessUp => &mut config.brightness_up,
+            Self::BrightnessDown => &mut config.brightness_down,
+            Self::NextProfile => &mut config.next_profile,
+        };
+        *slot = text.to_owned();
+    }
+
+    /// The key this action uses with default settings.
+    pub const fn default_text(self) -> &'static str {
+        match self {
+            Self::BrightnessUp => "Ctrl+Alt+Up",
+            Self::BrightnessDown => "Ctrl+Alt+Down",
+            Self::NextProfile => "Ctrl+Alt+P",
         }
     }
 }
@@ -50,14 +95,8 @@ fn plan(config: &HotkeyConfig, enabled: bool) -> (Vec<(KeyChord, HotkeyAction)>,
 
     let mut keys = Vec::new();
     let mut problems = Vec::new();
-    for (action, text) in [
-        (HotkeyAction::BrightnessUp, config.brightness_up.as_str()),
-        (
-            HotkeyAction::BrightnessDown,
-            config.brightness_down.as_str(),
-        ),
-        (HotkeyAction::NextProfile, config.next_profile.as_str()),
-    ] {
+    for action in HotkeyAction::ALL {
+        let text = action.text(config);
         match KeyChord::parse(text) {
             Ok(Some(chord)) => keys.push((chord, action)),
             Ok(None) => {}
@@ -232,6 +271,122 @@ impl fmt::Display for Key {
     }
 }
 
+/// The modifiers reported with a key press in Settings → Hotkeys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureModifiers {
+    /// Ctrl is held.
+    pub ctrl: bool,
+    /// Shift is held.
+    pub shift: bool,
+    /// Alt is held.
+    pub alt: bool,
+    /// Win is held.
+    pub win: bool,
+}
+
+/// Turn a key press from Settings → Hotkeys into a saved chord.
+///
+/// `text` is what Slint reports for the key: a letter, a digit, or the
+/// private-use character for a named key such as PageUp. The hotkey must
+/// include Ctrl, Alt or Win, so a plain letter can't take over typing
+/// everywhere. Keys outside the supported list are refused with a message the
+/// page shows under the row.
+pub fn capture_chord(text: &str, modifiers: CaptureModifiers) -> Result<KeyChord, String> {
+    let text = capture_key_text(text, modifiers.ctrl)?;
+    if !(modifiers.ctrl || modifiers.alt || modifiers.win) {
+        return Err("A global hotkey must include Ctrl, Alt or Win".to_owned());
+    }
+    let key = Key::parse(&text).map_err(|_| unsupported_key())?;
+    Ok(KeyChord {
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        win: modifiers.win,
+        alt: modifiers.alt,
+        key,
+    })
+}
+
+/// The text of the key in a Slint key event, with named keys spelled the way
+/// [`KeyChord::parse`] understands them.
+fn capture_key_text(text: &str, ctrl: bool) -> Result<String, String> {
+    if let Some(name) = named_key(text) {
+        return Ok(name);
+    }
+
+    let mut characters = text.chars();
+    let (Some(character), None) = (characters.next(), characters.next()) else {
+        // A name such as PageUp or F5 arrives as text in tests; `Key::parse`
+        // checks whether it is one we support.
+        return Ok(text.to_owned());
+    };
+
+    if character.is_ascii_control() {
+        // Windows reports Ctrl+letter as the matching control character when
+        // it can't provide the letter itself.
+        if !ctrl {
+            return Err(unsupported_key());
+        }
+        let code = character as u32;
+        if (1..=26).contains(&code) && !matches!(code, 8 | 9 | 10 | 13) {
+            let offset = u8::try_from(code - 1).map_err(|_| unsupported_key())?;
+            let letter = char::from(b'A'.saturating_add(offset));
+            return Ok(letter.to_string());
+        }
+        return Err(unsupported_key());
+    }
+
+    Ok(character.to_string())
+}
+
+/// The key name for one of Slint's private-use named-key characters.
+fn named_key(text: &str) -> Option<String> {
+    let mut characters = text.chars();
+    let (Some(character), None) = (characters.next(), characters.next()) else {
+        return None;
+    };
+    let name = match character {
+        '\u{F700}' => "Up",
+        '\u{F701}' => "Down",
+        '\u{F702}' => "Left",
+        '\u{F703}' => "Right",
+        '\u{F72C}' => "PageUp",
+        '\u{F72D}' => "PageDown",
+        '\u{F704}'..='\u{F71B}' => {
+            let number = character as u32 - 0xF704 + 1;
+            return Some(format!("F{number}"));
+        }
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// The message shown under a row when its key can't be a global hotkey.
+fn unsupported_key() -> String {
+    "That key can't be used. Use A-Z, 0-9, F1-F24, the arrow keys, PageUp or PageDown.".to_owned()
+}
+
+/// The text shown for a configured key: canonical when valid, `Off` when empty.
+pub fn display_text(text: &str) -> String {
+    match KeyChord::parse(text) {
+        Ok(Some(chord)) => chord.to_string(),
+        Ok(None) => "Off".to_owned(),
+        Err(_) => text.trim().to_owned(),
+    }
+}
+
+/// The other action already using `chord`, if any.
+///
+/// Actions whose key is off or invalid don't conflict with anything.
+pub fn conflict(
+    config: &HotkeyConfig,
+    action: HotkeyAction,
+    chord: KeyChord,
+) -> Option<HotkeyAction> {
+    HotkeyAction::ALL.into_iter().find(|other| {
+        *other != action && KeyChord::parse(other.text(config)).ok().flatten() == Some(chord)
+    })
+}
+
 #[cfg(windows)]
 pub use imp::Hotkeys;
 
@@ -290,6 +445,64 @@ mod imp {
             self.unregister_all();
             self.config = config.clone();
             if enabled { self.bind() } else { Vec::new() }
+        }
+
+        /// Change one action's keys and register the new key at once.
+        ///
+        /// The other actions keep their keys. When Windows refuses the new key,
+        /// the old binding is put back and the reason is returned, so the
+        /// Settings page can show it and keep the old key in the config.
+        ///
+        /// A disabled feature only records the new keys; they are registered
+        /// when the feature is turned back on.
+        pub fn set_action(
+            &mut self,
+            action: HotkeyAction,
+            chord: Option<KeyChord>,
+            enabled: bool,
+        ) -> Result<(), String> {
+            let mut config = self.config.clone();
+            let text = chord.map(|chord| chord.to_string()).unwrap_or_default();
+            action.set_text(&mut config, &text);
+
+            if !enabled {
+                self.config = config;
+                return Ok(());
+            }
+            let Some(manager) = self._manager.as_ref() else {
+                return Err("global hotkeys are not available".to_owned());
+            };
+
+            let previous = self
+                .bindings
+                .iter()
+                .position(|(_, bound)| *bound == action)
+                .map(|index| self.bindings.remove(index));
+            if let Some((hotkey, _)) = previous {
+                let _ = manager.unregister(hotkey);
+            }
+
+            let Some(chord) = chord else {
+                self.config = config;
+                return Ok(());
+            };
+            let Some(hotkey) = to_hotkey(chord) else {
+                restore_binding(manager, &mut self.bindings, previous, action);
+                return Err(format!("`{chord}` is not supported on this keyboard"));
+            };
+            match manager.register(hotkey) {
+                Ok(()) => {
+                    self.bindings.push((hotkey, action));
+                    self.config = config;
+                    Ok(())
+                }
+                Err(error) => {
+                    restore_binding(manager, &mut self.bindings, previous, action);
+                    Err(format!(
+                        "Windows won't allow {chord}. Another app may already use it ({error})"
+                    ))
+                }
+            }
         }
 
         /// Register every key in `self.config` and return the problems.
@@ -354,6 +567,20 @@ mod imp {
         Some(HotKey::new(modifiers(chord), key_code(chord.key)?))
     }
 
+    /// Put the binding that was removed before a refused change back.
+    fn restore_binding(
+        manager: &GlobalHotKeyManager,
+        bindings: &mut Vec<(HotKey, HotkeyAction)>,
+        previous: Option<(HotKey, HotkeyAction)>,
+        action: HotkeyAction,
+    ) {
+        if let Some((hotkey, _)) = previous
+            && manager.register(hotkey).is_ok()
+        {
+            bindings.push((hotkey, action));
+        }
+    }
+
     /// Convert the modifier flags into the crate's modifier bits.
     fn modifiers(chord: KeyChord) -> Option<Modifiers> {
         let mut modifiers = Modifiers::empty();
@@ -407,6 +634,17 @@ mod stub {
         /// There is nothing to unregister or register again.
         pub fn set_enabled(&mut self, _config: &HotkeyConfig, _enabled: bool) -> Vec<String> {
             Vec::new()
+        }
+
+        /// Hotkeys are not registered outside Windows, so only the caller's
+        /// config changes.
+        pub fn set_action(
+            &mut self,
+            _action: super::HotkeyAction,
+            _chord: Option<super::KeyChord>,
+            _enabled: bool,
+        ) -> Result<(), String> {
+            Ok(())
         }
 
         /// There are no hotkey events to poll.
@@ -505,6 +743,203 @@ mod tests {
                 "`{text}` should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn actions_read_and_write_their_own_config_field() {
+        let mut config = HotkeyConfig::default();
+
+        for action in HotkeyAction::ALL {
+            assert_eq!(action.text(&config), action.default_text());
+            assert_eq!(
+                KeyChord::parse(action.text(&config)),
+                Ok(Some(parse(action.default_text())))
+            );
+        }
+
+        HotkeyAction::BrightnessUp.set_text(&mut config, "Ctrl+Shift+F9");
+        assert_eq!(config.brightness_up, "Ctrl+Shift+F9");
+        assert_eq!(config.brightness_down, "Ctrl+Alt+Down");
+        assert_eq!(config.next_profile, "Ctrl+Alt+P");
+
+        HotkeyAction::NextProfile.set_text(&mut config, "");
+        assert_eq!(config.next_profile, "");
+    }
+
+    #[test]
+    fn actions_convert_from_the_page_index() {
+        assert_eq!(
+            HotkeyAction::from_index(0),
+            Some(HotkeyAction::BrightnessUp)
+        );
+        assert_eq!(
+            HotkeyAction::from_index(1),
+            Some(HotkeyAction::BrightnessDown)
+        );
+        assert_eq!(HotkeyAction::from_index(2), Some(HotkeyAction::NextProfile));
+        assert_eq!(HotkeyAction::from_index(-1), None);
+        assert_eq!(HotkeyAction::from_index(3), None);
+    }
+
+    #[test]
+    fn captures_letters_digits_and_named_keys() {
+        let ctrl_alt = CaptureModifiers {
+            ctrl: true,
+            alt: true,
+            ..CaptureModifiers::default()
+        };
+
+        assert_eq!(capture_chord("p", ctrl_alt), Ok(parse("Ctrl+Alt+P")));
+        assert_eq!(capture_chord("P", ctrl_alt), Ok(parse("Ctrl+Alt+P")));
+        assert_eq!(capture_chord("5", ctrl_alt), Ok(parse("Ctrl+Alt+5")));
+        assert_eq!(
+            capture_chord("\u{F72C}", ctrl_alt),
+            Ok(parse("Ctrl+Alt+PageUp"))
+        );
+        assert_eq!(
+            capture_chord("\u{F700}", ctrl_alt),
+            Ok(parse("Ctrl+Alt+Up"))
+        );
+        assert_eq!(
+            capture_chord("\u{F704}", ctrl_alt),
+            Ok(parse("Ctrl+Alt+F1"))
+        );
+        assert_eq!(
+            capture_chord(
+                "\u{F71B}",
+                CaptureModifiers {
+                    ctrl: true,
+                    ..CaptureModifiers::default()
+                }
+            ),
+            Ok(parse("Ctrl+F24"))
+        );
+    }
+
+    #[test]
+    fn captures_keep_every_modifier_and_use_the_display_order() {
+        let chord = parse("Alt+Win+Shift+Ctrl+A");
+
+        assert_eq!(
+            capture_chord(
+                "a",
+                CaptureModifiers {
+                    ctrl: true,
+                    shift: true,
+                    alt: true,
+                    win: true,
+                }
+            ),
+            Ok(chord)
+        );
+        assert_eq!(chord.to_string(), "Ctrl+Shift+Win+Alt+A");
+    }
+
+    #[test]
+    fn captures_need_ctrl_alt_or_win() {
+        assert_eq!(
+            capture_chord("a", CaptureModifiers::default()),
+            Err("A global hotkey must include Ctrl, Alt or Win".to_owned())
+        );
+        assert_eq!(
+            capture_chord(
+                "a",
+                CaptureModifiers {
+                    shift: true,
+                    ..CaptureModifiers::default()
+                }
+            ),
+            Err("A global hotkey must include Ctrl, Alt or Win".to_owned())
+        );
+
+        assert!(
+            capture_chord(
+                "a",
+                CaptureModifiers {
+                    alt: true,
+                    ..CaptureModifiers::default()
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            capture_chord(
+                "a",
+                CaptureModifiers {
+                    win: true,
+                    ..CaptureModifiers::default()
+                }
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn captures_reject_keys_that_are_not_supported() {
+        let ctrl = CaptureModifiers {
+            ctrl: true,
+            ..CaptureModifiers::default()
+        };
+
+        for text in [" ", "\u{1b}", "\u{8}", "\t", "\n", "\r", "é", "Player"] {
+            assert!(
+                capture_chord(text, ctrl).is_err(),
+                "`{text}` should not be usable as a hotkey"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_character_from_ctrl_letter_becomes_the_letter() {
+        // Windows can report Ctrl+P as the control character U+0010.
+        assert_eq!(
+            capture_chord(
+                "\u{10}",
+                CaptureModifiers {
+                    ctrl: true,
+                    ..CaptureModifiers::default()
+                }
+            ),
+            Ok(parse("Ctrl+P"))
+        );
+        assert_eq!(
+            capture_chord("\u{10}", CaptureModifiers::default()),
+            Err(unsupported_key())
+        );
+    }
+
+    #[test]
+    fn display_text_canonicalises_off_and_invalid_values() {
+        assert_eq!(display_text("ctrl+alt+up"), "Ctrl+Alt+Up");
+        assert_eq!(display_text(""), "Off");
+        assert_eq!(display_text("   "), "Off");
+        assert_eq!(display_text("Hyper+A"), "Hyper+A");
+    }
+
+    #[test]
+    fn conflicts_name_the_other_action_using_the_same_keys() {
+        let config = HotkeyConfig::default();
+        let next = parse("Ctrl+Alt+P");
+
+        assert_eq!(
+            conflict(&config, HotkeyAction::BrightnessUp, next),
+            Some(HotkeyAction::NextProfile)
+        );
+        assert_eq!(conflict(&config, HotkeyAction::NextProfile, next), None);
+
+        let off = HotkeyConfig {
+            brightness_up: String::new(),
+            brightness_down: "Hyper+Down".to_owned(),
+            next_profile: "Ctrl+Alt+P".to_owned(),
+        };
+        assert_eq!(
+            conflict(&off, HotkeyAction::BrightnessDown, next),
+            Some(HotkeyAction::NextProfile)
+        );
+        assert_eq!(
+            conflict(&off, HotkeyAction::BrightnessUp, next),
+            Some(HotkeyAction::NextProfile)
+        );
     }
 
     #[test]

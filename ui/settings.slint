@@ -10,8 +10,8 @@ import { AboutPage } from "settings/about.slint";
 import { AutoPage, AutoPointData } from "settings/auto.slint";
 import { FeatureData, FeaturesPage } from "settings/features.slint";
 import { GeneralPage } from "settings/general.slint";
-import { HotkeysPage } from "settings/hotkeys.slint";
-import { ProfilesPage } from "settings/profiles.slint";
+import { HotkeysPage, HotkeyRowData } from "settings/hotkeys.slint";
+import { ProfilesPage, ProfileRowData } from "settings/profiles.slint";
 
 // One entry in the left navigation list.
 component NavItem inherits Rectangle {
@@ -129,6 +129,20 @@ export component SettingsWindow inherits Window {
     in property <bool> update-busy;
     in property <string> update-version;
 
+    // Hotkeys. The rows are in HotkeyAction order: brightness up, brightness
+    // down, next profile.
+    in property <bool> hotkeys-enabled;
+    in property <[HotkeyRowData]> hotkey-rows: [];
+
+    // Profiles. The panel is 0 = closed, 1 = save, 2 = rename and 3 = delete
+    // confirmation, so Rust can close it after a successful change.
+    in property <[ProfileRowData]> profile-rows: [];
+    in property <string> profile-error;
+    in property <bool> profile-save-confirm;
+    in-out property <int> profile-panel: 0;
+    in-out property <string> profile-name: "";
+    in-out property <bool> profile-include-colour: false;
+
     // Auto brightness. The mode is 0 = Sun, 1 = Schedule; the pause policy is
     // 0 = one hour, 1 = until the next change, 2 = turn auto off.
     in-out property <bool> auto-enabled: false;
@@ -163,6 +177,21 @@ export component SettingsWindow inherits Window {
     callback check-now;
     callback install-update;
     callback open-url(url: string);
+
+    callback hotkeys-toggled(checked: bool);
+    callback hotkey-capture-started(action: int);
+    callback hotkey-capture-cancelled;
+    callback hotkey-captured(action: int, text: string, ctrl: bool, shift: bool, alt: bool, win: bool);
+    callback hotkey-cleared(action: int);
+    callback hotkey-reset(action: int);
+
+    callback profile-apply(index: int);
+    callback profile-rename(index: int, name: string);
+    callback profile-delete(index: int);
+    callback profile-move(index: int, delta: int);
+    callback profile-save(name: string, include-colour: bool, overwrite: bool);
+    callback profile-panel-opened;
+    callback profile-panel-closed;
 
     callback auto-enabled-toggled(checked: bool);
     callback auto-mode-selected(mode: int);
@@ -331,8 +360,56 @@ export component SettingsWindow inherits Window {
                             install-update => { root.install-update(); }
                         }
 
-                        if (root.page == 1) : HotkeysPage { }
-                        if (root.page == 2) : ProfilesPage { }
+                        if (root.page == 1) : HotkeysPage {
+                            enabled: root.hotkeys-enabled;
+                            rows: root.hotkey-rows;
+
+                            toggled(checked) => {
+                                root.hotkeys-toggled(checked);
+                            }
+                            capture-started(action) => {
+                                root.hotkey-capture-started(action);
+                            }
+                            capture-cancelled => {
+                                root.hotkey-capture-cancelled();
+                            }
+                            captured(action, text, ctrl, shift, alt, win) => {
+                                root.hotkey-captured(action, text, ctrl, shift, alt, win);
+                            }
+                            cleared(action) => {
+                                root.hotkey-cleared(action);
+                            }
+                            reset(action) => {
+                                root.hotkey-reset(action);
+                            }
+                        }
+
+                        if (root.page == 2) : ProfilesPage {
+                            rows: root.profile-rows;
+                            error: root.profile-error;
+                            save-confirm: root.profile-save-confirm;
+                            panel <=> root.profile-panel;
+                            name <=> root.profile-name;
+                            include-colour <=> root.profile-include-colour;
+
+                            panel-opened => { root.profile-panel-opened(); }
+                            panel-closed => { root.profile-panel-closed(); }
+                            apply-profile(index) => {
+                                root.profile-apply(index);
+                            }
+                            rename-profile(index, name) => {
+                                root.profile-rename(index, name);
+                            }
+                            delete-profile(index) => {
+                                root.profile-delete(index);
+                            }
+                            move-profile(index, delta) => {
+                                root.profile-move(index, delta);
+                            }
+                            save-profile(name, include-colour, overwrite) => {
+                                root.profile-save(name, include-colour, overwrite);
+                            }
+                        }
 
                         if (root.page == 3) : AutoPage {
                             auto-enabled <=> root.auto-enabled;
