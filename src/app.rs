@@ -1231,6 +1231,13 @@ fn feature_mask(config: &Config) -> u16 {
         })
 }
 
+/// Find the feature a Features page switch identified by its stable key.
+fn feature_from_key(key: &str) -> Option<Feature> {
+    Feature::ALL
+        .into_iter()
+        .find(|feature| feature.key() == key)
+}
+
 /// Build one Features page group from the feature metadata and the config.
 fn feature_model(config: &Config, group: FeatureGroup) -> ModelRc<FeatureData> {
     let rows = Feature::ALL
@@ -1739,10 +1746,7 @@ fn connect_settings_callbacks(
     let feature_state = Rc::clone(state);
     let weak = window.as_weak();
     window.on_feature_toggled(move |key, checked| {
-        let Some(feature) = Feature::ALL
-            .into_iter()
-            .find(|feature| feature.key() == key.as_str())
-        else {
+        let Some(feature) = feature_from_key(key.as_str()) else {
             return;
         };
         if !feature.available() {
@@ -3830,6 +3834,30 @@ mod tests {
             auto_location_text(&config, &auto, Some(&location)),
             (String::new(), false)
         );
+    }
+
+    #[test]
+    fn every_features_page_key_maps_back_to_its_feature() {
+        for feature in Feature::ALL {
+            assert_eq!(
+                feature_from_key(feature.key()),
+                Some(feature),
+                "{feature:?} is not reachable from the Features page"
+            );
+        }
+    }
+
+    #[test]
+    fn the_features_page_routes_hotkeys_to_the_global_hotkeys_switch() {
+        let Some(feature) = feature_from_key(Feature::Hotkeys.key()) else {
+            panic!("the Features page should route the hotkeys row");
+        };
+
+        assert_eq!(feature, Feature::Hotkeys);
+        assert!(feature.available());
+        // The switch label must not be confused with the sidebar's page item.
+        assert_eq!(feature.name(), "Global hotkeys");
+        assert_ne!(feature.name(), "Hotkeys");
     }
 
     #[test]

@@ -61,35 +61,48 @@ component FeatureRow inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 8px;
             alignment: center;
 
-            if (!root.available) : Rectangle {
-                height: 20px;
-                border-radius: 10px;
-                background: Theme.card;
-                border-width: 1px;
-                border-color: Theme.card-stroke;
+            // A fixed tag column keeps every switch on the same right edge.
+            HorizontalLayout {
+                width: 104px;
+                alignment: end;
 
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
+                if (!root.available) : Rectangle {
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
 
-                    Text {
-                        text: "Coming soon";
-                        font-size: 10px;
-                        color: Theme.disabled-text;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+
+                        Text {
+                            text: "Coming soon";
+                            font-size: 10px;
+                            color: Theme.disabled-text;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
                     }
                 }
             }
 
-            ThemeSwitch {
-                checked <=> root.checked;
-                enabled: root.available;
-                label: root.title;
-                toggled(checked) => { root.toggled(root.checked); }
+            // The switch column stays reserved for coming-soon rows, so the
+            // tag sits just left of it and the switches never move.
+            Rectangle {
+                width: 40px;
+                height: 20px;
+                background: transparent;
+
+                if (root.available) : ThemeSwitch {
+                    checked <=> root.checked;
+                    label: root.title + " switch";
+                    toggled(checked) => { root.toggled(root.checked); }
+                }
             }
         }
     }
