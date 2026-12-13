@@ -203,6 +203,7 @@ impl Feature {
                 | Self::UpdateCheck
                 | Self::StartWithWindows
                 | Self::Osd
+                | Self::RestoreOnWake
         )
     }
 
@@ -425,6 +426,7 @@ mod tests {
                     | Feature::UpdateCheck
                     | Feature::StartWithWindows
                     | Feature::Osd
+                    | Feature::RestoreOnWake
             );
             assert_eq!(
                 feature.available(),
