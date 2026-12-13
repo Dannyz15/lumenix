@@ -12,7 +12,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
-- **Tray app:** light/dark tray icon, runs as a single instance, optional **Start with Windows**
+- **Tray app:** light/dark theme that follows Windows or stays light or dark, Lumenix violet or the Windows accent colour, a matching tray icon, runs as a single instance, optional **Start with Windows**
 - **Remembers** each monitor's last values in a small settings file
 - **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
 - **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile
@@ -80,13 +80,15 @@ Left-click the tray icon to open the flyout above it; left-click again, press **
 
 Open **Settings** from the ⚙ button in the flyout header, or with **Settings…** in the tray menu. It opens a normal Windows 11 window with a sidebar:
 
-- **General:** Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
+- **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
 - **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
 - **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
 - **Hotkeys** and **Profiles:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
 
-Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it, while **Esc** leaves it open. The window follows the Windows light or dark setting.
+Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it, while **Esc** leaves it open.
+
+The theme choices apply to the flyout and Settings as you click them. **Follow Windows** switches with the Windows light/dark setting while Lumenix is running, and the **Windows accent** option also follows a change of accent colour in Windows Settings. Text on the accent colour switches between black and white to stay readable. The choices are stored as `theme` and `accent` in the `[settings]` table of `%APPDATA%\Lumenix\config.toml`.
 
 ### Profiles and hotkeys
 

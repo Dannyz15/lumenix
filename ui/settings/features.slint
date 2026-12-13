@@ -1,6 +1,6 @@
 // Settings → Features: every optional feature, with its own switch.
 
-import { Palette, Switch } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
@@ -8,6 +8,7 @@ import {
     SectionHeader,
     SettingsCard,
     SettingsDivider,
+    ThemeSwitch,
 } from "components.slint";
 
 // One row of the Features page, written by Rust from `features::Feature`.
@@ -84,12 +85,11 @@ component FeatureRow inherits Rectangle {
                 }
             }
 
-            Switch {
+            ThemeSwitch {
                 checked <=> root.checked;
                 enabled: root.available;
-                text: "";
-                accessible-label: root.title;
-                toggled => { root.toggled(root.checked); }
+                label: root.title;
+                toggled(checked) => { root.toggled(root.checked); }
             }
         }
     }

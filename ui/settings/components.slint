@@ -3,7 +3,7 @@
 // Every page is a separate file under `ui/settings/`; these components keep
 // the rows and headers consistent between them.
 
-import { Palette, Switch } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 
@@ -97,6 +97,85 @@ export component SettingRow inherits Rectangle {
     }
 }
 
+// An on/off switch that uses the theme accent instead of the Fluent blue.
+export component ThemeSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(checked: bool);
+
+    width: 40px;
+    height: 20px;
+    opacity: root.enabled ? 1 : 0.55;
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+    forward-focus: focus-scope;
+
+    rail := Rectangle {
+        border-radius: 10px;
+        background: root.checked ? Theme.accent : Theme.rail;
+    }
+
+    thumb := Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.checked ? Theme.on-accent : Palette.background;
+        border-width: 1px;
+        border-color: root.checked ? transparent : Theme.rail;
+
+        animate x, background { duration: 120ms; easing: ease-out; }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 13px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        background: transparent;
+    }
+
+    public function toggle() {
+        if (!root.enabled) {
+            return;
+        }
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+}
+
 // A row whose only control is an on/off switch.
 export component ToggleRow inherits Rectangle {
     in property <string> title;
@@ -137,12 +216,213 @@ export component ToggleRow inherits Rectangle {
             }
         }
 
-        Switch {
+        ThemeSwitch {
             checked <=> root.checked;
             enabled: root.enabled;
-            text: "";
-            accessible-label: root.title;
-            toggled => { root.toggled(root.checked); }
+            label: root.title;
+            toggled(checked) => { root.toggled(checked); }
+        }
+    }
+}
+
+// A regular or primary action button that follows the theme accent.
+export component ThemeButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 30px;
+    min-width: 78px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? Theme.card
+        : (root.primary
+            ? Theme.accent
+            : (touch.has-hover ? Palette.control-background : Theme.card));
+    border-width: 1px;
+    border-color: root.primary && root.enabled ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: !root.enabled
+                ? Theme.disabled-text
+                : (root.primary ? Theme.on-accent : Palette.foreground);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One option in a row of mutually exclusive choices.
+export component ChoiceButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    in property <brush> swatch: transparent;
+    in property <bool> show-swatch: false;
+    callback clicked;
+
+    height: 30px;
+    min-width: 72px;
+    border-radius: 4px;
+    background: root.selected
+        ? Theme.accent
+        : (touch.has-hover ? Theme.hover : transparent);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: center;
+
+        if (root.show-swatch) : VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                width: 11px;
+                height: 11px;
+                border-radius: 6px;
+                background: root.swatch;
+                border-width: 1px;
+                border-color: root.selected
+                    ? Theme.on-accent.with-alpha(0.6)
+                    : Theme.card-stroke;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: root.selected ? Theme.on-accent : Palette.foreground;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// A setting row whose choices sit below the title and description, so three
+// options still fit at the window's minimum width.
+export component ChoiceRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description: "";
+
+    height: max(58px, content.preferred-height);
+    background: transparent;
+
+    content := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 9px;
+
+        VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                color: Palette.foreground;
+                accessible-role: none;
+            }
+
+            if (root.description != "") : Text {
+                text: root.description;
+                font-size: 11px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            @children
         }
     }
 }

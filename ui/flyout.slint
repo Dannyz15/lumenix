@@ -81,7 +81,7 @@ component IconButton inherits Rectangle {
     }
 }
 
-// A slider with a violet accent and an optional per-instance tint. It keeps
+// A slider with the theme accent and an optional per-instance tint. It keeps
 // the fluent slider interaction model (click, drag, arrow keys, Home/End).
 component TintedSlider inherits Rectangle {
     in-out property <float> value: 0;
@@ -396,7 +396,7 @@ component SegmentButton inherits Rectangle {
             text: root.text;
             width: 100%;
             height: 14px;
-            color: root.selected ? #FFFFFF : Palette.foreground;
+            color: root.selected ? Theme.on-accent : Palette.foreground;
             font-size: 11px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -408,7 +408,7 @@ component SegmentButton inherits Rectangle {
             text: root.detail;
             width: 100%;
             height: 12px;
-            color: root.selected ? #FFFFFFE6 : Theme.secondary-text;
+            color: root.selected ? Theme.on-accent.with-alpha(0.9) : Theme.secondary-text;
             font-size: 9px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -706,7 +706,7 @@ component CheckRow inherits Rectangle {
                 height: 100%;
                 font-size: 11px;
                 font-weight: 700;
-                color: #FFFFFF;
+                color: Theme.on-accent;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -780,7 +780,7 @@ component AutoSwitch inherits Rectangle {
         width: 14px;
         height: 14px;
         border-radius: 7px;
-        background: root.checked ? #FFFFFF : Palette.background;
+        background: root.checked ? Theme.on-accent : Palette.background;
         border-width: 1px;
         border-color: root.checked ? transparent : Theme.rail;
 
@@ -858,7 +858,7 @@ component PanelButton inherits Rectangle {
         font-weight: 600;
         color: !root.enabled
             ? Theme.disabled-text
-            : (root.primary ? #FFFFFF : Palette.foreground);
+            : (root.primary ? Theme.on-accent : Palette.foreground);
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
@@ -1493,10 +1493,15 @@ export component Flyout inherits Window {
                             }
                         }
 
-                        AutoSwitch {
-                            checked <=> root.auto-enabled;
-                            label: "Auto brightness, " + root.auto-status;
-                            toggled(checked) => { root.auto-toggled(checked); }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+
+                            AutoSwitch {
+                                checked <=> root.auto-enabled;
+                                label: "Auto brightness, " + root.auto-status;
+                                toggled(checked) => { root.auto-toggled(checked); }
+                            }
                         }
                     }
                 }
@@ -1689,7 +1694,7 @@ export component Flyout inherits Window {
                 height: min(menu-content.preferred-height,
                     max(parent.height - self.y - 16px, 0px));
                 border-radius: 8px;
-                background: Theme.dark ? #2B2B2B : #FFFFFF;
+                background: Palette.background;
                 border-width: 1px;
                 border-color: Theme.card-stroke;
                 clip: true;

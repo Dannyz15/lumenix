@@ -14,13 +14,13 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use slint::{
-    ComponentHandle, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
 use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
 use crate::cli;
-use crate::config::{self, Config, SaveDebounce, StoredLocation};
+use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, ThemeMode};
 use crate::controls::{self, Card};
 use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys};
@@ -31,6 +31,7 @@ use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
 };
 use crate::settings_window::{self, UpdateState, UpdateSummary};
+use crate::theme;
 use crate::tray::{Action as TrayAction, Tray};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
 use crate::window_style;
@@ -43,7 +44,10 @@ mod ui {
     slint::include_modules!();
 }
 
-use ui::{AutoPointData, CardData, FeatureData, Flyout, SettingsWindow};
+use ui::{
+    AutoPointData, CardData, FeatureData, Flyout, Palette as UiPalette, SettingsWindow,
+    Theme as UiTheme,
+};
 
 /// How often the UI checks for events from the worker thread.
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
@@ -111,8 +115,15 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         eprintln!("lumenix: {problem}");
     }
     let hotkey_manager = Rc::new(RefCell::new(hotkey_manager));
+    let theme_state = Rc::new(RefCell::new(ThemeState::load(
+        &settings.borrow().config.settings,
+    )));
     let tray = Rc::new(
-        Tray::new(settings.borrow().config.settings.autostart).map_err(|error| {
+        Tray::new(
+            settings.borrow().config.settings.autostart,
+            theme_state.borrow().resolved.dark,
+        )
+        .map_err(|error| {
             slint::PlatformError::from(format!("cannot create the tray icon: {error}"))
         })?,
     );
@@ -134,6 +145,12 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let settings_state = Rc::new(SettingsState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
     settings_window.set_version(env!("CARGO_PKG_VERSION").into());
+    apply_theme(
+        &window,
+        &settings_window,
+        &tray,
+        theme_state.borrow().resolved,
+    );
 
     connect_callbacks(
         &window,
@@ -226,6 +243,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let cards = Rc::clone(&cards);
         let settings = Rc::clone(&settings);
         let settings_state = Rc::clone(&settings_state);
+        let theme_state = Rc::clone(&theme_state);
         let tray = Rc::clone(&tray);
         let updates = Rc::clone(&updates);
         let auto = Rc::clone(&auto);
@@ -237,6 +255,14 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 return;
             };
             let mut settings = settings.borrow_mut();
+            let theme_changed = {
+                let mut theme_state = theme_state.borrow_mut();
+                theme_state.refresh(&settings.config.settings, Instant::now())
+            };
+            if theme_changed {
+                let resolved = theme_state.borrow().resolved;
+                apply_theme(&window, &settings_window, &tray, resolved);
+            }
             updates.borrow_mut().poll(&window, &tray, &mut settings);
             sync_settings_window(
                 &settings_window,
@@ -486,6 +512,74 @@ struct SettingsState {
     features: Cell<Option<u16>>,
 }
 
+/// The current Windows theme plus the colours derived from the user's choices.
+#[derive(Debug)]
+struct ThemeState {
+    watcher: theme::SystemWatcher,
+    resolved: theme::ResolvedTheme,
+}
+
+impl ThemeState {
+    /// Read Windows once and resolve the saved theme choices against it.
+    fn load(settings: &config::Settings) -> Self {
+        let system = theme::system_theme();
+        Self {
+            watcher: theme::SystemWatcher::new(system, Instant::now()),
+            resolved: theme::resolve(settings.theme, settings.accent, system),
+        }
+    }
+
+    /// Pick up a Windows theme change and any change made in Settings.
+    ///
+    /// The registry is read at most once a second, so the 30 ms UI timer stays
+    /// cheap. Returns `true` when the colours the windows draw with changed.
+    fn refresh(&mut self, settings: &config::Settings, now: Instant) -> bool {
+        let _ = self.watcher.poll(now);
+        let resolved = theme::resolve(settings.theme, settings.accent, self.watcher.current());
+        if resolved == self.resolved {
+            return false;
+        }
+        self.resolved = resolved;
+        true
+    }
+}
+
+/// Copy one resolved theme into a window's Slint `Theme` global.
+fn set_theme_global(global: UiTheme<'_>, resolved: theme::ResolvedTheme) {
+    global.set_dark(resolved.dark);
+    global.set_accent(resolved.accent.to_slint());
+    global.set_accent_text(resolved.accent_text.to_slint());
+    global.set_on_accent(resolved.on_accent.to_slint());
+    global.set_windows_accent(resolved.windows_accent.to_slint());
+}
+
+/// Apply the colours, native title bars and tray glyph to both windows.
+fn apply_theme(
+    window: &Flyout,
+    settings_window: &SettingsWindow,
+    tray: &Tray,
+    resolved: theme::ResolvedTheme,
+) {
+    set_theme_global(UiTheme::get(window), resolved);
+    set_theme_global(UiTheme::get(settings_window), resolved);
+
+    // `Palette` drives the built-in Fluent widgets (buttons, switches, scroll
+    // bars and text fields), so keep it on the same light/dark choice.
+    let scheme = if resolved.dark {
+        slint::language::ColorScheme::Dark
+    } else {
+        slint::language::ColorScheme::Light
+    };
+    UiPalette::get(window).set_color_scheme(scheme);
+    UiPalette::get(settings_window).set_color_scheme(scheme);
+
+    if let Err(error) = tray.set_dark(resolved.dark) {
+        eprintln!("lumenix: cannot change the tray icon: {error}");
+    }
+    window_style::apply_dark_mode(window.window(), resolved.dark);
+    window_style::apply_dark_mode(settings_window.window(), resolved.dark);
+}
+
 /// Show the flyout in the taskbar corner and bring it to the foreground.
 fn show_flyout(
     window: &Flyout,
@@ -590,6 +684,8 @@ fn sync_settings_window(
     window.set_start_with_windows(config.settings.autostart);
     window.set_start_hidden(config.settings.start_hidden);
     window.set_update_check_automatic(config.updates.check_automatically);
+    window.set_theme_mode(config.settings.theme.index());
+    window.set_accent_choice(config.settings.accent.index());
     window.set_version(env!("CARGO_PKG_VERSION").into());
 
     let summary = updates.settings_summary(config.updates.last_check);
@@ -1596,6 +1692,26 @@ fn connect_settings_callbacks(
     window.on_update_check_toggled(move |enabled| {
         let mut settings = check_settings.borrow_mut();
         settings.config.updates.check_automatically = enabled;
+        settings.save_now();
+    });
+
+    let theme_settings = Rc::clone(settings);
+    window.on_theme_mode_selected(move |mode| {
+        let Some(mode) = ThemeMode::from_index(mode) else {
+            return;
+        };
+        let mut settings = theme_settings.borrow_mut();
+        settings.config.settings.theme = mode;
+        settings.save_now();
+    });
+
+    let accent_settings = Rc::clone(settings);
+    window.on_accent_selected(move |accent| {
+        let Some(accent) = AccentChoice::from_index(accent) else {
+            return;
+        };
+        let mut settings = accent_settings.borrow_mut();
+        settings.config.settings.accent = accent;
         settings.save_now();
     });
 

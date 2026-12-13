@@ -12,10 +12,8 @@ pub use stub::{Action, Tray};
 
 #[cfg(windows)]
 mod imp {
-    use std::cell::RefCell;
-    use std::ffi::c_void;
+    use std::cell::{Cell, RefCell};
     use std::io::{self, Cursor};
-    use std::mem::size_of;
 
     use tray_icon::menu::{
         CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
@@ -23,9 +21,6 @@ mod imp {
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use windows::core::HSTRING;
 
     use crate::profiles::Profile;
 
@@ -79,19 +74,16 @@ mod imp {
         install_version: RefCell<Option<String>>,
         /// The generated menu IDs and profile names, rebuilt with the menu.
         profile_items: RefCell<Vec<(MenuId, String)>>,
+        /// The glyph currently shown, or `None` while it is being changed.
+        icon_dark: Cell<Option<bool>>,
     }
 
     impl Tray {
-        /// Create the tray icon with the glyph that matches the taskbar.
+        /// Create the tray icon with the glyph that matches the effective theme.
         ///
         /// `autostart` is the real registry state at startup.
-        pub fn new(autostart: bool) -> io::Result<Self> {
-            let bytes = if system_uses_light_theme() {
-                TRAY_LIGHT
-            } else {
-                TRAY_DARK
-            };
-            let image = load_icon(bytes)?;
+        pub fn new(autostart: bool, dark: bool) -> io::Result<Self> {
+            let image = load_icon(icon_bytes(dark))?;
 
             let menu = Menu::new();
             let open = MenuItem::with_id(MENU_OPEN, "Open Lumenix", true, None);
@@ -135,7 +127,21 @@ mod imp {
                 install_update,
                 install_version: RefCell::new(None),
                 profile_items: RefCell::new(Vec::new()),
+                icon_dark: Cell::new(Some(dark)),
             })
+        }
+
+        /// Keep the tray glyph legible on the chosen light or dark theme.
+        pub fn set_dark(&self, dark: bool) -> io::Result<()> {
+            if self.icon_dark.get() == Some(dark) {
+                return Ok(());
+            }
+            let image = load_icon(icon_bytes(dark))?;
+            self.icon
+                .set_icon(Some(image))
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            self.icon_dark.set(Some(dark));
+            Ok(())
         }
 
         /// Show the real autostart state in the menu, e.g. after a failed change.
@@ -262,32 +268,9 @@ mod imp {
         format!("Install update v{}", version.trim().trim_start_matches('v'))
     }
 
-    /// Whether the taskbar uses its light theme, read from Windows settings.
-    ///
-    /// Missing keys mean the default dark taskbar, which is what Windows 11
-    /// uses out of the box.
-    fn system_uses_light_theme() -> bool {
-        let subkey = HSTRING::from(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        let value_name = HSTRING::from("SystemUsesLightTheme");
-        let mut value = 0u32;
-        let mut size = size_of::<u32>() as u32;
-
-        // SAFETY: `subkey` and `value_name` are valid null-terminated strings,
-        // `value` points to a live u32, and `size` says how many bytes it has.
-        // RegGetValueW only writes into that buffer.
-        let result = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                &subkey,
-                &value_name,
-                RRF_RT_REG_DWORD,
-                None,
-                Some(&mut value as *mut u32 as *mut c_void),
-                Some(&mut size),
-            )
-        };
-
-        result == ERROR_SUCCESS && value != 0
+    /// The glyph for a dark theme (light) or a light theme (dark).
+    fn icon_bytes(dark: bool) -> &'static [u8] {
+        if dark { TRAY_DARK } else { TRAY_LIGHT }
     }
 
     /// Decode the largest image in an embedded `.ico` for `tray-icon`.
@@ -329,6 +312,12 @@ mod imp {
         }
 
         #[test]
+        fn the_glyph_contrasts_with_the_chosen_theme() {
+            assert_eq!(icon_bytes(true), TRAY_DARK);
+            assert_eq!(icon_bytes(false), TRAY_LIGHT);
+        }
+
+        #[test]
         fn both_embedded_tray_icons_contain_a_32_pixel_image() {
             for bytes in [TRAY_DARK, TRAY_LIGHT] {
                 let icon_dir = ico::IconDir::read(Cursor::new(bytes))
@@ -366,8 +355,13 @@ mod stub {
 
     impl Tray {
         /// There is no tray icon to create.
-        pub fn new(_autostart: bool) -> io::Result<Self> {
+        pub fn new(_autostart: bool, _dark: bool) -> io::Result<Self> {
             Ok(Self)
+        }
+
+        /// There is no glyph to change.
+        pub fn set_dark(&self, _dark: bool) -> io::Result<()> {
+            Ok(())
         }
 
         /// There is no menu to update.

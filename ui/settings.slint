@@ -119,6 +119,10 @@ export component SettingsWindow inherits Window {
     in-out property <bool> start-with-windows;
     in-out property <bool> start-hidden;
     in-out property <bool> update-check-automatic;
+    // 0 = Follow Windows, 1 = Light, 2 = Dark.
+    in-out property <int> theme-mode: 0;
+    // 0 = Lumenix violet, 1 = Windows accent.
+    in-out property <int> accent-choice: 0;
     in property <string> update-status;
     in property <bool> update-error;
     in property <bool> update-available;
@@ -154,6 +158,8 @@ export component SettingsWindow inherits Window {
     callback start-with-windows-toggled(checked: bool);
     callback start-hidden-toggled(checked: bool);
     callback update-check-toggled(checked: bool);
+    callback theme-mode-selected(mode: int);
+    callback accent-selected(accent: int);
     callback check-now;
     callback install-update;
     callback open-url(url: string);
@@ -298,6 +304,8 @@ export component SettingsWindow inherits Window {
                             start-with-windows <=> root.start-with-windows;
                             start-hidden <=> root.start-hidden;
                             update-check-automatic <=> root.update-check-automatic;
+                            theme-mode <=> root.theme-mode;
+                            accent-choice <=> root.accent-choice;
                             update-status: root.update-status;
                             update-error: root.update-error;
                             update-available: root.update-available;
@@ -312,6 +320,12 @@ export component SettingsWindow inherits Window {
                             }
                             update-check-toggled(checked) => {
                                 root.update-check-toggled(checked);
+                            }
+                            theme-mode-selected(mode) => {
+                                root.theme-mode-selected(mode);
+                            }
+                            accent-selected(accent) => {
+                                root.accent-selected(accent);
                             }
                             check-now => { root.check-now(); }
                             install-update => { root.install-update(); }

@@ -1,14 +1,15 @@
 // Settings → General: startup behaviour and update checks.
 
-import { Button } from "std-widgets.slint";
-
 import { Theme } from "../theme.slint";
 import {
+    ChoiceButton,
+    ChoiceRow,
     PageHeader,
     SectionHeader,
     SettingRow,
     SettingsCard,
     SettingsDivider,
+    ThemeButton,
     ToggleRow,
 } from "components.slint";
 
@@ -16,6 +17,10 @@ export component GeneralPage inherits VerticalLayout {
     in-out property <bool> start-with-windows;
     in-out property <bool> start-hidden;
     in-out property <bool> update-check-automatic;
+    // 0 = Follow Windows, 1 = Light, 2 = Dark.
+    in-out property <int> theme-mode: 0;
+    // 0 = Lumenix violet, 1 = Windows accent.
+    in-out property <int> accent-choice: 0;
     in property <string> update-status;
     in property <bool> update-error;
     in property <bool> update-available;
@@ -25,6 +30,8 @@ export component GeneralPage inherits VerticalLayout {
     callback start-with-windows-toggled(checked: bool);
     callback start-hidden-toggled(checked: bool);
     callback update-check-toggled(checked: bool);
+    callback theme-mode-selected(mode: int);
+    callback accent-selected(accent: int);
     callback check-now;
     callback install-update;
 
@@ -33,7 +40,72 @@ export component GeneralPage inherits VerticalLayout {
 
     PageHeader {
         title: "General";
-        description: "How Lumenix starts and keeps itself up to date.";
+        description: "How Lumenix looks, starts and keeps itself up to date.";
+    }
+
+    SectionHeader { text: "Appearance"; }
+
+    SettingsCard {
+        ChoiceRow {
+            title: "Theme";
+            description: "Follow the Windows setting, or always use light or dark.";
+
+            ChoiceButton {
+                text: "Follow Windows";
+                selected: root.theme-mode == 0;
+                clicked => {
+                    root.theme-mode = 0;
+                    root.theme-mode-selected(0);
+                }
+            }
+
+            ChoiceButton {
+                text: "Light";
+                selected: root.theme-mode == 1;
+                clicked => {
+                    root.theme-mode = 1;
+                    root.theme-mode-selected(1);
+                }
+            }
+
+            ChoiceButton {
+                text: "Dark";
+                selected: root.theme-mode == 2;
+                clicked => {
+                    root.theme-mode = 2;
+                    root.theme-mode-selected(2);
+                }
+            }
+        }
+
+        SettingsDivider { }
+
+        ChoiceRow {
+            title: "Accent colour";
+            description: "Used by sliders, switches, selected items and focus rings.";
+
+            ChoiceButton {
+                text: "Lumenix violet";
+                show-swatch: true;
+                swatch: Theme.lumenix-accent;
+                selected: root.accent-choice == 0;
+                clicked => {
+                    root.accent-choice = 0;
+                    root.accent-selected(0);
+                }
+            }
+
+            ChoiceButton {
+                text: "Windows accent";
+                show-swatch: true;
+                swatch: Theme.windows-accent;
+                selected: root.accent-choice == 1;
+                clicked => {
+                    root.accent-choice = 1;
+                    root.accent-selected(1);
+                }
+            }
+        }
     }
 
     SectionHeader { text: "Startup"; }
@@ -53,24 +125,6 @@ export component GeneralPage inherits VerticalLayout {
             description: "Keep the flyout closed at startup.";
             checked: root.start-hidden;
             toggled(checked) => { root.start-hidden-toggled(checked); }
-        }
-
-        SettingsDivider { }
-
-        // The Theme row: the theme issue fills this spot with the light, dark
-        // and accent colour choices. It is deliberately visible now so the
-        // page doesn't look finished without it.
-        SettingRow {
-            title: "Theme";
-            description: "Follows the Windows light or dark setting. More choices arrive with the theme update.";
-
-            Text {
-                text: "System";
-                font-size: 12px;
-                color: Theme.secondary-text;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
         }
     }
 
@@ -95,13 +149,13 @@ export component GeneralPage inherits VerticalLayout {
                 spacing: 8px;
                 alignment: center;
 
-                Button {
+                ThemeButton {
                     text: "Check now";
                     enabled: !root.update-busy;
                     clicked => { root.check-now(); }
                 }
 
-                if (root.update-available) : Button {
+                if (root.update-available) : ThemeButton {
                     text: root.update-version == "" ? "Install" : "Install " + root.update-version;
                     primary: true;
                     enabled: !root.update-busy;
