@@ -1,0 +1,120 @@
+// Settings → General: startup behaviour and update checks.
+
+import { Button } from "std-widgets.slint";
+
+import { Theme } from "../theme.slint";
+import {
+    PageHeader,
+    SectionHeader,
+    SettingRow,
+    SettingsCard,
+    SettingsDivider,
+    ToggleRow,
+} from "components.slint";
+
+export component GeneralPage inherits VerticalLayout {
+    in-out property <bool> start-with-windows;
+    in-out property <bool> start-hidden;
+    in-out property <bool> update-check-automatic;
+    in property <string> update-status;
+    in property <bool> update-error;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    in property <string> update-version;
+
+    callback start-with-windows-toggled(checked: bool);
+    callback start-hidden-toggled(checked: bool);
+    callback update-check-toggled(checked: bool);
+    callback check-now;
+    callback install-update;
+
+    spacing: 18px;
+
+    PageHeader {
+        title: "General";
+        description: "How Lumenix starts and keeps itself up to date.";
+    }
+
+    SectionHeader { text: "Startup"; }
+
+    SettingsCard {
+        ToggleRow {
+            title: "Start with Windows";
+            description: "Launch Lumenix in the tray when you sign in.";
+            checked: root.start-with-windows;
+            toggled(checked) => { root.start-with-windows-toggled(checked); }
+        }
+
+        SettingsDivider { }
+
+        ToggleRow {
+            title: "Start hidden in the tray";
+            description: "Keep the flyout closed at startup.";
+            checked: root.start-hidden;
+            toggled(checked) => { root.start-hidden-toggled(checked); }
+        }
+
+        SettingsDivider { }
+
+        // The Theme row: the theme issue fills this spot with the light, dark
+        // and accent colour choices. It is deliberately visible now so the
+        // page doesn't look finished without it.
+        SettingRow {
+            title: "Theme";
+            description: "Follows the Windows light or dark setting. More choices arrive with the theme update.";
+
+            Text {
+                text: "System";
+                font-size: 12px;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    SectionHeader { text: "Updates"; }
+
+    SettingsCard {
+        ToggleRow {
+            title: "Check for updates automatically";
+            description: "Look for a new version at startup and every 24 hours.";
+            checked: root.update-check-automatic;
+            toggled(checked) => { root.update-check-toggled(checked); }
+        }
+
+        SettingsDivider { }
+
+        SettingRow {
+            title: "Update status";
+            description: root.update-status;
+            description-error: root.update-error;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+
+                Button {
+                    text: "Check now";
+                    enabled: !root.update-busy;
+                    clicked => { root.check-now(); }
+                }
+
+                if (root.update-available) : Button {
+                    text: root.update-version == "" ? "Install" : "Install " + root.update-version;
+                    primary: true;
+                    enabled: !root.update-busy;
+                    clicked => { root.install-update(); }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Updates are always checked for a valid Lumenix signature before they are installed.";
+        font-size: 11px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
