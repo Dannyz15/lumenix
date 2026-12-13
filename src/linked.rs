@@ -105,6 +105,15 @@ impl LinkedConfig {
             .into_iter()
             .map(|(id, level)| (id.0, level.min(MAX_LEVEL)))
             .collect();
+        // Nothing captured yet (for example the feature was switched on in
+        // config.toml): start from the brightest screen, like turning it on.
+        if self.offsets.is_empty() {
+            if levels.is_empty() {
+                return false;
+            }
+            self.capture(levels.into_iter().map(|(id, level)| (MonitorId(id), level)));
+            return true;
+        }
         let before = self.offsets.clone();
         self.offsets.retain(|id, _| levels.contains_key(id));
         let master = i32::from(self.master_level());
@@ -287,5 +296,21 @@ mod tests {
 
         linked.set_master(250);
         assert_eq!(linked.master, 100);
+    }
+
+    #[test]
+    fn first_sync_without_offsets_starts_at_the_brightest_screen() {
+        let mut linked = LinkedConfig::default();
+        assert!(linked.sync([(MonitorId("a".into()), 50), (MonitorId("b".into()), 80),]));
+        assert_eq!(linked.master_level(), 80);
+        assert_eq!(linked.offset(&MonitorId("a".into())), Some(-30));
+        assert_eq!(linked.offset(&MonitorId("b".into())), Some(0));
+    }
+
+    #[test]
+    fn first_sync_with_no_screens_changes_nothing() {
+        let mut linked = LinkedConfig::default();
+        assert!(!linked.sync(std::iter::empty()));
+        assert!(linked.offsets.is_empty());
     }
 }
