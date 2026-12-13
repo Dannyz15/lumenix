@@ -223,6 +223,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &settings.borrow(),
         &auto.borrow(),
     );
+    sync_linked(&window, &settings.borrow());
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -319,6 +320,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 &settings,
                 &auto.borrow(),
             );
+            sync_linked(&window, &settings);
         });
     }
 
@@ -473,6 +475,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                             &hotkey_manager,
                             &tray,
                             &auto,
+                            &cards,
                         ) {
                             tray.set_autostart(!enabled);
                         }
@@ -1105,6 +1108,11 @@ fn ramp_all_brightness(
     worker: &WorkerHandle,
     auto: &RefCell<AutoState>,
 ) {
+    if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
+        ramp_linked_brightness(target, now, model, cards, settings, worker, auto);
+        return;
+    }
+
     let changes: Vec<(usize, MonitorId, u16)> = {
         let mut auto = auto.borrow_mut();
         let mut cards = cards.borrow_mut();
@@ -1142,6 +1150,86 @@ fn ramp_all_brightness(
     };
 
     for (row, id, value) in changes {
+        settings.borrow_mut().remember(&id, vcp::BRIGHTNESS, value);
+        let _ = worker.send(Command::SetBrightness { id, value });
+        let cards = cards.borrow();
+        set_row(model, &cards, row);
+    }
+}
+
+/// Move the linked master one step towards the auto target.
+///
+/// Every screen follows the master with its own offset, so the gaps stay the
+/// same. A manual claim that still wins is left alone, like the unlinked ramp.
+fn ramp_linked_brightness(
+    target: u8,
+    now: LocalDateTime,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let (targets, changed) = {
+        let levels = linked_levels(&cards.borrow());
+        let mut settings = settings.borrow_mut();
+        let (targets, changed) = {
+            let linked = &mut settings.config.linked;
+            let mut changed = linked.sync(levels);
+            let next =
+                schedule::step_towards(u16::from(linked.master_level()), u16::from(target), 1);
+            let next = next.min(100) as u8;
+            if next != linked.master_level() {
+                linked.set_master(next);
+                changed = true;
+            }
+            (linked.targets(), changed)
+        };
+        if changed {
+            settings.save.touch(Instant::now());
+        }
+        (targets, changed)
+    };
+    if !changed {
+        return;
+    }
+
+    let writes: Vec<(usize, MonitorId, u16)> = {
+        let mut auto = auto.borrow_mut();
+        let mut cards = cards.borrow_mut();
+        let Cards { data, states, .. } = &mut *cards;
+        let mut writes = Vec::new();
+        for (row, card) in data.iter_mut().enumerate() {
+            let id = card.id.clone();
+            let Some(level) = targets.get(&id).copied() else {
+                continue;
+            };
+            let Some(brightness) = &mut card.brightness else {
+                continue;
+            };
+            if brightness.max == 0 {
+                continue;
+            }
+            auto.arbiter.request(id.clone(), Source::Auto, level, None);
+            if auto.arbiter.source_for(&id, now) != Some(Source::Auto) {
+                continue;
+            }
+            let next = scale_level(level, brightness.max);
+            if next == brightness.current {
+                continue;
+            }
+            brightness.current = next;
+            if let Some(state) = states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = next;
+            }
+            writes.push((row, id, next));
+        }
+        writes
+    };
+
+    for (row, id, value) in writes {
         settings.borrow_mut().remember(&id, vcp::BRIGHTNESS, value);
         let _ = worker.send(Command::SetBrightness { id, value });
         let cards = cards.borrow();
@@ -1226,12 +1314,13 @@ fn apply_manual_brightness(
         card.id.clone()
     };
 
-    claim_manual(
-        auto,
-        settings,
-        id.clone(),
-        level_from_value(value.current, value.max),
-    );
+    let level = level_from_value(value.current, value.max);
+    if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
+        let mut settings = settings.borrow_mut();
+        settings.config.linked.set_screen(&id, level);
+        settings.save.touch(Instant::now());
+    }
+    claim_manual(auto, settings, id.clone(), level);
     settings
         .borrow_mut()
         .remember(&id, vcp::BRIGHTNESS, value.current);
@@ -1241,6 +1330,96 @@ fn apply_manual_brightness(
     });
     let cards = cards.borrow();
     set_row(model, &cards, row);
+}
+
+/// The per-monitor targets for the current master.
+///
+/// New monitors are added at their current level and removed ones are dropped
+/// before the targets are read.
+fn linked_plan(
+    settings: &RefCell<Settings>,
+    cards: &RefCell<Cards>,
+) -> Vec<(usize, MonitorId, VcpValue, u8)> {
+    let targets = {
+        let levels = linked_levels(&cards.borrow());
+        let mut settings = settings.borrow_mut();
+        if settings.config.linked.sync(levels) {
+            settings.save.touch(Instant::now());
+        }
+        settings.config.linked.targets()
+    };
+
+    let cards = cards.borrow();
+    cards
+        .data
+        .iter()
+        .enumerate()
+        .filter_map(|(row, card)| {
+            let brightness = card.brightness?;
+            if brightness.max == 0 {
+                return None;
+            }
+            let level = *targets.get(&card.id)?;
+            Some((
+                row,
+                card.id.clone(),
+                VcpValue {
+                    current: scale_level(level, brightness.max),
+                    max: brightness.max,
+                },
+                level,
+            ))
+        })
+        .collect()
+}
+
+/// Move the master slider and write every screen's target.
+///
+/// Returns the new 0-100 level of each screen for the on-screen popup.
+fn apply_linked_master(
+    master: u8,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) -> Vec<(MonitorId, u8)> {
+    {
+        let mut settings = settings.borrow_mut();
+        settings.config.linked.set_master(master);
+        settings.save.touch(Instant::now());
+    }
+
+    let plan = linked_plan(settings, cards);
+    let mut changes = Vec::with_capacity(plan.len());
+    for (row, id, value, level) in plan {
+        claim_manual(auto, settings, id.clone(), level);
+        settings
+            .borrow_mut()
+            .remember(&id, vcp::BRIGHTNESS, value.current);
+        let _ = worker.send(Command::SetBrightness {
+            id: id.clone(),
+            value: value.current,
+        });
+
+        {
+            let mut cards = cards.borrow_mut();
+            if let Some(card) = cards.data.get_mut(row) {
+                card.brightness = Some(value);
+            }
+            if let Some(state) = cards.states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = value.current;
+            }
+        }
+        {
+            let cards = cards.borrow();
+            set_row(model, &cards, row);
+        }
+        changes.push((id, level));
+    }
+    changes
 }
 
 /// The manual claims a profile's brightness writes make.
@@ -1471,6 +1650,30 @@ fn sync_auto_windows(
     }
 }
 
+/// Show or hide the master slider and keep its value in step with the config.
+fn sync_linked(window: &Flyout, settings: &Settings) {
+    window.set_linked_enabled(features::is_enabled(
+        &settings.config,
+        Feature::LinkedBrightness,
+    ));
+    window.set_linked_master(i32::from(settings.config.linked.master_level()));
+}
+
+/// The 0-100 brightness of every monitor that reports one.
+fn linked_levels(cards: &Cards) -> Vec<(MonitorId, u8)> {
+    cards
+        .data
+        .iter()
+        .filter_map(|card| {
+            let brightness = card.brightness?;
+            Some((
+                card.id.clone(),
+                level_from_value(brightness.current, brightness.max),
+            ))
+        })
+        .collect()
+}
+
 /// Send the auto brightness settings and location to the Settings page.
 fn sync_auto_page_values(window: &SettingsWindow, settings: &Settings, auto: &AutoState) {
     let config = &settings.config.auto;
@@ -1695,6 +1898,7 @@ fn set_feature(
     hotkeys: &RefCell<Hotkeys>,
     tray: &Tray,
     auto: &RefCell<AutoState>,
+    cards: &RefCell<Cards>,
 ) -> bool {
     match feature {
         Feature::StartWithWindows => {
@@ -1707,6 +1911,10 @@ fn set_feature(
         _ => {
             let mut settings = settings.borrow_mut();
             features::set_enabled(&mut settings.config, feature, enabled);
+            if feature == Feature::LinkedBrightness && enabled {
+                let levels = linked_levels(&cards.borrow());
+                settings.config.linked.capture(levels);
+            }
             settings.save_now();
             let problems = if feature == Feature::Hotkeys {
                 hotkeys
@@ -2091,6 +2299,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let toggle_hotkeys = Rc::clone(hotkeys);
     let toggle_tray = Rc::clone(tray);
     let toggle_auto = Rc::clone(auto);
+    let toggle_cards = Rc::clone(cards);
     let toggle_state = Rc::clone(state);
     let toggle_window = window.as_weak();
     window.on_hotkeys_toggled(move |enabled| {
@@ -2101,6 +2310,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             &toggle_hotkeys,
             &toggle_tray,
             &toggle_auto,
+            &toggle_cards,
         );
         if let Some(window) = toggle_window.upgrade() {
             sync_feature_switches(&window, &toggle_settings.borrow(), &toggle_state);
@@ -2382,6 +2592,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let feature_tray = Rc::clone(tray);
     let feature_auto = Rc::clone(auto);
     let feature_hotkeys = Rc::clone(hotkeys);
+    let feature_cards = Rc::clone(cards);
     let feature_state = Rc::clone(state);
     let feature_flyout = flyout_window.clone();
     let feature_osd = Rc::clone(osd);
@@ -2400,6 +2611,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             &feature_hotkeys,
             &feature_tray,
             &feature_auto,
+            &feature_cards,
         );
         if !changed {
             feature_state.features.set(None);
@@ -2422,6 +2634,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let auto_state = Rc::clone(auto);
     let auto_tray = Rc::clone(tray);
     let auto_hotkeys = Rc::clone(hotkeys);
+    let auto_cards = Rc::clone(cards);
     let auto_flyout = flyout_window.clone();
     let weak = window.as_weak();
     window.on_auto_enabled_toggled(move |enabled| {
@@ -2432,6 +2645,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             &auto_hotkeys,
             &auto_tray,
             &auto_state,
+            &auto_cards,
         );
         if let Some(window) = weak.upgrade() {
             let flyout = auto_flyout.upgrade();
@@ -2775,6 +2989,36 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let slider_model = Rc::clone(model);
+    let settings_window = settings_window_weak.clone();
+    let weak = window.as_weak();
+    window.on_linked_brightness_changed(move |value| {
+        if let Some(window) = weak.upgrade() {
+            let settings_window = settings_window.upgrade();
+            pause_auto_for_manual_change(
+                &window,
+                settings_window.as_ref(),
+                &profile_settings,
+                &auto_state,
+            );
+        }
+        apply_linked_master(
+            level_value(value),
+            &slider_model,
+            &state,
+            &profile_settings,
+            &handle,
+            &auto_state,
+        );
+        if let Some(window) = weak.upgrade() {
+            mark_profile_custom(&window, &profile_settings);
+        }
+    });
+
+    let handle = Rc::clone(worker);
+    let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
     let weak = window.as_weak();
     window.on_contrast_changed(move |index, value| {
         if let Some(id) = card_id(&state, index) {
@@ -2934,6 +3178,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     let auto_state = Rc::clone(auto);
     let auto_tray = Rc::clone(tray);
     let auto_hotkeys = Rc::clone(hotkeys);
+    let auto_cards = Rc::clone(cards);
     let settings_window = settings_window_weak.clone();
     let weak = window.as_weak();
     window.on_auto_toggled(move |enabled| {
@@ -2944,6 +3189,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
             &auto_hotkeys,
             &auto_tray,
             &auto_state,
+            &auto_cards,
         );
         if let Some(window) = weak.upgrade() {
             let settings_window = settings_window.upgrade();
@@ -3134,6 +3380,15 @@ fn apply_profile_writes(
     let mut cards = cards.borrow_mut();
     cards.apply_commands(commands);
     set_all_rows(model, &cards);
+
+    // A profile writes its own per-screen values, so the gaps are now the
+    // profile's result rather than the old offsets.
+    if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
+        let levels = linked_levels(&cards);
+        let mut settings = settings.borrow_mut();
+        settings.config.linked.capture(levels);
+        settings.save.touch(Instant::now());
+    }
     claims
 }
 
@@ -3949,6 +4204,14 @@ fn drain_events(
                 *cards = Cards::from_states(&states);
                 set_all_rows(model, &cards);
 
+                if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
+                    let levels = linked_levels(&cards);
+                    let mut settings = settings.borrow_mut();
+                    if settings.config.linked.sync(levels) {
+                        settings.save.touch(Instant::now());
+                    }
+                }
+
                 // A wake/replug refresh has come back. Send only the values
                 // that still differ; the worker clamps and checks every write.
                 if restore.borrow().is_waiting() {
@@ -4091,6 +4354,37 @@ fn apply_tray_scroll(
     context: &ApplyContext<'_>,
 ) {
     let config = context.settings.borrow().config.tray_scroll;
+
+    // Linked brightness: scrolling every screen moves the master, so the gaps
+    // are kept, like a brightness hotkey. Scrolling only the taskbar screen
+    // goes through the per-screen path below, which changes that screen's gap.
+    if config.target == ScrollTarget::All
+        && features::is_enabled(&context.settings.borrow().config, Feature::LinkedBrightness)
+    {
+        let master = context.settings.borrow().config.linked.master_level();
+        let next = tray_scroll::stepped_level(master, steps, config.step.percent());
+        if next == master {
+            return;
+        }
+        pause_auto_for_manual_change(
+            context.window,
+            settings_window,
+            context.settings,
+            context.auto,
+        );
+        let shown = apply_linked_master(
+            next,
+            context.model,
+            context.cards,
+            context.settings,
+            context.worker,
+            context.auto,
+        );
+        show_osd(context.osd, OsdSource::TrayScroll, &shown);
+        mark_profile_custom(context.window, context.settings);
+        return;
+    }
+
     let primary = match config.target {
         ScrollTarget::Taskbar => osd::primary_monitor_id(),
         ScrollTarget::All => None,
@@ -4163,6 +4457,12 @@ fn step_all_brightness(
     worker: &WorkerHandle,
     auto: &RefCell<AutoState>,
 ) -> Vec<(MonitorId, u8)> {
+    if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
+        let master = settings.borrow().config.linked.master_level();
+        let next = (i16::from(master) + step).clamp(0, 100) as u8;
+        return apply_linked_master(next, model, cards, settings, worker, auto);
+    }
+
     let changes: Vec<(usize, MonitorId, VcpValue)> = {
         let mut cards = cards.borrow_mut();
         let mut changes = Vec::new();
@@ -5161,6 +5461,68 @@ mod tests {
         );
         assert_eq!(auto.borrow().arbiter.level_for(&msi_id(), now), Some(30));
         wait_for_brightness(&worker, &msi_id(), 30)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_hotkey_moves_the_linked_master_instead_of_each_screen() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(50, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let mut settings = test_settings(false, PausePolicy::OneHour);
+        settings.config.features.linked_brightness = true;
+        let levels = linked_levels(&cards.borrow());
+        settings.config.linked.capture(levels);
+        let settings = RefCell::new(settings);
+        let auto = RefCell::new(AutoState::default());
+
+        let changes = step_all_brightness(
+            hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+
+        assert_eq!(settings.borrow().config.linked.master_level(), 60);
+        assert_eq!(changes, vec![(msi_id(), 60)]);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(60, 100)));
+        wait_for_brightness(&worker, &msi_id(), 60)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_screen_slider_changes_only_its_linked_offset() -> TestResult {
+        let worker = running_worker()?;
+        let mut first = msi_state();
+        first.brightness = Some(value(50, 100));
+        let mut second = msi_state();
+        second.info = FakeMonitor::laptop_panel().info;
+        second.brightness = Some(value(80, 100));
+        second.caps = None;
+        second.values.clear();
+        let cards = RefCell::new(Cards::from_states(&[first, second]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let mut settings = test_settings(false, PausePolicy::OneHour);
+        settings.config.features.linked_brightness = true;
+        let levels = linked_levels(&cards.borrow());
+        settings.config.linked.capture(levels);
+        let settings = RefCell::new(settings);
+        let auto = RefCell::new(AutoState::default());
+
+        apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+
+        let linked = &settings.borrow().config.linked;
+        assert_eq!(linked.master_level(), 80);
+        assert_eq!(linked.offset(&msi_id()), Some(-40));
+        assert_eq!(linked.offset(&FakeMonitor::laptop_panel().info.id), Some(0));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
+        wait_for_brightness(&worker, &msi_id(), 40)?;
         Ok(())
     }
 

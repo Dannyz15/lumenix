@@ -204,6 +204,7 @@ impl Feature {
                 | Self::StartWithWindows
                 | Self::Osd
                 | Self::RestoreOnWake
+                | Self::LinkedBrightness
                 | Self::TrayScroll
         )
     }
@@ -428,6 +429,7 @@ mod tests {
                     | Feature::StartWithWindows
                     | Feature::Osd
                     | Feature::RestoreOnWake
+                    | Feature::LinkedBrightness
                     | Feature::TrayScroll
             );
             assert_eq!(
