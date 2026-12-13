@@ -1196,6 +1196,7 @@ fn auto_point_time_changed(
 
 /// The panel's level slider for one point changed.
 fn auto_point_level_changed(
+    window: &Flyout,
     index: i32,
     value: i32,
     settings: &RefCell<Settings>,
@@ -1211,6 +1212,7 @@ fn auto_point_level_changed(
         };
         point.level = level_value(value);
     }
+    sync_auto_points(window, &settings.borrow().config.auto.points);
     auto_settings_changed(settings, auto);
 }
 
@@ -1563,9 +1565,11 @@ fn connect_callbacks(
     let auto_state = Rc::clone(auto);
     let weak = window.as_weak();
     window.on_auto_day_changed(move |value| {
-        auto_settings.borrow_mut().config.auto.day_level = level_value(value);
+        let level = level_value(value);
+        auto_settings.borrow_mut().config.auto.day_level = level;
         auto_settings_changed(&auto_settings, &auto_state);
         if let Some(window) = weak.upgrade() {
+            window.set_auto_day_level(i32::from(level));
             refresh_auto_status(&window, &auto_settings, &auto_state);
         }
     });
@@ -1574,18 +1578,25 @@ fn connect_callbacks(
     let auto_state = Rc::clone(auto);
     let weak = window.as_weak();
     window.on_auto_night_changed(move |value| {
-        auto_settings.borrow_mut().config.auto.night_level = level_value(value);
+        let level = level_value(value);
+        auto_settings.borrow_mut().config.auto.night_level = level;
         auto_settings_changed(&auto_settings, &auto_state);
         if let Some(window) = weak.upgrade() {
+            window.set_auto_night_level(i32::from(level));
             refresh_auto_status(&window, &auto_settings, &auto_state);
         }
     });
 
     let auto_settings = Rc::clone(settings);
     let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
     window.on_auto_fade_changed(move |value| {
-        auto_settings.borrow_mut().config.auto.fade_minutes = clamp_integer(value, 180);
+        let minutes = clamp_integer(value, 180);
+        auto_settings.borrow_mut().config.auto.fade_minutes = minutes;
         auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            window.set_auto_fade_minutes(i32::from(minutes));
+        }
     });
 
     let auto_settings = Rc::clone(settings);
@@ -1607,8 +1618,11 @@ fn connect_callbacks(
 
     let auto_settings = Rc::clone(settings);
     let auto_state = Rc::clone(auto);
+    let weak = window.as_weak();
     window.on_auto_point_level_changed(move |index, value| {
-        auto_point_level_changed(index, value, &auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            auto_point_level_changed(&window, index, value, &auto_settings, &auto_state);
+        }
     });
 
     let auto_settings = Rc::clone(settings);
@@ -2917,6 +2931,10 @@ mod tests {
         }
     }
 
+    fn model_brightness(model: &VecModel<CardData>, row: usize) -> Option<i32> {
+        model.row_data(row).map(|data| data.brightness)
+    }
+
     fn profile(name: &str, include_colour: bool, values: MonitorValues) -> Profile {
         Profile {
             name: name.into(),
@@ -3414,7 +3432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_replaces_a_sliders_manual_claim() -> TestResult {
+    fn slider_handler_then_hotkey_handler_updates_the_monitor() -> TestResult {
         let worker = running_worker()?;
         let mut state = msi_state();
         state.brightness = Some(value(90, 100));
@@ -3425,28 +3443,38 @@ mod tests {
         let auto = auto_with_claim(&msi_id(), 90);
         pause_auto(&auto, PausePolicy::OneHour)?;
 
-        // The slider to 40 replaces auto's claim and updates the card before
-        // the worker has time to read the value back.
+        // The slider handler: 40 replaces auto's claim and updates the card
+        // and model before the worker has time to read the value back.
         apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
         assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(40));
 
-        step_all_brightness(
-            -hotkeys::BRIGHTNESS_STEP,
-            &model,
-            &cards,
-            &settings,
-            &worker,
-            &auto,
-        );
-
-        assert_eq!(cards.borrow().data[0].brightness, Some(value(30, 100)));
-        let now = local_now()?;
-        assert_eq!(
-            auto.borrow().arbiter.source_for(&msi_id(), now),
-            Some(Source::Manual)
-        );
-        assert_eq!(auto.borrow().arbiter.level_for(&msi_id(), now), Some(30));
-        wait_for_brightness(&worker, &msi_id(), 30)?;
+        // The hotkey handler runs the same code as a Ctrl+Alt+Down press.
+        for expected in [30u8, 20] {
+            step_all_brightness(
+                -hotkeys::BRIGHTNESS_STEP,
+                &model,
+                &cards,
+                &settings,
+                &worker,
+                &auto,
+            );
+            wait_for_brightness(&worker, &msi_id(), u16::from(expected))?;
+            let now = local_now()?;
+            assert_eq!(
+                cards.borrow().data[0].brightness,
+                Some(value(u16::from(expected), 100))
+            );
+            assert_eq!(model_brightness(&model, 0), Some(i32::from(expected)));
+            assert_eq!(
+                auto.borrow().arbiter.source_for(&msi_id(), now),
+                Some(Source::Manual)
+            );
+            assert_eq!(
+                auto.borrow().arbiter.level_for(&msi_id(), now),
+                Some(expected)
+            );
+        }
         Ok(())
     }
 
@@ -3462,6 +3490,7 @@ mod tests {
         let auto = RefCell::new(AutoState::default());
 
         apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+        assert_eq!(model_brightness(&model, 0), Some(40));
         step_all_brightness(
             -hotkeys::BRIGHTNESS_STEP,
             &model,
@@ -3472,6 +3501,7 @@ mod tests {
         );
 
         assert_eq!(cards.borrow().data[0].brightness, Some(value(30, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(30));
         let now = local_now()?;
         assert_eq!(
             auto.borrow().arbiter.source_for(&msi_id(), now),
@@ -3511,6 +3541,7 @@ mod tests {
         apply_profile_writes(&commands, &model, &cards, &settings, &worker, &auto);
 
         assert_eq!(cards.borrow().data[0].brightness, Some(value(70, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(70));
         let now = local_now()?;
         assert_eq!(
             auto.borrow().arbiter.source_for(&msi_id(), now),
