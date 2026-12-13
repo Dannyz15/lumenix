@@ -1,0 +1,24 @@
+// Colours shared by the flyout and the Settings window.
+//
+// Text colours are picked to keep WCAG AA contrast on both the light and dark
+// Fluent palettes. The accent matches the Lumenix logo.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <brush> accent: #7C3AED;
+    out property <brush> accent-text: dark ? #C4B5FD : #6D28D9;
+    out property <brush> accent-soft: dark ? #7C3AED40 : #7C3AED1A;
+    out property <brush> secondary-text: Palette.foreground.with-alpha(0.72);
+    out property <brush> disabled-text: Palette.foreground.with-alpha(0.38);
+    out property <brush> card: dark ? #FFFFFF0A : #00000006;
+    out property <brush> card-stroke: dark ? #FFFFFF14 : #00000014;
+    out property <brush> rail: dark ? #FFFFFF26 : #00000026;
+    out property <brush> error-text: dark ? #FCA5A5 : #B91C1C;
+    out property <brush> red: dark ? #F87171 : #DC2626;
+    out property <brush> green: dark ? #4ADE80 : #16A34A;
+    out property <brush> blue: dark ? #60A5FA : #2563EB;
+    out property <brush> sidebar: dark ? #2B2B2B : #F3F3F3;
+    out property <brush> hover: dark ? #FFFFFF12 : #0000000A;
+}

@@ -97,6 +97,35 @@ pub fn apply(_window: &Window, _dark: bool) -> Option<isize> {
     None
 }
 
+/// Style the Settings window: rounded corners and a matching title bar.
+///
+/// Unlike the flyout, the Settings window keeps its normal frame and taskbar
+/// button. Returns the native handle for [`bring_to_front`].
+#[cfg(windows)]
+pub fn apply_settings(window: &Window, dark: bool) -> Option<isize> {
+    platform::apply_settings(window, dark)
+}
+
+/// Style the Settings window.
+///
+/// This is a no-op on other systems and always returns `None`.
+#[cfg(not(windows))]
+pub fn apply_settings(_window: &Window, _dark: bool) -> Option<isize> {
+    None
+}
+
+/// Bring the Settings window to the foreground when it is opened again.
+#[cfg(windows)]
+pub fn bring_to_front(hwnd: isize) {
+    platform::bring_to_front(hwnd);
+}
+
+/// Bring the Settings window to the foreground.
+///
+/// This is a no-op on other systems, where [`apply_settings`] returns `None`.
+#[cfg(not(windows))]
+pub fn bring_to_front(_hwnd: isize) {}
+
 /// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
 #[cfg(windows)]
 pub fn reposition(hwnd: isize) {
@@ -153,12 +182,7 @@ mod platform {
     /// Every call is best effort: older Windows versions don't know some DWM
     /// attributes and simply keep the default look.
     pub fn apply(window: &Window, dark: bool) -> Option<isize> {
-        let handle = window.window_handle();
-        let handle = handle.window_handle().ok()?;
-        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-            return None;
-        };
-        let hwnd = HWND(raw.hwnd.get() as *mut c_void);
+        let (hwnd, native) = native_hwnd(window)?;
 
         // `hwnd` is the live top-level window owned by `window`, which
         // outlives this call. Each function below only reads or changes that
@@ -174,7 +198,33 @@ mod platform {
         // until the user clicks it and then clicks elsewhere.
         let _ = unsafe { SetForegroundWindow(hwnd) };
 
-        Some(raw.hwnd.get())
+        Some(native)
+    }
+
+    /// Style the Settings window without hiding it from the taskbar.
+    pub fn apply_settings(window: &Window, dark: bool) -> Option<isize> {
+        let (hwnd, native) = native_hwnd(window)?;
+        set_rounded_corners(hwnd);
+        set_dark_mode(hwnd, dark);
+        Some(native)
+    }
+
+    /// Bring the Settings window to the foreground.
+    pub fn bring_to_front(hwnd: isize) {
+        // SAFETY: the caller passes a handle returned by `apply_settings`,
+        // for a window that is still alive.
+        let _ = unsafe { SetForegroundWindow(HWND(hwnd as *mut c_void)) };
+    }
+
+    /// The native handle of a Slint window, if it has one yet.
+    fn native_hwnd(window: &Window) -> Option<(HWND, isize)> {
+        let handle = window.window_handle();
+        let handle = handle.window_handle().ok()?;
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+            return None;
+        };
+        let native = raw.hwnd.get();
+        Some((HWND(native as *mut c_void), native))
     }
 
     /// Move an existing window back to the taskbar corner.

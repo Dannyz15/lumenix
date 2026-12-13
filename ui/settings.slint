@@ -1,0 +1,299 @@
+// Lumenix Settings window: sidebar navigation and the page host.
+//
+// The UI logic lives in `src/app.rs`; the pages live in `ui/settings/` so each
+// later settings issue only changes its own page file.
+
+import { Palette, ScrollView } from "std-widgets.slint";
+
+import { Theme } from "theme.slint";
+import { AboutPage } from "settings/about.slint";
+import { AutoPage } from "settings/auto.slint";
+import { FeaturesPage } from "settings/features.slint";
+import { GeneralPage } from "settings/general.slint";
+import { HotkeysPage } from "settings/hotkeys.slint";
+import { ProfilesPage } from "settings/profiles.slint";
+
+// One entry in the left navigation list.
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 42px;
+    border-radius: 6px;
+    background: root.selected
+        ? Theme.accent-soft
+        : (touch.has-hover ? Theme.hover : transparent);
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 12px;
+
+        // Centre the icon on the label's line.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    // The accent bar on the selected item.
+    if (root.selected) : Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 6px;
+        background: transparent;
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Lumenix Settings";
+    preferred-width: 760px;
+    preferred-height: 520px;
+    min-width: 640px;
+    min-height: 440px;
+    icon: @image-url("icons/lumenix-small.svg");
+    background: Palette.background;
+    default-font-size: 13px;
+
+    // The native title bar follows the same light/dark choice as the UI.
+    out property <bool> dark: Theme.dark;
+
+    // Data written by Rust.
+    in property <string> version;
+    in-out property <bool> start-with-windows;
+    in-out property <bool> start-hidden;
+    in-out property <bool> update-check-automatic;
+    in property <string> update-status;
+    in property <bool> update-error;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    in property <string> update-version;
+
+    // 0 = General, 1 = Hotkeys, 2 = Profiles, 3 = Auto brightness,
+    // 4 = Features, 5 = About.
+    in-out property <int> page: 0;
+
+    callback close-requested;
+    callback start-with-windows-toggled(checked: bool);
+    callback start-hidden-toggled(checked: bool);
+    callback update-check-toggled(checked: bool);
+    callback check-now;
+    callback install-update;
+    callback open-url(url: string);
+
+    focus-scope := FocusScope {
+        init => { self.focus(); }
+
+        key-pressed(event) => {
+            // Esc deliberately does nothing here; Ctrl+W and Alt+F4 close.
+            if (event.text == Key.W && event.modifiers.control) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            sidebar := Rectangle {
+                width: 220px;
+                background: Theme.sidebar;
+
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 16px;
+                    padding-bottom: 12px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 40px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+
+                        Image {
+                            source: @image-url("icons/lumenix-small.svg");
+                            width: 22px;
+                            height: 22px;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: "Settings";
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                        }
+                    }
+
+                    Rectangle { height: 10px; background: transparent; }
+
+                    NavItem {
+                        icon: @image-url("icons/general.svg");
+                        label: "General";
+                        selected: root.page == 0;
+                        clicked => { root.page = 0; }
+                    }
+
+                    NavItem {
+                        icon: @image-url("icons/keyboard.svg");
+                        label: "Hotkeys";
+                        selected: root.page == 1;
+                        clicked => { root.page = 1; }
+                    }
+
+                    NavItem {
+                        icon: @image-url("icons/profiles.svg");
+                        label: "Profiles";
+                        selected: root.page == 2;
+                        clicked => { root.page = 2; }
+                    }
+
+                    NavItem {
+                        icon: @image-url("icons/sun.svg");
+                        label: "Auto brightness";
+                        selected: root.page == 3;
+                        clicked => { root.page = 3; }
+                    }
+
+                    NavItem {
+                        icon: @image-url("icons/features.svg");
+                        label: "Features";
+                        selected: root.page == 4;
+                        clicked => { root.page = 4; }
+                    }
+
+                    NavItem {
+                        icon: @image-url("icons/about.svg");
+                        label: "About";
+                        selected: root.page == 5;
+                        clicked => { root.page = 5; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+
+                        Text {
+                            text: root.version == "" ? "" : "Lumenix " + root.version;
+                            font-size: 10px;
+                            color: Theme.disabled-text;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+
+            content := Rectangle {
+                horizontal-stretch: 1;
+                background: Palette.background;
+
+                scroll := ScrollView {
+                    VerticalLayout {
+                        width: scroll.visible-width;
+                        height: max(self.preferred-height, scroll.visible-height);
+                        alignment: start;
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 24px;
+                        padding-bottom: 28px;
+                        spacing: 0;
+
+                        if (root.page == 0) : GeneralPage {
+                            start-with-windows <=> root.start-with-windows;
+                            start-hidden <=> root.start-hidden;
+                            update-check-automatic <=> root.update-check-automatic;
+                            update-status: root.update-status;
+                            update-error: root.update-error;
+                            update-available: root.update-available;
+                            update-busy: root.update-busy;
+                            update-version: root.update-version;
+
+                            start-with-windows-toggled(checked) => {
+                                root.start-with-windows-toggled(checked);
+                            }
+                            start-hidden-toggled(checked) => {
+                                root.start-hidden-toggled(checked);
+                            }
+                            update-check-toggled(checked) => {
+                                root.update-check-toggled(checked);
+                            }
+                            check-now => { root.check-now(); }
+                            install-update => { root.install-update(); }
+                        }
+
+                        if (root.page == 1) : HotkeysPage { }
+                        if (root.page == 2) : ProfilesPage { }
+                        if (root.page == 3) : AutoPage { }
+                        if (root.page == 4) : FeaturesPage { }
+
+                        if (root.page == 5) : AboutPage {
+                            version: root.version;
+                            open-url(url) => { root.open-url(url); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

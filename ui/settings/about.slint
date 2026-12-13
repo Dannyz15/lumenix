@@ -1,0 +1,123 @@
+// Settings → About: app details, links and the Slint attribution.
+
+import { AboutSlint, Palette } from "std-widgets.slint";
+
+import { Theme } from "../theme.slint";
+import {
+    LinkRow,
+    PageHeader,
+    SectionHeader,
+    SettingsCard,
+    SettingsDivider,
+} from "components.slint";
+
+export component AboutPage inherits VerticalLayout {
+    in property <string> version;
+    callback open-url(url: string);
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "About";
+        description: "One app to control all your displays.";
+    }
+
+    SettingsCard {
+        HorizontalLayout {
+            padding: 18px;
+            spacing: 16px;
+
+            Image {
+                source: @image-url("../icons/lumenix-small.svg");
+                width: 56px;
+                height: 56px;
+                accessible-role: image;
+                accessible-label: "Lumenix";
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+
+                Text {
+                    text: "Lumenix";
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Palette.foreground;
+                    accessible-role: text;
+                }
+
+                Text {
+                    text: "Version " + root.version;
+                    font-size: 12px;
+                    color: Theme.secondary-text;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "Display control for Windows: brightness, colour, input and HDR for monitors of any brand.";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    SectionHeader { text: "Links"; }
+
+    SettingsCard {
+        LinkRow {
+            title: "Website and GitHub";
+            description: "github.com/Dannyz15/lumenix";
+            clicked => { root.open-url("https://github.com/Dannyz15/lumenix"); }
+        }
+
+        SettingsDivider { }
+
+        LinkRow {
+            title: "Releases";
+            description: "Download the latest installer or read the release notes.";
+            clicked => { root.open-url("https://github.com/Dannyz15/lumenix/releases/latest"); }
+        }
+
+        SettingsDivider { }
+
+        LinkRow {
+            title: "Report a problem";
+            description: "Open a new issue on GitHub.";
+            clicked => { root.open-url("https://github.com/Dannyz15/lumenix/issues/new/choose"); }
+        }
+
+        SettingsDivider { }
+
+        LinkRow {
+            title: "Licence";
+            description: "MIT OR Apache-2.0";
+            clicked => { root.open-url("https://github.com/Dannyz15/lumenix#licence"); }
+        }
+    }
+
+    SectionHeader { text: "Third-party licences"; }
+
+    Text {
+        text: "Lumenix is built with open-source software. The Slint UI toolkit is used under its Royalty-free licence; other libraries use permissive licences. See the licence files in the repository for details.";
+        font-size: 11px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        border-radius: 8px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+
+        AboutSlint {
+            height: 132px;
+        }
+    }
+}
