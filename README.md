@@ -143,6 +143,8 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 
 The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
+**Restore after sleep** puts each monitor's last brightness, contrast, colour preset and RGB gains back after the PC wakes from sleep or hibernate, the display layout changes, or a monitor is plugged back in. It waits about two seconds for the burst of Windows messages to settle and retries a few times while DDC/CI wakes up. Values that already match are not written, monitors with no remembered values are left alone, and auto brightness takes over again afterwards.
+
 Three switches keep their existing setting instead of being duplicated in `[features]`: auto brightness is `[auto] enabled`, the update check is `[updates] check_automatically`, and Start with Windows is `[settings] autostart` (plus the Run key that the tray menu changes).
 
 When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**. Idle dimming and per-app profiles arrive in a later version.

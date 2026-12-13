@@ -31,6 +31,7 @@ use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
 };
 use crate::settings_window::{self, UpdateState, UpdateSummary};
+use crate::system_events::{self, RestoreState, SystemEvents};
 use crate::theme;
 use crate::tray::{Action as TrayAction, Tray};
 use crate::updater::{self, AvailableUpdate, CheckResult, InstallEvent};
@@ -132,6 +133,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
 
     let worker = Rc::new(Worker::spawn(cli::create_backends(fake)));
     let _ = worker.send(Command::Refresh);
+
+    // The hidden listener only forwards broadcasts; the UI timer debounces them
+    // and asks the worker for a fresh monitor list, so no hardware call runs
+    // here. It stays alive even when the feature is off, so its switch works
+    // without restarting the app.
+    let system_events = Rc::new(match SystemEvents::start() {
+        Ok(events) => events,
+        Err(error) => {
+            eprintln!("lumenix: cannot listen for sleep and monitor changes: {error}");
+            SystemEvents::disabled()
+        }
+    });
+    let restore = Rc::new(RefCell::new(RestoreState::default()));
 
     let model = Rc::new(VecModel::<CardData>::default());
     window.set_cards(ModelRc::from(Rc::clone(&model)));
@@ -258,8 +272,11 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let updates = Rc::clone(&updates);
         let hotkey_manager = Rc::clone(&hotkey_manager);
         let auto = Rc::clone(&auto);
+        let system_events = Rc::clone(&system_events);
+        let restore = Rc::clone(&restore);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
-            drain_events(&worker, &model, &cards, &settings);
+            drain_events(&worker, &model, &cards, &settings, &restore);
+            poll_system_events(&system_events, &restore, &settings, &worker);
             settings.borrow_mut().save_when_due();
             let (Some(window), Some(settings_window)) = (weak.upgrade(), settings_window.upgrade())
             else {
@@ -3828,6 +3845,7 @@ fn drain_events(
     model: &VecModel<CardData>,
     cards: &RefCell<Cards>,
     settings: &RefCell<Settings>,
+    restore: &RefCell<RestoreState>,
 ) {
     let mut cards = cards.borrow_mut();
 
@@ -3836,6 +3854,36 @@ fn drain_events(
             Event::Monitors(states) => {
                 *cards = Cards::from_states(&states);
                 set_all_rows(model, &cards);
+
+                // A wake/replug refresh has come back. Send only the values
+                // that still differ; the worker clamps and checks every write.
+                if restore.borrow().is_waiting() {
+                    let plan = {
+                        let settings = settings.borrow();
+                        let enabled =
+                            features::is_enabled(&settings.config, Feature::RestoreOnWake);
+                        system_events::plan_restore(&settings.config, &states, enabled)
+                    };
+                    let mut send_failed = false;
+                    for write in &plan.writes {
+                        if worker.send(write.command()).is_err() {
+                            send_failed = true;
+                        } else {
+                            eprintln!(
+                                "lumenix: restoring {} on {} to {}",
+                                write.code(),
+                                write.id(),
+                                write.value()
+                            );
+                        }
+                    }
+                    if plan.incomplete {
+                        eprintln!("lumenix: restore incomplete, retrying while monitors settle");
+                    }
+                    restore
+                        .borrow_mut()
+                        .finish(Instant::now(), !plan.incomplete && !send_failed);
+                }
             }
             Event::Value { id, code, value } => {
                 settings.borrow_mut().remember(&id, code, value.current);
@@ -3861,6 +3909,37 @@ fn drain_events(
 
     for row in cards.expire_errors() {
         set_row(model, &cards, row);
+    }
+}
+
+/// Turn Windows wake and monitor changes into a debounced monitor refresh.
+///
+/// The listener only passes messages from its own thread into a channel, so
+/// this stays cheap on the UI thread. When the feature is off, any burst in
+/// progress is dropped and events are ignored.
+fn poll_system_events(
+    events: &SystemEvents,
+    restore: &RefCell<RestoreState>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+) {
+    let enabled = features::is_enabled(&settings.borrow().config, Feature::RestoreOnWake);
+    let mut restore = restore.borrow_mut();
+
+    if !enabled {
+        restore.cancel();
+        while events.poll().is_some() {}
+        return;
+    }
+
+    while events.poll().is_some() {
+        restore.on_event(Instant::now());
+    }
+
+    if restore.poll(Instant::now()) && worker.send(Command::Refresh).is_err() {
+        // The worker is gone, so no monitor list can arrive. Count the attempt
+        // as finished rather than leaving the state stuck waiting.
+        restore.finish(Instant::now(), false);
     }
 }
 

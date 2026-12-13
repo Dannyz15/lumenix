@@ -198,7 +198,11 @@ impl Feature {
     pub const fn available(self) -> bool {
         matches!(
             self,
-            Self::Hotkeys | Self::AutoBrightness | Self::UpdateCheck | Self::StartWithWindows
+            Self::Hotkeys
+                | Self::AutoBrightness
+                | Self::UpdateCheck
+                | Self::StartWithWindows
+                | Self::RestoreOnWake
         )
     }
 
@@ -420,6 +424,7 @@ mod tests {
                     | Feature::AutoBrightness
                     | Feature::UpdateCheck
                     | Feature::StartWithWindows
+                    | Feature::RestoreOnWake
             );
             assert_eq!(
                 feature.available(),
