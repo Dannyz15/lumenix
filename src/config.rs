@@ -18,6 +18,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::features::FeatureFlags;
+use crate::linked::LinkedConfig;
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
 use crate::schedule::AutoConfig;
@@ -107,6 +108,9 @@ pub struct Config {
     /// Update check settings and the last check.
     #[serde(default)]
     pub updates: UpdatesConfig,
+    /// Linked brightness master and per-monitor offsets.
+    #[serde(default)]
+    pub linked: LinkedConfig,
     /// Optional feature switches that have no setting of their own.
     ///
     /// Auto brightness, the update check and Start with Windows keep their
@@ -130,6 +134,7 @@ impl Default for Config {
             monitors: BTreeMap::new(),
             profiles: Vec::new(),
             updates: UpdatesConfig::default(),
+            linked: LinkedConfig::default(),
             features: FeatureFlags::default(),
         }
     }
@@ -638,6 +643,54 @@ enabled = true
         assert!(config.settings.autostart);
         assert!(config.auto.enabled);
         assert_eq!(config.features, FeatureFlags::default());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_settings_round_trip_in_their_own_table() -> TestResult {
+        let dir = TempDir::new("linked")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.linked.set_master(70);
+        config
+            .linked
+            .capture([(monitor_id(), 90), (MonitorId("MON-2".into()), 60)]);
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[linked]"));
+        assert!(text.contains("master = 70"));
+        assert!(text.contains("offsets"));
+        assert_eq!(load_from(&path), config);
+        assert_eq!(
+            load_from(&path).linked.offset(&MonitorId("MON-2".into())),
+            Some(-10)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_linked_brightness_still_loads() -> TestResult {
+        let dir = TempDir::new("old-linked")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.linked, LinkedConfig::default());
+        assert_eq!(config.linked.master_level(), 50);
+        assert!(config.linked.offsets.is_empty());
         Ok(())
     }
 

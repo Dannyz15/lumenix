@@ -6,6 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **Linked brightness:** an **All screens** master slider moves every screen together while keeping the gaps between them. Move one screen's own slider to change only that gap; hotkeys and auto brightness move the master too. Turn it on with the **Linked brightness** switch.
 - **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
 
 ## [0.2.0] - 2026-12-13

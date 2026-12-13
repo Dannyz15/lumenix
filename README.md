@@ -28,7 +28,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Per-app profiles** (for example, switch automatically when a game opens)
-- **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
+- **Optional extras,** each with its own on/off switch: idle dimming, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -145,6 +145,8 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Auto-detect | `[features] auto_detect` | on |
 
 The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+
+**Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 
 **Restore after sleep** puts each monitor's last brightness, contrast, colour preset and RGB gains back after the PC wakes from sleep or hibernate, the display layout changes, or a monitor is plugged back in. It waits about two seconds for the burst of Windows messages to settle and retries a few times while DDC/CI wakes up. Values that already match are not written, monitors with no remembered values are left alone, and auto brightness takes over again afterwards.
 

@@ -1223,6 +1223,11 @@ export component Flyout inherits Window {
     in-out property <bool> auto-enabled: false;
     in property <string> auto-status: "Off";
 
+    // Linked brightness adds one master slider above the cards. The per-screen
+    // sliders stay visible so a single screen can change its own gap.
+    in property <bool> linked-enabled: false;
+    in-out property <int> linked-master: 50;
+
     // The update notice. Rust keeps these in step with the background check.
     in property <bool> update-available: false;
     in property <string> update-version: "";
@@ -1272,6 +1277,7 @@ export component Flyout inherits Window {
     ];
 
     callback brightness-changed(index: int, value: int);
+    callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
@@ -1664,6 +1670,15 @@ export component Flyout inherits Window {
 
                 VerticalLayout {
                     spacing: 12px;
+
+                    if (root.linked-enabled) : SliderRow {
+                        label: "All screens";
+                        value: root.linked-master;
+                        maximum: 100;
+                        tint: Theme.accent;
+                        accessible-label-text: "Brightness, all screens";
+                        changed(value) => { root.linked-brightness-changed(value); }
+                    }
 
                     for card[index] in root.cards : MonitorCard {
                         card: card;

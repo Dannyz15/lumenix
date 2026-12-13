@@ -204,6 +204,7 @@ impl Feature {
                 | Self::StartWithWindows
                 | Self::Osd
                 | Self::RestoreOnWake
+                | Self::LinkedBrightness
         )
     }
 
@@ -427,6 +428,7 @@ mod tests {
                     | Feature::StartWithWindows
                     | Feature::Osd
                     | Feature::RestoreOnWake
+                    | Feature::LinkedBrightness
             );
             assert_eq!(
                 feature.available(),
