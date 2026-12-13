@@ -639,11 +639,13 @@ fn ramp_all_brightness(
             }
             // Auto is the lowest priority, so a slider, idle dimming or a
             // per-app profile that still has a claim wins over this target.
+            // Those sources apply their own level; auto must never re-send a
+            // manual level after a newer manual change replaced it.
             auto.arbiter.request(id.clone(), Source::Auto, target, None);
-            let Some(level) = auto.arbiter.level_for(&id, now) else {
+            if auto.arbiter.source_for(&id, now) != Some(Source::Auto) {
                 continue;
-            };
-            let next = next_auto_brightness(brightness.current, level, brightness.max);
+            }
+            let next = next_auto_brightness(brightness.current, target, brightness.max);
             if next == brightness.current {
                 continue;
             }
@@ -681,11 +683,17 @@ fn level_from_value(value: u16, maximum: u16) -> u8 {
     level.min(100) as u8
 }
 
-/// The level a slider move asked for on the card at `row`.
-fn card_level(cards: &RefCell<Cards>, row: i32, value: u16) -> Option<u8> {
+/// The card row and monitor value a slider move asks for.
+fn card_value(cards: &RefCell<Cards>, row: i32, current: u16) -> Option<(usize, VcpValue)> {
     let row = usize_index(row)?;
     let maximum = cards.borrow().data.get(row)?.brightness?.max;
-    Some(level_from_value(value, maximum))
+    Some((
+        row,
+        VcpValue {
+            current: current.min(maximum),
+            max: maximum,
+        },
+    ))
 }
 
 /// Register a manual brightness claim, so the arbiter keeps it over auto.
@@ -705,6 +713,53 @@ fn claim_manual(auto: &RefCell<AutoState>, settings: &RefCell<Settings>, id: Mon
         None
     };
     auto.arbiter.request(id, Source::Manual, level, until);
+}
+
+/// Apply one manual brightness value to a card.
+///
+/// This is the shared write path for a manual slider or hotkey step. It
+/// replaces the monitor's previous Manual claim, updates the card at once (so
+/// the next hotkey steps from the value the user just chose, not an older
+/// worker reply) and queues the write.
+fn apply_manual_brightness(
+    row: usize,
+    value: VcpValue,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let id = {
+        let mut cards = cards.borrow_mut();
+        let Cards { data, states, .. } = &mut *cards;
+        let Some(card) = data.get_mut(row) else {
+            return;
+        };
+        card.brightness = Some(value);
+        if let Some(state) = states.iter_mut().find(|state| state.info.id == card.id)
+            && let Some(saved) = &mut state.brightness
+        {
+            saved.current = value.current;
+        }
+        card.id.clone()
+    };
+
+    claim_manual(
+        auto,
+        settings,
+        id.clone(),
+        level_from_value(value.current, value.max),
+    );
+    settings
+        .borrow_mut()
+        .remember(&id, vcp::BRIGHTNESS, value.current);
+    let _ = worker.send(Command::SetBrightness {
+        id,
+        value: value.current,
+    });
+    let cards = cards.borrow();
+    set_row(model, &cards, row);
 }
 
 /// The manual claims a profile's brightness writes make.
@@ -1304,22 +1359,26 @@ fn connect_callbacks(
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
     let auto_state = Rc::clone(auto);
+    let slider_model = Rc::clone(model);
     let weak = window.as_weak();
     window.on_brightness_changed(move |index, value| {
-        if let Some(id) = card_id(&state, index) {
-            if let Some(window) = weak.upgrade() {
-                pause_auto_for_manual_change(&window, &profile_settings, &auto_state);
-            }
-            if let Some(level) = card_level(&state, index, vcp_value(value)) {
-                claim_manual(&auto_state, &profile_settings, id.clone(), level);
-            }
-            let _ = handle.send(Command::SetBrightness {
-                id,
-                value: vcp_value(value),
-            });
-            if let Some(window) = weak.upgrade() {
-                mark_profile_custom(&window, &profile_settings);
-            }
+        let Some((row, value)) = card_value(&state, index, vcp_value(value)) else {
+            return;
+        };
+        if let Some(window) = weak.upgrade() {
+            pause_auto_for_manual_change(&window, &profile_settings, &auto_state);
+        }
+        apply_manual_brightness(
+            row,
+            value,
+            &slider_model,
+            &state,
+            &profile_settings,
+            &handle,
+            &auto_state,
+        );
+        if let Some(window) = weak.upgrade() {
+            mark_profile_custom(&window, &profile_settings);
         }
     });
 
@@ -1739,28 +1798,48 @@ fn apply_profile(index: usize, context: &ApplyContext<'_>) {
     }
 }
 
-/// Queue a profile's writes, show its values on the cards and remember it.
-fn apply_profile_value(profile: &Profile, context: &ApplyContext<'_>) {
-    let (commands, claims) = {
-        let cards = context.cards.borrow();
-        let commands = profiles::commands(profile, &cards.states);
-        let claims = profile_claims(&cards, &commands);
-        (commands, claims)
+/// Queue a profile's writes, replace its Manual claims and show the values.
+fn apply_profile_writes(
+    commands: &[Command],
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let claims = {
+        let cards = cards.borrow();
+        profile_claims(&cards, commands)
     };
 
     for (id, level) in claims {
-        claim_manual(context.auto, context.settings, id, level);
+        claim_manual(auto, settings, id, level);
     }
 
-    for command in &commands {
-        let _ = context.worker.send(command.clone());
+    for command in commands {
+        let _ = worker.send(command.clone());
     }
 
-    {
-        let mut cards = context.cards.borrow_mut();
-        cards.apply_commands(&commands);
-        set_all_rows(context.model, &cards);
-    }
+    let mut cards = cards.borrow_mut();
+    cards.apply_commands(commands);
+    set_all_rows(model, &cards);
+}
+
+/// Apply a profile to the monitors connected now and make it active.
+fn apply_profile_value(profile: &Profile, context: &ApplyContext<'_>) {
+    let commands = {
+        let cards = context.cards.borrow();
+        profiles::commands(profile, &cards.states)
+    };
+
+    apply_profile_writes(
+        &commands,
+        context.model,
+        context.cards,
+        context.settings,
+        context.worker,
+        context.auto,
+    );
 
     context
         .settings
@@ -2577,7 +2656,7 @@ fn step_all_brightness(
     worker: &WorkerHandle,
     auto: &RefCell<AutoState>,
 ) {
-    let changes: Vec<(usize, MonitorId, VcpValue)> = {
+    let changes: Vec<(usize, VcpValue)> = {
         let mut cards = cards.borrow_mut();
         let mut changes = Vec::new();
         for (row, card) in cards.data.iter_mut().enumerate() {
@@ -2585,27 +2664,13 @@ fn step_all_brightness(
                 continue;
             };
             card.brightness = Some(next);
-            changes.push((row, card.id.clone(), next));
+            changes.push((row, next));
         }
         changes
     };
 
-    for (row, id, value) in changes {
-        claim_manual(
-            auto,
-            settings,
-            id.clone(),
-            level_from_value(value.current, value.max),
-        );
-        settings
-            .borrow_mut()
-            .remember(&id, vcp::BRIGHTNESS, value.current);
-        let _ = worker.send(Command::SetBrightness {
-            id,
-            value: value.current,
-        });
-        let cards = cards.borrow();
-        set_row(model, &cards, row);
+    for (row, value) in changes {
+        apply_manual_brightness(row, value, model, cards, settings, worker, auto);
     }
 }
 
@@ -2707,7 +2772,9 @@ mod tests {
     use crate::config::MonitorValues;
     use crate::controls::Preset;
     use crate::monitors::caps::{self, Capabilities};
-    use crate::monitors::fake::{FakeMonitor, MSI_MP251_CAPS};
+    use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
+
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     fn value(current: u16, max: u16) -> VcpValue {
         VcpValue { current, max }
@@ -2785,6 +2852,68 @@ mod tests {
                 (vcp::GREEN_GAIN, value(50, 100)),
                 (vcp::BLUE_GAIN, value(50, 100)),
             ]),
+        }
+    }
+
+    fn local_now() -> TestResult<LocalDateTime> {
+        LocalDateTime::now().ok_or_else(|| std::io::Error::other("no local time").into())
+    }
+
+    fn test_settings(auto_enabled: bool, pause: PausePolicy) -> Settings {
+        let mut settings = Settings {
+            config: Config::default(),
+            save: SaveDebounce::default(),
+            profile_changed: false,
+        };
+        settings.config.auto.enabled = auto_enabled;
+        settings.config.auto.pause = pause;
+        settings
+    }
+
+    fn auto_with_claim(id: &MonitorId, level: u8) -> RefCell<AutoState> {
+        let auto = RefCell::new(AutoState::default());
+        auto.borrow_mut()
+            .arbiter
+            .request(id.clone(), Source::Auto, level, None);
+        auto
+    }
+
+    fn pause_auto(auto: &RefCell<AutoState>, policy: PausePolicy) -> TestResult {
+        let now = local_now()?;
+        auto.borrow_mut()
+            .arbiter
+            .pause_for_manual_change(policy, now, None);
+        Ok(())
+    }
+
+    /// Start a worker on the simulated monitors and wait until it has listed
+    /// them, so it knows which backend owns each monitor.
+    fn running_worker() -> TestResult<WorkerHandle> {
+        let handle = Worker::spawn(vec![Box::new(FakeBackend::user_setup())]);
+        handle.send(Command::Refresh)?;
+        loop {
+            if let Event::Monitors(_) = handle.events().recv_timeout(Duration::from_secs(5))? {
+                return Ok(handle);
+            }
+        }
+    }
+
+    /// Wait until the worker reports `expected` brightness for `id`.
+    fn wait_for_brightness(handle: &WorkerHandle, id: &MonitorId, expected: u16) -> TestResult {
+        loop {
+            match handle.events().recv_timeout(Duration::from_secs(5))? {
+                Event::Value {
+                    id: event_id,
+                    code,
+                    value,
+                } if code == vcp::BRIGHTNESS && &event_id == id && value.current == expected => {
+                    return Ok(());
+                }
+                Event::Error { error, .. } => {
+                    return Err(std::io::Error::other(format!("worker error: {error}")).into());
+                }
+                _ => {}
+            }
         }
     }
 
@@ -3242,10 +3371,11 @@ mod tests {
     fn a_slider_move_uses_the_card_scale() {
         let cards = RefCell::new(Cards::from_states(&[msi_state()]));
 
-        assert_eq!(card_level(&cards, 0, 40), Some(40));
-        assert_eq!(card_level(&cards, 0, 100), Some(100));
-        assert_eq!(card_level(&cards, -1, 40), None);
-        assert_eq!(card_level(&cards, 99, 40), None);
+        assert_eq!(card_value(&cards, 0, 40), Some((0, value(40, 100))));
+        assert_eq!(card_value(&cards, 0, 100), Some((0, value(100, 100))));
+        assert_eq!(card_value(&cards, 0, 250), Some((0, value(100, 100))));
+        assert_eq!(card_value(&cards, -1, 40), None);
+        assert_eq!(card_value(&cards, 99, 40), None);
     }
 
     #[test]
@@ -3281,6 +3411,140 @@ mod tests {
 
         assert!(!commands.is_empty());
         assert!(profile_claims(&cards, &commands).is_empty());
+    }
+
+    #[test]
+    fn a_hotkey_replaces_a_sliders_manual_claim() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(90, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(true, PausePolicy::OneHour));
+        let auto = auto_with_claim(&msi_id(), 90);
+        pause_auto(&auto, PausePolicy::OneHour)?;
+
+        // The slider to 40 replaces auto's claim and updates the card before
+        // the worker has time to read the value back.
+        apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+
+        step_all_brightness(
+            -hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(30, 100)));
+        let now = local_now()?;
+        assert_eq!(
+            auto.borrow().arbiter.source_for(&msi_id(), now),
+            Some(Source::Manual)
+        );
+        assert_eq!(auto.borrow().arbiter.level_for(&msi_id(), now), Some(30));
+        wait_for_brightness(&worker, &msi_id(), 30)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_hotkey_replaces_the_slider_claim_with_auto_off() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(90, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(false, PausePolicy::OneHour));
+        let auto = RefCell::new(AutoState::default());
+
+        apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+        step_all_brightness(
+            -hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(30, 100)));
+        let now = local_now()?;
+        assert_eq!(
+            auto.borrow().arbiter.source_for(&msi_id(), now),
+            Some(Source::Manual)
+        );
+        assert_eq!(auto.borrow().arbiter.level_for(&msi_id(), now), Some(30));
+        wait_for_brightness(&worker, &msi_id(), 30)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_replaces_a_sliders_manual_claim() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(90, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(true, PausePolicy::OneHour));
+        let auto = auto_with_claim(&msi_id(), 90);
+        pause_auto(&auto, PausePolicy::OneHour)?;
+
+        apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+
+        let evening = profile(
+            "Evening",
+            false,
+            MonitorValues {
+                brightness: Some(70),
+                ..MonitorValues::default()
+            },
+        );
+        let commands = {
+            let cards = cards.borrow();
+            profiles::commands(&evening, &cards.states)
+        };
+        apply_profile_writes(&commands, &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(70, 100)));
+        let now = local_now()?;
+        assert_eq!(
+            auto.borrow().arbiter.source_for(&msi_id(), now),
+            Some(Source::Manual)
+        );
+        assert_eq!(auto.borrow().arbiter.level_for(&msi_id(), now), Some(70));
+        wait_for_brightness(&worker, &msi_id(), 70)?;
+        Ok(())
+    }
+
+    #[test]
+    fn auto_does_not_ramp_towards_a_manual_claim() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(40, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(true, PausePolicy::OneHour));
+        let auto = auto_with_claim(&msi_id(), 90);
+        // A Manual claim that is still active must win, even if auto is not
+        // paused. Auto applies its own levels only, never the manual one.
+        auto.borrow_mut()
+            .arbiter
+            .request(msi_id(), Source::Manual, 40, None);
+
+        ramp_all_brightness(90, local_now()?, &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        assert!(matches!(
+            worker.events().try_recv(),
+            Err(TryRecvError::Empty)
+        ));
+        Ok(())
     }
 
     #[test]
