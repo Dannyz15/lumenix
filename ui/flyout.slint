@@ -1690,10 +1690,15 @@ export component Flyout inherits Window {
                             }
                         }
 
-                        AutoSwitch {
-                            checked <=> root.auto-enabled;
-                            label: "Auto brightness, " + root.auto-status;
-                            toggled(checked) => { root.auto-toggled(checked); }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+
+                            AutoSwitch {
+                                checked <=> root.auto-enabled;
+                                label: "Auto brightness, " + root.auto-status;
+                                toggled(checked) => { root.auto-toggled(checked); }
+                            }
                         }
                     }
                 }

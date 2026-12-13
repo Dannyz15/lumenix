@@ -328,19 +328,24 @@ export component ChoiceButton inherits Rectangle {
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
-        spacing: 6px;
+        spacing: 8px;
         alignment: center;
 
-        if (root.show-swatch) : Rectangle {
-            width: 11px;
-            height: 11px;
-            border-radius: 6px;
-            background: root.swatch;
-            border-width: 1px;
-            border-color: root.selected
-                ? Theme.on-accent.with-alpha(0.6)
-                : Theme.card-stroke;
-            accessible-role: none;
+        if (root.show-swatch) : VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                width: 11px;
+                height: 11px;
+                border-radius: 6px;
+                background: root.swatch;
+                border-width: 1px;
+                border-color: root.selected
+                    ? Theme.on-accent.with-alpha(0.6)
+                    : Theme.card-stroke;
+                accessible-role: none;
+            }
         }
 
         Text {
