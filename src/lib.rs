@@ -13,6 +13,7 @@ pub mod features;
 pub mod hotkeys;
 pub mod location;
 pub mod monitors;
+pub mod osd;
 pub mod profiles;
 pub mod schedule;
 pub mod settings_window;

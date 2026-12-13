@@ -202,6 +202,7 @@ impl Feature {
                 | Self::AutoBrightness
                 | Self::UpdateCheck
                 | Self::StartWithWindows
+                | Self::Osd
                 | Self::RestoreOnWake
         )
     }
@@ -424,6 +425,7 @@ mod tests {
                     | Feature::AutoBrightness
                     | Feature::UpdateCheck
                     | Feature::StartWithWindows
+                    | Feature::Osd
                     | Feature::RestoreOnWake
             );
             assert_eq!(

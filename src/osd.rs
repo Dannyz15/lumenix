@@ -1,0 +1,786 @@
+//! On-screen brightness popup (OSD).
+//!
+//! A small pill appears at the bottom of every screen whose brightness changed
+//! by a hotkey, a profile or a tray scroll. It fades out after about 1.5 s and
+//! a new change on the same screen updates the pill and restarts the timer, so
+//! pills never stack.
+//!
+//! The window is borderless, always on top, click-through and never takes
+//! focus, so typing in another app is not interrupted. Placement maths is pure
+//! and tested; the Win32 part maps a [`MonitorId`] to its monitor rectangle and
+//! DPI scale.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use slint::{
+    ComponentHandle, Global, PhysicalPosition, PhysicalSize, PlatformError, Timer, TimerMode,
+    WindowPosition,
+};
+
+use crate::app::ui::{Osd as OsdWindow, Palette as UiPalette, Theme as UiTheme};
+use crate::monitors::{MonitorId, MonitorInfo};
+use crate::theme;
+use crate::window_style::{self, Rect, Size};
+
+/// How long the pill stays fully visible, in milliseconds.
+pub const VISIBLE_MILLIS: u64 = 1500;
+
+/// The fade-out time after [`VISIBLE_MILLIS`].
+const FADE: Duration = Duration::from_millis(180);
+
+/// How often the fade timer checks the deadline.
+const TICK: Duration = Duration::from_millis(40);
+
+/// The pill's size in logical pixels. Keep in step with `ui/osd.slint`.
+pub const PILL_SIZE: Size = Size {
+    width: 336,
+    height: 76,
+};
+
+/// The gap between the pill and the bottom of the work area, in logical pixels.
+pub const BOTTOM_MARGIN: i32 = 32;
+
+/// What asked for a brightness change. Only some sources show the popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsdSource {
+    /// A brightness hotkey.
+    Hotkey,
+    /// A profile applied from the flyout, the tray or a hotkey.
+    Profile,
+    /// A scroll over the tray icon (the tray scroll feature arrives later).
+    TrayScroll,
+    /// The auto brightness ramp.
+    Auto,
+    /// A slider in the flyout or Settings.
+    Slider,
+}
+
+impl OsdSource {
+    /// Whether this source should show the popup.
+    ///
+    /// Auto brightness and slider drags change brightness continuously, so a
+    /// pill for every step would be noise. Hotkeys, profiles and tray scrolls
+    /// are deliberate single changes and do show it.
+    pub const fn shows_osd(self) -> bool {
+        matches!(self, Self::Hotkey | Self::Profile | Self::TrayScroll)
+    }
+}
+
+/// Whether a change shows the popup at all.
+///
+/// The feature switch is checked here, so a disabled popup never creates or
+/// shows a window.
+pub fn should_show(enabled: bool, source: OsdSource, changes: &[(MonitorId, u8)]) -> bool {
+    enabled && source.shows_osd() && !changes.is_empty()
+}
+
+/// Where to place the pill on a monitor.
+///
+/// `work_area` is the monitor's work area in physical pixels (without the
+/// taskbar), `scale` is its DPI scale and the result is the pill's physical
+/// rectangle: bottom centre and never outside the work area.
+pub fn pill_rect(work_area: Rect, scale: f32) -> Rect {
+    pill_rect_for(work_area, scale, PILL_SIZE, BOTTOM_MARGIN)
+}
+
+/// The same placement for a given logical size and margin, for the tests.
+pub fn pill_rect_for(work_area: Rect, scale: f32, size: Size, margin: i32) -> Rect {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let width = scaled_length(size.width, scale);
+    let height = scaled_length(size.height, scale);
+    let margin = scaled_length(margin, scale);
+
+    let left = work_area.left + (work_area.right - work_area.left - width) / 2;
+    let top = work_area.bottom - margin - height;
+    let max_left = (work_area.right - width).max(work_area.left);
+    let max_top = (work_area.bottom - height).max(work_area.top);
+    let left = left.clamp(work_area.left, max_left);
+    let top = top.clamp(work_area.top, max_top);
+
+    Rect {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+/// A logical length in physical pixels, at least one pixel.
+fn scaled_length(value: i32, scale: f32) -> i32 {
+    let scaled = (value as f32 * scale).round();
+    if scaled.is_finite() {
+        scaled.clamp(1.0, i32::MAX as f32) as i32
+    } else {
+        value.max(1)
+    }
+}
+
+/// One on-screen pill, one per monitor.
+struct Entry {
+    id: MonitorId,
+    window: OsdWindow,
+    /// When the visible time ends and the fade starts.
+    deadline: Instant,
+    /// Whether the pill is currently fading out.
+    fading: bool,
+    /// Whether the native window is mapped.
+    visible: bool,
+}
+
+/// Everything the popup keeps between changes.
+#[derive(Default)]
+struct State {
+    windows: Vec<Entry>,
+    names: BTreeMap<MonitorId, String>,
+}
+
+/// The on-screen popup manager. Lives on the UI thread with the other windows.
+pub struct Osd {
+    enabled: Cell<bool>,
+    theme: Cell<Option<theme::ResolvedTheme>>,
+    state: Rc<RefCell<State>>,
+    timer: Rc<Timer>,
+}
+
+impl Osd {
+    /// Create the manager. With `enabled` off, no window is ever created.
+    pub fn new(enabled: bool, resolved: theme::ResolvedTheme) -> Self {
+        Self {
+            enabled: Cell::new(enabled),
+            theme: Cell::new(Some(resolved)),
+            state: Rc::new(RefCell::new(State::default())),
+            timer: Rc::new(Timer::default()),
+        }
+    }
+
+    /// Turn the popup on or off live from the Features page.
+    pub fn set_enabled(&self, enabled: bool) {
+        if self.enabled.replace(enabled) == enabled {
+            return;
+        }
+        if enabled {
+            self.prepare_known_monitors();
+        } else {
+            self.hide_all();
+        }
+    }
+
+    /// Remember the monitor names shown in the pill.
+    ///
+    /// When the popup is on, this also creates the hidden native windows ahead
+    /// of the first change, so a hotkey never has to show a brand-new window
+    /// (and can never take focus from the app in front).
+    pub fn set_monitors<'a>(&self, monitors: impl IntoIterator<Item = &'a MonitorInfo>) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.names.clear();
+            for monitor in monitors {
+                state.names.insert(monitor.id.clone(), monitor.name.clone());
+            }
+        }
+        if self.enabled.get() {
+            self.prepare_known_monitors();
+        }
+    }
+
+    /// Copy a theme change into every pill that already has a window.
+    pub fn set_theme(&self, resolved: theme::ResolvedTheme) {
+        self.theme.set(Some(resolved));
+        let state = self.state.borrow();
+        for entry in &state.windows {
+            apply_theme(&entry.window, resolved);
+        }
+    }
+
+    /// Show or update a pill for every changed screen.
+    ///
+    /// This only updates Slint properties and Win32 window placement; it never
+    /// waits for a monitor. One pill per screen is reused, so a second change
+    /// while it is visible just updates it and restarts the timer.
+    pub fn show(
+        &self,
+        source: OsdSource,
+        changes: &[(MonitorId, u8)],
+    ) -> Result<(), PlatformError> {
+        if !should_show(self.enabled.get(), source, changes) {
+            return Ok(());
+        }
+
+        let displays = platform::displays();
+        let now = Instant::now();
+        let mut state = self.state.borrow_mut();
+
+        for (id, level) in changes {
+            let level = (*level).min(100);
+            let index = match state.windows.iter().position(|entry| &entry.id == id) {
+                Some(index) => index,
+                None => {
+                    let window = OsdWindow::new()?;
+                    prepare_window(&window, self.theme.get());
+                    let entry = Entry {
+                        id: id.clone(),
+                        window,
+                        deadline: now,
+                        fading: false,
+                        visible: false,
+                    };
+                    state.windows.push(entry);
+                    state.windows.len() - 1
+                }
+            };
+
+            let display = display_for(&displays, id);
+            let rect = pill_rect(display.work_area, display.scale);
+            let name = state.names.get(id).cloned().unwrap_or_default();
+            let entry = &mut state.windows[index];
+            entry.window.set_monitor_name(name.into());
+            entry.window.set_brightness(i32::from(level));
+            set_window_rect(&entry.window, rect);
+
+            // Put the no-activate bits on the hidden native window before it is
+            // shown; winit may have rewritten the extended style on its hide.
+            window_style::apply_osd(entry.window.window());
+            let foreground = window_style::foreground_window();
+            if !entry.visible {
+                entry.window.show()?;
+                entry.visible = true;
+            }
+            window_style::apply_osd(entry.window.window());
+            // Set the physical size again now that the window exists, so a
+            // different DPI scale on another screen cannot resize the pill.
+            set_window_rect(&entry.window, rect);
+            window_style::restore_foreground(foreground);
+            entry.window.set_shown(true);
+            entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
+            entry.fading = false;
+        }
+
+        drop(state);
+        self.start_timer();
+        Ok(())
+    }
+
+    /// Hide every pill, for example when the feature is switched off.
+    pub fn hide_all(&self) {
+        let mut state = self.state.borrow_mut();
+        for entry in &mut state.windows {
+            entry.window.set_shown(false);
+            if entry.visible {
+                if let Err(error) = entry.window.hide() {
+                    eprintln!("lumenix: cannot hide the on-screen popup: {error}");
+                }
+                // winit rewrites the extended style on a hide; put the
+                // no-activate and click-through bits back.
+                window_style::apply_osd(entry.window.window());
+                entry.visible = false;
+            }
+            entry.fading = false;
+        }
+    }
+
+    /// Create hidden windows for every monitor already listed.
+    fn prepare_known_monitors(&self) {
+        let displays = platform::displays();
+        let pending = {
+            let state = self.state.borrow();
+            state
+                .names
+                .iter()
+                .filter(|(id, _)| !state.windows.iter().any(|entry| &entry.id == *id))
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .collect::<Vec<_>>()
+        };
+
+        for (id, name) in pending {
+            let Ok(window) = OsdWindow::new() else {
+                continue;
+            };
+            prepare_window(&window, self.theme.get());
+            let display = display_for(&displays, &id);
+            set_window_rect(&window, pill_rect(display.work_area, display.scale));
+            window.set_monitor_name(name.into());
+            window.set_brightness(0);
+
+            // Create the native window and its style now, while no one is
+            // waiting for the popup, then hide it again before it draws.
+            let foreground = window_style::foreground_window();
+            if let Err(error) = window.show() {
+                eprintln!("lumenix: cannot prepare the on-screen popup: {error}");
+                continue;
+            }
+            window_style::apply_osd(window.window());
+            window_style::restore_foreground(foreground);
+            // The window now exists; fix its physical size for this monitor's
+            // DPI before it is hidden again.
+            set_window_rect(&window, pill_rect(display.work_area, display.scale));
+            if let Err(error) = window.hide() {
+                eprintln!("lumenix: cannot hide the on-screen popup: {error}");
+            }
+            window_style::apply_osd(window.window());
+
+            self.state.borrow_mut().windows.push(Entry {
+                id,
+                window,
+                deadline: Instant::now(),
+                fading: false,
+                visible: false,
+            });
+        }
+    }
+
+    /// Start the fade timer, restarting it when a pill is updated.
+    fn start_timer(&self) {
+        let state = Rc::downgrade(&self.state);
+        let timer = Rc::clone(&self.timer);
+        self.timer.start(TimerMode::Repeated, TICK, move || {
+            let Some(state) = state.upgrade() else {
+                timer.stop();
+                return;
+            };
+            if !tick(&mut state.borrow_mut()) {
+                timer.stop();
+            }
+        });
+    }
+}
+
+/// One fade timer tick. Returns `true` while any pill is still visible.
+fn tick(state: &mut State) -> bool {
+    let now = Instant::now();
+    let mut active = false;
+
+    for entry in &mut state.windows {
+        if entry.deadline > now {
+            active = true;
+            continue;
+        }
+        if !entry.visible {
+            continue;
+        }
+        if !entry.fading {
+            entry.fading = true;
+            entry.window.set_shown(false);
+        }
+        if now.saturating_duration_since(entry.deadline) >= FADE {
+            if let Err(error) = entry.window.hide() {
+                eprintln!("lumenix: cannot hide the on-screen popup: {error}");
+            }
+            // winit rewrites the extended style on a hide; put the
+            // no-activate and click-through bits back before the next show.
+            window_style::apply_osd(entry.window.window());
+            entry.visible = false;
+            entry.fading = false;
+        } else {
+            active = true;
+        }
+    }
+
+    active
+}
+
+/// Apply a theme and the Fluent palette to one pill.
+fn apply_theme(window: &OsdWindow, resolved: theme::ResolvedTheme) {
+    crate::app::set_theme_global(UiTheme::get(window), resolved);
+    let scheme = if resolved.dark {
+        slint::language::ColorScheme::Dark
+    } else {
+        slint::language::ColorScheme::Light
+    };
+    UiPalette::get(window).set_color_scheme(scheme);
+}
+
+/// Create a pill and give it the current theme before it is shown.
+fn prepare_window(window: &OsdWindow, resolved: Option<theme::ResolvedTheme>) {
+    if let Some(resolved) = resolved {
+        apply_theme(window, resolved);
+    }
+}
+
+/// Size and place the native window of a pill.
+fn set_window_rect(window: &OsdWindow, rect: Rect) {
+    let width = u32::try_from(rect.right - rect.left).unwrap_or(1).max(1);
+    let height = u32::try_from(rect.bottom - rect.top).unwrap_or(1).max(1);
+    window.window().set_size(PhysicalSize::new(width, height));
+    window
+        .window()
+        .set_position(WindowPosition::Physical(PhysicalPosition::new(
+            rect.left, rect.top,
+        )));
+}
+
+/// The monitor a pill belongs to, or the primary monitor when its device path
+/// is not in the display list (for example a simulated monitor).
+fn display_for(displays: &[platform::Display], id: &MonitorId) -> platform::Display {
+    displays
+        .iter()
+        .find(|display| {
+            display
+                .id
+                .as_deref()
+                .is_some_and(|path| path.eq_ignore_ascii_case(&id.0))
+        })
+        .or_else(|| displays.iter().find(|display| display.primary))
+        .or_else(|| displays.first())
+        .cloned()
+        .unwrap_or(platform::Display {
+            id: None,
+            work_area: Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            scale: 1.0,
+            primary: true,
+        })
+}
+
+/// Windows display helpers. Other systems have no OSD window style.
+#[cfg(windows)]
+mod platform {
+    use std::mem::size_of;
+    use std::ptr;
+
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+        MONITORINFOEXW,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+    use windows::core::{BOOL, PCWSTR};
+
+    use crate::window_style::Rect;
+
+    /// `EDD_GET_DEVICE_INTERFACE_NAME`: report the monitor's device path.
+    const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
+
+    /// One display as Windows describes it.
+    #[derive(Debug, Clone)]
+    pub struct Display {
+        /// The monitor's device path, when Windows reports one.
+        pub id: Option<String>,
+        /// Work area in physical pixels, without the taskbar.
+        pub work_area: Rect,
+        /// DPI scale, where 1.0 is 96 DPI.
+        pub scale: f32,
+        /// Whether this is the primary monitor.
+        pub primary: bool,
+    }
+
+    /// Every monitor currently attached to the desktop.
+    pub fn displays() -> Vec<Display> {
+        hmonitors()
+            .into_iter()
+            .filter_map(display)
+            .collect::<Vec<_>>()
+    }
+
+    /// Read one monitor's work area, device path and DPI scale.
+    fn display(hmonitor: HMONITOR) -> Option<Display> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `info` is a zeroed MONITORINFOEXW with `cbSize` set, and
+        // GetMonitorInfoW only writes into it.
+        unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) }
+            .ok()
+            .ok()?;
+
+        let rect = info.monitorInfo.rcWork;
+        let primary = info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+        Some(Display {
+            id: device_path(&info),
+            work_area: Rect {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            scale: dpi_scale(hmonitor),
+            primary,
+        })
+    }
+
+    /// Every monitor attached to the desktop (`EnumDisplayMonitors`).
+    fn hmonitors() -> Vec<HMONITOR> {
+        unsafe extern "system" fn collect(
+            hmonitor: HMONITOR,
+            _hdc: HDC,
+            _rect: *mut RECT,
+            data: LPARAM,
+        ) -> BOOL {
+            // SAFETY: `data` is the pointer to the caller's list passed below.
+            // The list outlives the call and is not used anywhere else meanwhile.
+            let monitors = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+            monitors.push(hmonitor);
+            BOOL(1)
+        }
+
+        let mut monitors = Vec::new();
+        // SAFETY: no device context and no clip rectangle select every monitor,
+        // and `collect` only writes into `monitors`.
+        let found = unsafe {
+            EnumDisplayMonitors(
+                None,
+                None,
+                Some(collect),
+                LPARAM(ptr::from_mut(&mut monitors) as isize),
+            )
+        };
+        if found.as_bool() {
+            monitors
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The device interface path of the display behind a monitor handle.
+    fn device_path(info: &MONITORINFOEXW) -> Option<String> {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `device` is a zeroed DISPLAY_DEVICEW with `cb` set, and the
+        // device name is the NUL-terminated string Windows just returned.
+        let found = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                0,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !found.as_bool() {
+            return None;
+        }
+        let path = utf16(&device.DeviceID);
+        (!path.is_empty()).then_some(path)
+    }
+
+    /// The monitor's effective DPI scale, falling back to 100 %.
+    fn dpi_scale(hmonitor: HMONITOR) -> f32 {
+        let mut x = 0u32;
+        let mut y = 0u32;
+        // SAFETY: `hmonitor` is live and both out-pointers are valid u32s.
+        let result = unsafe { GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+        if result.is_ok() && x > 0 {
+            x as f32 / 96.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Decode a NUL-terminated UTF-16 string from Windows.
+    fn utf16(text: &[u16]) -> String {
+        let end = text
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(text.len());
+        String::from_utf16_lossy(&text[..end]).trim().to_string()
+    }
+}
+
+/// Other systems have no monitor list; the pill uses a default screen.
+#[cfg(not(windows))]
+mod platform {
+    use crate::window_style::Rect;
+
+    /// One display as Windows would describe it.
+    #[derive(Debug, Clone)]
+    pub struct Display {
+        /// The monitor's device path, when the system reports one.
+        pub id: Option<String>,
+        /// Work area in physical pixels, without the taskbar.
+        pub work_area: Rect,
+        /// DPI scale, where 1.0 is 96 DPI.
+        pub scale: f32,
+        /// Whether this is the primary monitor.
+        pub primary: bool,
+    }
+
+    /// No display API outside Windows, so the popup falls back to one screen.
+    pub fn displays() -> Vec<Display> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id() -> MonitorId {
+        MonitorId(r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f}".into())
+    }
+
+    fn work_area() -> Rect {
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        }
+    }
+
+    #[test]
+    fn the_pill_sits_bottom_centre_of_the_work_area() {
+        assert_eq!(
+            pill_rect(work_area(), 1.0),
+            Rect {
+                left: 792,
+                top: 932,
+                right: 1128,
+                bottom: 1008,
+            }
+        );
+    }
+
+    #[test]
+    fn the_pill_scales_with_the_monitor_dpi() {
+        assert_eq!(
+            pill_rect(work_area(), 1.5),
+            Rect {
+                left: 708,
+                top: 878,
+                right: 1212,
+                bottom: 992,
+            }
+        );
+    }
+
+    #[test]
+    fn the_pill_follows_a_monitor_left_of_the_primary_one() {
+        let area = Rect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+
+        assert_eq!(
+            pill_rect(area, 1.0),
+            Rect {
+                left: -1128,
+                top: 932,
+                right: -792,
+                bottom: 1008,
+            }
+        );
+    }
+
+    #[test]
+    fn a_small_work_area_keeps_the_pill_inside() {
+        let area = Rect {
+            left: 100,
+            top: 50,
+            right: 500,
+            bottom: 350,
+        };
+        let rect = pill_rect(area, 1.0);
+
+        assert_eq!(rect.left, 132);
+        assert_eq!(rect.top, 242);
+        assert!(rect.right <= area.right);
+        assert!(rect.bottom <= area.bottom);
+    }
+
+    #[test]
+    fn a_work_area_smaller_than_the_pill_still_gets_a_valid_rect() {
+        let area = Rect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 100,
+        };
+
+        assert_eq!(
+            pill_rect(area, 1.0),
+            Rect {
+                left: 0,
+                top: 0,
+                right: 336,
+                bottom: 76,
+            }
+        );
+    }
+
+    #[test]
+    fn a_broken_dpi_scale_is_treated_as_100_percent() {
+        assert_eq!(pill_rect(work_area(), 0.0), pill_rect(work_area(), 1.0));
+        assert_eq!(
+            pill_rect(work_area(), f32::NAN),
+            pill_rect(work_area(), 1.0)
+        );
+        assert_eq!(
+            pill_rect(work_area(), f32::INFINITY),
+            pill_rect(work_area(), 1.0)
+        );
+    }
+
+    #[test]
+    fn placement_accepts_a_logical_size_and_margin() {
+        let size = Size {
+            width: 100,
+            height: 50,
+        };
+
+        assert_eq!(
+            pill_rect_for(work_area(), 1.0, size, 10),
+            Rect {
+                left: 910,
+                top: 980,
+                right: 1010,
+                bottom: 1030,
+            }
+        );
+    }
+
+    #[test]
+    fn hotkeys_profiles_and_tray_scroll_show_the_popup() {
+        assert!(OsdSource::Hotkey.shows_osd());
+        assert!(OsdSource::Profile.shows_osd());
+        assert!(OsdSource::TrayScroll.shows_osd());
+    }
+
+    #[test]
+    fn auto_brightness_and_sliders_do_not_show_the_popup() {
+        assert!(!OsdSource::Auto.shows_osd());
+        assert!(!OsdSource::Slider.shows_osd());
+
+        let changes = [(id(), 40)];
+        assert!(!should_show(true, OsdSource::Auto, &changes));
+        assert!(!should_show(true, OsdSource::Slider, &changes));
+        assert!(should_show(true, OsdSource::Hotkey, &changes));
+        assert!(should_show(true, OsdSource::Profile, &changes));
+        assert!(should_show(true, OsdSource::TrayScroll, &changes));
+    }
+
+    #[test]
+    fn the_feature_switch_turns_every_popup_off() {
+        let changes = [(id(), 40)];
+
+        assert!(!should_show(false, OsdSource::Hotkey, &changes));
+        assert!(!should_show(false, OsdSource::Profile, &changes));
+        assert!(!should_show(false, OsdSource::TrayScroll, &changes));
+        assert!(!should_show(true, OsdSource::Hotkey, &[]));
+    }
+
+    #[test]
+    fn a_disabled_popup_never_creates_a_window() {
+        let resolved = theme::resolve(
+            crate::config::ThemeMode::Light,
+            crate::config::AccentChoice::Lumenix,
+            theme::SystemTheme::default(),
+        );
+        let osd = Osd::new(false, resolved);
+
+        assert!(osd.show(OsdSource::Hotkey, &[(id(), 40)]).is_ok());
+        assert!(osd.state.borrow().windows.is_empty());
+    }
+}

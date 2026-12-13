@@ -17,6 +17,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
 - **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile
 - **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
+- **On-screen popup:** a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
 - **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
@@ -27,7 +28,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Per-app profiles** (for example, switch automatically when a game opens)
-- **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, on-screen popup, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
+- **Optional extras,** each with its own on/off switch: idle dimming, linked brightness, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -111,6 +112,8 @@ Change a key in **Settings → Hotkeys**: click the key box, press the new combi
 
 The keys are saved in `%APPDATA%\Lumenix\config.toml`, so you can still edit the strings there; an empty string turns one off. To turn every global hotkey off at once, use the switch on the Hotkeys page or set `hotkeys = false` in the file's `[features]` table. Brightness changes every screen by 10.
 
+Brightness hotkeys and profile changes show a small on-screen popup on each changed screen. It has the monitor name, a progress bar and the new percentage, sits above the taskbar and fades out after about 1.5 seconds. Another change while it is visible updates the same pill and restarts the timer. Auto brightness and the sliders in the flyout or Settings do not show it. Turn it off with the **On-screen popup** switch on **Settings → Features** or `osd = false` in `[features]`.
+
 ### Auto brightness
 
 Turn on **Auto brightness** with the switch under the flyout header. The line under the switch shows what is happening, for example `Auto: following the sun (day)`, `Auto: 19:00 schedule`, `Paused until 14:05` or `Off`. The chevron next to the switch opens **Settings → Auto brightness**, where the full setup lives.
@@ -141,7 +144,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Restore after sleep** puts each monitor's last brightness, contrast, colour preset and RGB gains back after the PC wakes from sleep or hibernate, the display layout changes, or a monitor is plugged back in. It waits about two seconds for the burst of Windows messages to settle and retries a few times while DDC/CI wakes up. Values that already match are not written, monitors with no remembered values are left alone, and auto brightness takes over again afterwards.
 
