@@ -49,6 +49,39 @@ pub enum Feature {
     AutoDetect,
 }
 
+/// The four groups on the Features page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FeatureGroup {
+    /// Controls that change what the screen shows.
+    BrightnessAndDisplay,
+    /// Features that react to time, sleep or the app in front.
+    Automation,
+    /// Hardware discovery and input switching.
+    Monitors,
+    /// The app itself: hotkeys, updates and startup.
+    App,
+}
+
+impl FeatureGroup {
+    /// Every group, in the order the Features page lists them.
+    pub const ALL: [Self; 4] = [
+        Self::BrightnessAndDisplay,
+        Self::Automation,
+        Self::Monitors,
+        Self::App,
+    ];
+
+    /// The heading above this group.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::BrightnessAndDisplay => "Brightness & display",
+            Self::Automation => "Automation",
+            Self::Monitors => "Monitors",
+            Self::App => "App",
+        }
+    }
+}
+
 impl Feature {
     /// Every feature, in the order the Features page lists them.
     pub const ALL: [Self; 16] = [
@@ -135,6 +168,27 @@ impl Feature {
             Self::UsbMonitors => "Control Apple Studio Display and LG UltraFine screens.",
             Self::PictureModes => "Use the monitor's own modes, such as Game or Movie.",
             Self::AutoDetect => "Find monitors and the controls they support automatically.",
+        }
+    }
+
+    /// The group this feature appears under on the Features page.
+    pub const fn group(self) -> FeatureGroup {
+        match self {
+            Self::LinkedBrightness | Self::SoftwareDimming | Self::HdrSdrBrightness => {
+                FeatureGroup::BrightnessAndDisplay
+            }
+            Self::AutoBrightness
+            | Self::RestoreOnWake
+            | Self::IdleDimming
+            | Self::PerAppProfiles => FeatureGroup::Automation,
+            Self::InputPower | Self::UsbMonitors | Self::PictureModes | Self::AutoDetect => {
+                FeatureGroup::Monitors
+            }
+            Self::Hotkeys
+            | Self::UpdateCheck
+            | Self::StartWithWindows
+            | Self::Osd
+            | Self::TrayScroll => FeatureGroup::App,
         }
     }
 
@@ -336,6 +390,25 @@ mod tests {
         assert_eq!(keys.len(), Feature::ALL.len());
         assert_eq!(names.len(), Feature::ALL.len());
         assert_eq!(descriptions.len(), Feature::ALL.len());
+    }
+
+    #[test]
+    fn every_feature_has_one_group_and_every_group_is_used() {
+        let mut counts = [0usize; FeatureGroup::ALL.len()];
+
+        for feature in Feature::ALL {
+            let index = FeatureGroup::ALL
+                .iter()
+                .position(|group| *group == feature.group())
+                .unwrap_or_else(|| panic!("{feature:?} has no group"));
+            counts[index] += 1;
+        }
+
+        for (index, group) in FeatureGroup::ALL.into_iter().enumerate() {
+            assert!(counts[index] > 0, "{} has no features", group.title());
+        }
+
+        assert_eq!(counts.iter().sum::<usize>(), Feature::ALL.len());
     }
 
     #[test]

@@ -7,8 +7,8 @@ import { Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "theme.slint";
 import { AboutPage } from "settings/about.slint";
-import { AutoPage } from "settings/auto.slint";
-import { FeaturesPage } from "settings/features.slint";
+import { AutoPage, AutoPointData } from "settings/auto.slint";
+import { FeatureData, FeaturesPage } from "settings/features.slint";
 import { GeneralPage } from "settings/general.slint";
 import { HotkeysPage } from "settings/hotkeys.slint";
 import { ProfilesPage } from "settings/profiles.slint";
@@ -125,6 +125,27 @@ export component SettingsWindow inherits Window {
     in property <bool> update-busy;
     in property <string> update-version;
 
+    // Auto brightness. The mode is 0 = Sun, 1 = Schedule; the pause policy is
+    // 0 = one hour, 1 = until the next change, 2 = turn auto off.
+    in-out property <bool> auto-enabled: false;
+    in-out property <int> auto-mode: 0;
+    in-out property <int> auto-day-level: 80;
+    in-out property <int> auto-night-level: 30;
+    in-out property <int> auto-fade-minutes: 45;
+    in-out property <int> auto-pause-policy: 0;
+    in-out property <[AutoPointData]> auto-points: [];
+    in property <string> auto-status: "Off";
+    in property <string> auto-location-status: "";
+    in property <bool> auto-location-error: false;
+    in property <bool> auto-location-busy: false;
+    in property <string> auto-error: "";
+
+    // One model per Features page group, written by Rust.
+    in property <[FeatureData]> brightness-features: [];
+    in property <[FeatureData]> automation-features: [];
+    in property <[FeatureData]> monitor-features: [];
+    in property <[FeatureData]> app-features: [];
+
     // 0 = General, 1 = Hotkeys, 2 = Profiles, 3 = Auto brightness,
     // 4 = Features, 5 = About.
     in-out property <int> page: 0;
@@ -136,6 +157,20 @@ export component SettingsWindow inherits Window {
     callback check-now;
     callback install-update;
     callback open-url(url: string);
+
+    callback auto-enabled-toggled(checked: bool);
+    callback auto-mode-selected(mode: int);
+    callback auto-day-changed(value: int);
+    callback auto-night-changed(value: int);
+    callback auto-fade-changed(value: int);
+    callback auto-pause-selected(policy: int);
+    callback auto-point-time-changed(index: int, text: string);
+    callback auto-point-level-changed(index: int, value: int);
+    callback auto-point-add;
+    callback auto-point-remove(index: int);
+    callback auto-refresh-location;
+
+    callback feature-toggled(key: string, checked: bool);
 
     focus-scope := FocusScope {
         init => { self.focus(); }
@@ -284,8 +319,64 @@ export component SettingsWindow inherits Window {
 
                         if (root.page == 1) : HotkeysPage { }
                         if (root.page == 2) : ProfilesPage { }
-                        if (root.page == 3) : AutoPage { }
-                        if (root.page == 4) : FeaturesPage { }
+
+                        if (root.page == 3) : AutoPage {
+                            auto-enabled <=> root.auto-enabled;
+                            auto-mode <=> root.auto-mode;
+                            auto-day-level <=> root.auto-day-level;
+                            auto-night-level <=> root.auto-night-level;
+                            auto-fade-minutes <=> root.auto-fade-minutes;
+                            auto-pause-policy <=> root.auto-pause-policy;
+                            auto-points <=> root.auto-points;
+                            auto-status: root.auto-status;
+                            auto-location-status: root.auto-location-status;
+                            auto-location-error: root.auto-location-error;
+                            auto-location-busy: root.auto-location-busy;
+                            auto-error: root.auto-error;
+
+                            auto-enabled-toggled(checked) => {
+                                root.auto-enabled-toggled(checked);
+                            }
+                            auto-mode-selected(mode) => {
+                                root.auto-mode-selected(mode);
+                            }
+                            auto-day-changed(value) => {
+                                root.auto-day-changed(value);
+                            }
+                            auto-night-changed(value) => {
+                                root.auto-night-changed(value);
+                            }
+                            auto-fade-changed(value) => {
+                                root.auto-fade-changed(value);
+                            }
+                            auto-pause-selected(policy) => {
+                                root.auto-pause-selected(policy);
+                            }
+                            auto-point-time-changed(index, text) => {
+                                root.auto-point-time-changed(index, text);
+                            }
+                            auto-point-level-changed(index, value) => {
+                                root.auto-point-level-changed(index, value);
+                            }
+                            auto-point-add => { root.auto-point-add(); }
+                            auto-point-remove(index) => {
+                                root.auto-point-remove(index);
+                            }
+                            auto-refresh-location => {
+                                root.auto-refresh-location();
+                            }
+                        }
+
+                        if (root.page == 4) : FeaturesPage {
+                            brightness-features: root.brightness-features;
+                            automation-features: root.automation-features;
+                            monitor-features: root.monitor-features;
+                            app-features: root.app-features;
+
+                            feature-toggled(key, checked) => {
+                                root.feature-toggled(key, checked);
+                            }
+                        }
 
                         if (root.page == 5) : AboutPage {
                             version: root.version;

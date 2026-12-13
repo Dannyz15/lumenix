@@ -27,12 +27,6 @@ export struct CardData {
     error: string,
 }
 
-// One time-and-brightness point in the auto brightness schedule.
-export struct AutoPointData {
-    time: string,
-    level: int,
-}
-
 // A small, theme-aware icon button used by the header.
 component IconButton inherits Rectangle {
     in property <image> icon;
@@ -830,194 +824,6 @@ component AutoSwitch inherits Rectangle {
     }
 }
 
-// One choice in the manual-change pause policy. Only one is selected at a time.
-component ChoiceRow inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected: false;
-    callback clicked;
-
-    height: 26px;
-    border-radius: 4px;
-    background: touch.has-hover ? Theme.accent-soft : transparent;
-
-    accessible-role: radio-button;
-    accessible-label: root.label;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    accessible-action-default => { root.clicked(); }
-    forward-focus: focus-scope;
-
-    HorizontalLayout {
-        padding-left: 4px;
-        spacing: 8px;
-
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: root.selected ? Theme.accent : Theme.rail;
-            background: transparent;
-
-            if (root.selected) : Rectangle {
-                x: 4px;
-                y: 4px;
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                background: Theme.accent;
-            }
-        }
-
-        Text {
-            text: root.label;
-            font-size: 12px;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    focus-scope := FocusScope {
-        x: 0;
-        y: 0;
-        width: 0;
-        height: 0;
-
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    if (focus-scope.has-focus) : Rectangle {
-        border-width: 2px;
-        border-color: Theme.accent;
-        border-radius: 4px;
-        background: transparent;
-    }
-}
-
-// The small "remove point" button in a schedule row.
-component RemoveButton inherits Rectangle {
-    in property <string> label;
-    callback clicked;
-
-    width: 28px;
-    height: 28px;
-    border-radius: 4px;
-    background: touch.has-hover ? Theme.accent-soft : transparent;
-
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    forward-focus: focus-scope;
-
-    Text {
-        text: "×";
-        width: 100%;
-        height: 100%;
-        font-size: 16px;
-        color: Theme.secondary-text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    focus-scope := FocusScope {
-        x: 0;
-        y: 0;
-        width: 0;
-        height: 0;
-
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    if (focus-scope.has-focus) : Rectangle {
-        border-width: 2px;
-        border-color: Theme.accent;
-        border-radius: 4px;
-        background: transparent;
-    }
-}
-
-// One editable schedule point: "HH:MM" and a level slider.
-component SchedulePointRow inherits HorizontalLayout {
-    in property <string> time;
-    in property <int> level;
-    in property <string> point-label;
-    callback time-edited(text: string);
-    callback level-changed(value: int);
-    callback remove-clicked;
-
-    height: 30px;
-    spacing: 6px;
-
-    Rectangle {
-        width: 64px;
-        height: 28px;
-        border-radius: 4px;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: time-input.has-focus ? Theme.accent : Theme.card-stroke;
-
-        time-input := TextInput {
-            x: 6px;
-            width: parent.width - 12px;
-            height: parent.height;
-            text: root.time;
-            single-line: true;
-            font-size: 12px;
-            color: Palette.foreground;
-            vertical-alignment: center;
-            accessible-role: text-input;
-            accessible-label: "Time for " + root.point-label;
-            edited => { root.time-edited(self.text); }
-            accepted => { root.time-edited(self.text); }
-        }
-    }
-
-    level-slider := TintedSlider {
-        value: root.level;
-        maximum: 100;
-        tint: Theme.accent;
-        accessible-label-text: "Brightness for " + root.point-label;
-        changed(value) => { root.level-changed(round(value)); }
-    }
-
-    Text {
-        text: round(level-slider.value);
-        width: 30px;
-        font-size: 12px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    RemoveButton {
-        label: "Remove " + root.time;
-        clicked => { root.remove-clicked(); }
-    }
-}
-
 // A button in the inline profile panel and the update notice.
 component PanelButton inherits Rectangle {
     in property <string> text;
@@ -1412,20 +1218,10 @@ export component Flyout inherits Window {
     in property <string> profile-error: "";
     in property <bool> profile-save-confirm: false;
 
-    // Auto brightness. The mode is 0 = Sun, 1 = Schedule; the pause policy is
-    // 0 = one hour, 1 = until the next change, 2 = turn auto off.
+    // Auto brightness. The switch and its status line stay in the flyout; the
+    // full setup lives in Settings → Auto brightness.
     in-out property <bool> auto-enabled: false;
-    in-out property <int> auto-mode: 0;
-    in-out property <int> auto-day-level: 80;
-    in-out property <int> auto-night-level: 30;
-    in-out property <int> auto-fade-minutes: 45;
-    in-out property <int> auto-pause-policy: 0;
-    in-out property <[AutoPointData]> auto-points: [];
-    in-out property <bool> auto-panel-open: false;
     in property <string> auto-status: "Off";
-    in property <string> auto-location-status: "";
-    in property <bool> auto-location-error: false;
-    in property <string> auto-error: "";
 
     // The update notice. Rust keeps these in step with the background check.
     in property <bool> update-available: false;
@@ -1492,15 +1288,7 @@ export component Flyout inherits Window {
     callback delete-profile;
 
     callback auto-toggled(enabled: bool);
-    callback auto-mode-selected(mode: int);
-    callback auto-day-changed(value: int);
-    callback auto-night-changed(value: int);
-    callback auto-fade-changed(value: int);
-    callback auto-pause-selected(policy: int);
-    callback auto-point-time-changed(index: int, text: string);
-    callback auto-point-level-changed(index: int, value: int);
-    callback auto-point-add;
-    callback auto-point-remove(index: int);
+    callback auto-settings-clicked;
 
     callback install-update;
     callback later-update;
@@ -1539,8 +1327,6 @@ export component Flyout inherits Window {
                     root.profile-menu-open = false;
                 } else if (root.profile-panel != 0) {
                     root.cancel-profile-panel();
-                } else if (root.auto-panel-open) {
-                    root.auto-panel-open = false;
                 } else {
                     root.close-requested();
                 }
@@ -1614,8 +1400,8 @@ export component Flyout inherits Window {
                     whats-new => { root.open-release-notes(); }
                 }
 
-                // Auto brightness lives under the header while it is a small
-                // flyout panel; it moves to Settings in M6.
+                // The flyout keeps only the switch and its status line. The
+                // chevron opens Settings → Auto brightness for the full setup.
                 Rectangle {
                     height: 46px;
                     border-radius: 8px;
@@ -1658,18 +1444,15 @@ export component Flyout inherits Window {
                             background: auto-settings-touch.has-hover ? Theme.accent-soft : transparent;
 
                             accessible-role: button;
-                            accessible-label: "Auto brightness settings";
-                            accessible-expanded: root.auto-panel-open;
+                            accessible-label: "Open auto brightness settings";
                             accessible-action-default => {
                                 root.profile-menu-open = false;
-                                root.auto-panel-open = !root.auto-panel-open;
+                                root.auto-settings-clicked();
                             }
                             forward-focus: auto-settings-focus;
 
                             Image {
-                                source: root.auto-panel-open
-                                    ? @image-url("icons/chevron-up.svg")
-                                    : @image-url("icons/chevron-down.svg");
+                                source: @image-url("icons/chevron-down.svg");
                                 width: 10px;
                                 height: 10px;
                                 x: (parent.width - self.width) / 2;
@@ -1682,7 +1465,7 @@ export component Flyout inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.profile-menu-open = false;
-                                    root.auto-panel-open = !root.auto-panel-open;
+                                    root.auto-settings-clicked();
                                 }
                             }
 
@@ -1695,7 +1478,7 @@ export component Flyout inherits Window {
                                 key-pressed(event) => {
                                     if (event.text == Key.Space || event.text == Key.Return) {
                                         root.profile-menu-open = false;
-                                        root.auto-panel-open = !root.auto-panel-open;
+                                        root.auto-settings-clicked();
                                         return accept;
                                     }
                                     return reject;
@@ -1714,201 +1497,6 @@ export component Flyout inherits Window {
                             checked <=> root.auto-enabled;
                             label: "Auto brightness, " + root.auto-status;
                             toggled(checked) => { root.auto-toggled(checked); }
-                        }
-                    }
-                }
-
-                if (root.auto-panel-open) : Rectangle {
-                    border-radius: 8px;
-                    background: Theme.card;
-                    border-width: 1px;
-                    border-color: Theme.card-stroke;
-
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 10px;
-
-                        Text {
-                            text: "Auto brightness settings";
-                            font-size: 13px;
-                            font-weight: 600;
-                            accessible-role: none;
-                        }
-
-                        Text {
-                            text: "Mode";
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: Theme.secondary-text;
-                            accessible-role: none;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 4px;
-
-                            SegmentButton {
-                                text: "Sun";
-                                detail: "Sunrise and sunset";
-                                selected: root.auto-mode == 0;
-                                clicked => {
-                                    if (root.auto-mode != 0) {
-                                        root.auto-mode = 0;
-                                        root.auto-mode-selected(0);
-                                    }
-                                }
-                            }
-
-                            SegmentButton {
-                                text: "Schedule";
-                                detail: "Times you pick";
-                                selected: root.auto-mode == 1;
-                                clicked => {
-                                    if (root.auto-mode != 1) {
-                                        root.auto-mode = 1;
-                                        root.auto-mode-selected(1);
-                                    }
-                                }
-                            }
-                        }
-
-                        if (root.auto-mode == 0) : VerticalLayout {
-                            spacing: 8px;
-
-                            SliderRow {
-                                label: "Day";
-                                value: root.auto-day-level;
-                                maximum: 100;
-                                accessible-label-text: "Day brightness";
-                                changed(value) => {
-                                    root.auto-day-level = value;
-                                    root.auto-day-changed(value);
-                                }
-                            }
-
-                            SliderRow {
-                                label: "Night";
-                                value: root.auto-night-level;
-                                maximum: 100;
-                                accessible-label-text: "Night brightness";
-                                changed(value) => {
-                                    root.auto-night-level = value;
-                                    root.auto-night-changed(value);
-                                }
-                            }
-
-                            SliderRow {
-                                label: "Fade min";
-                                value: root.auto-fade-minutes;
-                                maximum: 180;
-                                step: 5;
-                                accessible-label-text: "Fade minutes";
-                                changed(value) => {
-                                    root.auto-fade-minutes = value;
-                                    root.auto-fade-changed(value);
-                                }
-                            }
-
-                            Text {
-                                text: root.auto-location-status;
-                                font-size: 11px;
-                                color: root.auto-location-error
-                                    ? Theme.error-text
-                                    : Theme.secondary-text;
-                                wrap: word-wrap;
-                                accessible-role: none;
-                            }
-
-                            if (root.auto-location-error) : PanelButton {
-                                text: "Use time schedule";
-                                clicked => {
-                                    root.auto-mode = 1;
-                                    root.auto-mode-selected(1);
-                                }
-                            }
-                        }
-
-                        if (root.auto-mode == 1) : VerticalLayout {
-                            spacing: 8px;
-
-                            Text {
-                                text: "Schedule points";
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: Theme.secondary-text;
-                                accessible-role: none;
-                            }
-
-                            for point[index] in root.auto-points : SchedulePointRow {
-                                time: point.time;
-                                level: point.level;
-                                point-label: point.time;
-                                time-edited(text) => {
-                                    root.auto-point-time-changed(index, text);
-                                }
-                                level-changed(value) => {
-                                    root.auto-point-level-changed(index, value);
-                                }
-                                remove-clicked => {
-                                    root.auto-point-remove(index);
-                                }
-                            }
-
-                            if (root.auto-points.length == 0) : Text {
-                                text: "Add a point to start the schedule.";
-                                font-size: 11px;
-                                color: Theme.secondary-text;
-                                wrap: word-wrap;
-                                accessible-role: none;
-                            }
-
-                            if (root.auto-points.length < 8) : PanelButton {
-                                text: "Add point";
-                                clicked => { root.auto-point-add(); }
-                            }
-                        }
-
-                        Text {
-                            text: "When I change brightness myself";
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: Theme.secondary-text;
-                            wrap: word-wrap;
-                            accessible-role: none;
-                        }
-
-                        ChoiceRow {
-                            label: "Pause for 1 hour";
-                            selected: root.auto-pause-policy == 0;
-                            clicked => {
-                                root.auto-pause-policy = 0;
-                                root.auto-pause-selected(0);
-                            }
-                        }
-
-                        ChoiceRow {
-                            label: "Pause until the next change";
-                            selected: root.auto-pause-policy == 1;
-                            clicked => {
-                                root.auto-pause-policy = 1;
-                                root.auto-pause-selected(1);
-                            }
-                        }
-
-                        ChoiceRow {
-                            label: "Turn auto brightness off";
-                            selected: root.auto-pause-policy == 2;
-                            clicked => {
-                                root.auto-pause-policy = 2;
-                                root.auto-pause-selected(2);
-                            }
-                        }
-
-                        if (root.auto-error != "") : Text {
-                            text: root.auto-error;
-                            font-size: 11px;
-                            color: Theme.error-text;
-                            wrap: word-wrap;
-                            accessible-role: none;
                         }
                     }
                 }
