@@ -1,8 +1,488 @@
-// Settings → Profiles. Filled in by the profiles settings issue.
+// Settings → Profiles: apply, rename, delete, reorder and save profiles.
+//
+// The list is the same list the flyout dropdown and the tray submenu use. Rust
+// syncs all three after every change, and the order here is the order the
+// next-profile hotkey follows.
 
-import { PlaceholderPage } from "components.slint";
+import { Palette } from "std-widgets.slint";
 
-export component ProfilesPage inherits PlaceholderPage {
-    title: "Profiles";
-    description: "Manage the named monitor settings you save.";
+import { Theme } from "../theme.slint";
+import {
+    PageHeader,
+    SectionHeader,
+    SettingsCard,
+    SettingsDivider,
+    ThemeButton,
+} from "components.slint";
+
+// One saved profile. `detail` is "Brightness only" or "Brightness + colour".
+export struct ProfileRowData {
+    name: string,
+    detail: string,
+    active: bool,
+}
+
+// A compact text button for the row actions.
+component RowButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: max(24px, label-text.preferred-width + 14px);
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? transparent
+        : (touch.has-hover ? Theme.hover : (focus-scope.has-focus ? Theme.accent-soft : transparent));
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    label-text := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        color: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && root.enabled) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// The save panel's "Include colour settings" check box, in the theme accent.
+component CheckRow inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> label;
+    callback toggled(checked: bool);
+
+    height: 26px;
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+    forward-focus: focus-scope;
+
+    public function toggle() {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.rail;
+            background: root.checked ? Theme.accent : transparent;
+
+            if (root.checked) : Text {
+                text: "✓";
+                width: 100%;
+                height: 100%;
+                font-size: 11px;
+                font-weight: 700;
+                color: Theme.on-accent;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One profile in the list.
+component ProfileRow inherits Rectangle {
+    in property <string> profile-name;
+    in property <string> detail;
+    in property <bool> active: false;
+    in property <bool> first: false;
+    in property <bool> last: false;
+
+    callback apply;
+    callback rename;
+    callback delete;
+    callback move-up;
+    callback move-down;
+
+    height: 54px;
+    background: hover.has-hover ? Theme.hover : transparent;
+
+    hover := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        Text {
+            text: root.active ? "✓" : "";
+            width: 18px;
+            font-size: 14px;
+            color: Theme.accent-text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.profile-name;
+                font-size: 13px;
+                font-weight: root.active ? 600 : 400;
+                color: Palette.foreground;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.detail;
+                font-size: 11px;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        RowButton {
+            text: "Apply";
+            label: "Apply profile " + root.profile-name;
+            clicked => { root.apply(); }
+        }
+
+        RowButton {
+            text: "Rename";
+            label: "Rename profile " + root.profile-name;
+            clicked => { root.rename(); }
+        }
+
+        RowButton {
+            text: "Delete";
+            label: "Delete profile " + root.profile-name;
+            clicked => { root.delete(); }
+        }
+
+        RowButton {
+            text: "↑";
+            label: "Move " + root.profile-name + " up";
+            enabled: !root.first;
+            clicked => { root.move-up(); }
+        }
+
+        RowButton {
+            text: "↓";
+            label: "Move " + root.profile-name + " down";
+            enabled: !root.last;
+            clicked => { root.move-down(); }
+        }
+    }
+}
+
+export component ProfilesPage inherits VerticalLayout {
+    in property <[ProfileRowData]> rows: [];
+    in property <string> error: "";
+    in property <bool> save-confirm: false;
+
+    // 0 = list, 1 = save, 2 = rename, 3 = delete confirmation.
+    in-out property <int> panel: 0;
+    in-out property <string> name: "";
+    in-out property <bool> include-colour: false;
+    in-out property <int> panel-index: -1;
+
+    callback panel-opened;
+    callback panel-closed;
+    callback save-profile(name: string, include-colour: bool, overwrite: bool);
+    callback rename-profile(index: int, name: string);
+    callback delete-profile(index: int);
+    callback apply-profile(index: int);
+    callback move-profile(index: int, delta: int);
+
+    function open-save() {
+        root.panel-index = -1;
+        root.name = "";
+        root.include-colour = false;
+        root.panel = 1;
+        root.panel-opened();
+    }
+
+    function open-rename(index: int, name: string) {
+        root.panel-index = index;
+        root.name = name;
+        root.panel = 2;
+        root.panel-opened();
+    }
+
+    function open-delete(index: int, name: string) {
+        root.panel-index = index;
+        root.name = name;
+        root.panel = 3;
+        root.panel-opened();
+    }
+
+    function close-panel() {
+        root.panel = 0;
+        root.panel-index = -1;
+        root.name = "";
+        root.panel-closed();
+    }
+
+    function submit-panel() {
+        if (root.panel == 1) {
+            root.save-profile(root.name, root.include-colour, root.save-confirm);
+        } else if (root.panel == 2) {
+            root.rename-profile(root.panel-index, root.name);
+        }
+    }
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Profiles";
+        description: "Saved monitor values you can switch back to.";
+    }
+
+    SectionHeader { text: "Saved profiles"; }
+
+    if (root.panel == 0) : SettingsCard {
+        if (root.rows.length == 0) : VerticalLayout {
+            padding: 16px;
+            spacing: 4px;
+
+            Text {
+                text: "No profiles yet";
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground;
+                accessible-role: text;
+            }
+
+            Text {
+                text: "Save the current monitor values to switch back to them later.";
+                font-size: 11px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        if (root.rows.length > 0) : VerticalLayout {
+            spacing: 0;
+
+            for row[index] in root.rows : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
+
+                if (index > 0) : SettingsDivider { }
+
+                ProfileRow {
+                    profile-name: row.name;
+                    detail: row.detail;
+                    active: row.active;
+                    first: index == 0;
+                    last: index == root.rows.length - 1;
+
+                    apply => { root.apply-profile(index); }
+                    rename => { root.open-rename(index, row.name); }
+                    delete => { root.open-delete(index, row.name); }
+                    move-up => { root.move-profile(index, -1); }
+                    move-down => { root.move-profile(index, 1); }
+                }
+            }
+        }
+    }
+
+    if (root.panel == 0) : HorizontalLayout {
+        alignment: end;
+
+        ThemeButton {
+            text: "Save current as…";
+            primary: true;
+            clicked => { root.open-save(); }
+        }
+    }
+
+    // One panel replaces the list while it is open, so it is always in view.
+    if (root.panel != 0) : SettingsCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text {
+                text: root.panel == 1
+                    ? "Save current as a profile"
+                    : (root.panel == 2 ? "Rename profile" : "Delete profile");
+                font-size: 15px;
+                font-weight: 600;
+                color: Palette.foreground;
+                accessible-role: text;
+            }
+
+            if (root.panel != 3) : VerticalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: "Profile name";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    accessible-role: none;
+                }
+
+                TextInput {
+                    text <=> root.name;
+                    accepted => { root.submit-panel(); }
+                    accessible-label: "Profile name";
+                }
+            }
+
+            if (root.panel == 1) : CheckRow {
+                label: "Include colour settings";
+                checked <=> root.include-colour;
+            }
+
+            if (root.panel == 3) : Text {
+                text: "Delete \"" + root.name + "\"? This can't be undone.";
+                font-size: 12px;
+                color: Palette.foreground;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            if (root.error != "" && !root.save-confirm) : Text {
+                text: root.error;
+                font-size: 11px;
+                color: Theme.error-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            if (root.panel == 1 && root.save-confirm) : Text {
+                text: "A profile with this name already exists. Replace it?";
+                font-size: 11px;
+                color: Theme.error-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                ThemeButton {
+                    text: "Cancel";
+                    clicked => { root.close-panel(); }
+                }
+
+                if (root.panel == 3) : ThemeButton {
+                    text: "Delete";
+                    primary: true;
+                    clicked => { root.delete-profile(root.panel-index); }
+                }
+
+                if (root.panel == 1 && root.save-confirm) : ThemeButton {
+                    text: "Replace";
+                    primary: true;
+                    clicked => {
+                        root.save-profile(root.name, root.include-colour, true);
+                    }
+                }
+
+                if ((root.panel == 1 && !root.save-confirm) || root.panel == 2) : ThemeButton {
+                    text: root.panel == 2 ? "Rename" : "Save";
+                    primary: true;
+                    clicked => { root.submit-panel(); }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "The order here is the order Ctrl+Alt+P cycles through. Changes appear in the flyout and the tray menu at once.";
+        font-size: 11px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
 }

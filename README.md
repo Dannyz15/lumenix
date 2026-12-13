@@ -81,7 +81,9 @@ Left-click the tray icon to open the flyout above it; left-click again, press **
 Open **Settings** from the ⚙ button in the flyout header, or with **Settings…** in the tray menu. It opens a normal Windows 11 window with a sidebar:
 
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
-- **Hotkeys**, **Profiles**, **Auto brightness** and **Features:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
+- **Hotkeys:** change the keys for brightness and profiles, turn them off or reset them, and switch all global hotkeys on or off.
+- **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one.
+- **Auto brightness** and **Features:** these pages are being filled in over the next updates; the controls already in the flyout keep working meanwhile.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
 
 Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it, while **Esc** leaves it open.
@@ -91,6 +93,8 @@ The theme choices apply to the flyout and Settings as you click them. **Follow W
 ### Profiles and hotkeys
 
 Save the current monitor values as a named profile from the profile dropdown in the flyout header. The save panel asks for a name and has an **Include colour settings** checkbox: leave it off to save brightness only. The same dropdown can rename or delete the active profile, and switch between profiles. The **Profiles** submenu in the tray menu does the same, with a check mark on the active profile.
+
+**Settings → Profiles** lists every saved profile with its kind (**Brightness only** or **Brightness + colour**) and a check mark on the active one. **Apply** switches to it, **Rename** and **Delete** (after a confirmation) change the list, and the arrows move a profile up or down. **Save current as…** uses the same name rules and **Replace?** prompt as the flyout. The order in the list is the order **Ctrl+Alt+P** uses, and every change appears in the flyout dropdown and the tray menu at once.
 
 After a profile is applied, changing a slider marks the header as **Custom**: the values no longer match the profile, but it stays remembered as the starting point for the next-profile hotkey.
 
@@ -102,7 +106,9 @@ Profiles are stored in `config.toml`, so they survive restarts. Global hotkeys w
 | Brightness down | `Ctrl+Alt+Down` | `[hotkeys] brightness_down` |
 | Apply the next profile | `Ctrl+Alt+P` | `[hotkeys] next_profile` |
 
-Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns one off. To turn every global hotkey off at once, set `hotkeys = false` in the file's `[features]` table. Brightness changes every screen by 10. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
+Change a key in **Settings → Hotkeys**: click the key box, press the new combination (it must include Ctrl, Alt or Win) and it works at once; **Esc** cancels. **✕** turns that action off, and **Reset** puts its default key back. If Windows refuses a key because another app owns it, or two actions use the same combination, the problem appears under the row and the old key stays. The switch at the top is the same **Global hotkeys** feature flag as the Features page.
+
+The keys are saved in `%APPDATA%\Lumenix\config.toml`, so you can still edit the strings there; an empty string turns one off. To turn every global hotkey off at once, use the switch on the Hotkeys page or set `hotkeys = false` in the file's `[features]` table. Brightness changes every screen by 10.
 
 ### Auto brightness
 
