@@ -28,6 +28,10 @@ cargo test
 3. CI must pass, and the PR needs a review. `main` is protected: nobody pushes to it directly.
 4. The maintainer squash-merges.
 
+## Release notes
+
+Release notes live in [`CHANGELOG.md`](CHANGELOG.md), written in plain language for users. The maintainer adds the new version's section in the version bump PR; the release workflow publishes that section as the release text and stops if it is missing. PRs don't need to edit it.
+
 ## Dependencies
 
 Adding a new crate needs a short justification in the PR (what it does, why it's needed, licence) and the `new-dependency` label. Licences must be compatible with `MIT OR Apache-2.0` (checked by `cargo deny`).
