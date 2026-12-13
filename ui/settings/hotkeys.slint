@@ -89,6 +89,73 @@ component SmallButton inherits Rectangle {
     }
 }
 
+// A small remove button. The X is drawn as a path, so it never depends on a
+// font glyph that may be missing.
+component ClearButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? transparent
+        : (touch.has-hover ? Theme.hover : (focus-scope.has-focus ? Theme.accent-soft : transparent));
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        commands: "M 2.5 2.5 L 9.5 9.5 M 9.5 2.5 L 2.5 9.5";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && root.enabled) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
 // One action: its title, the current keys in a box, and Clear / Reset.
 component HotkeyRow inherits SettingRow {
     in property <int> index;
@@ -222,8 +289,7 @@ component HotkeyRow inherits SettingRow {
             }
         }
 
-        SmallButton {
-            text: "✕";
+        ClearButton {
             label: "Clear the shortcut for " + root.row-title;
             enabled: root.row-enabled;
             clicked => {
