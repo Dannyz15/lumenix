@@ -21,6 +21,7 @@ pub mod settings_window;
 pub mod system_events;
 pub mod theme;
 pub mod tray;
+pub mod tray_scroll;
 pub mod updater;
 pub mod window_style;
 pub mod worker;

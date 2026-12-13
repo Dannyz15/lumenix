@@ -205,6 +205,7 @@ impl Feature {
                 | Self::Osd
                 | Self::RestoreOnWake
                 | Self::LinkedBrightness
+                | Self::TrayScroll
         )
     }
 
@@ -429,6 +430,7 @@ mod tests {
                     | Feature::Osd
                     | Feature::RestoreOnWake
                     | Feature::LinkedBrightness
+                    | Feature::TrayScroll
             );
             assert_eq!(
                 feature.available(),

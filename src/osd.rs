@@ -9,6 +9,12 @@
 //! focus, so typing in another app is not interrupted. Placement maths is pure
 //! and tested; the Win32 part maps a [`MonitorId`] to its monitor rectangle and
 //! DPI scale.
+//!
+//! Slint creates the native window on a later event-loop pass than `show()`,
+//! and Windows resizes a window that first lands on a screen with another DPI
+//! scale. The pill's physical rectangle is therefore applied again once the
+//! native window exists (see `PLACE_RETRY`), otherwise it would be too big and
+//! off-centre on a scaled screen.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -33,6 +39,18 @@ const FADE: Duration = Duration::from_millis(180);
 
 /// How often the fade timer checks the deadline.
 const TICK: Duration = Duration::from_millis(40);
+
+/// How often to retry placing a pill until its native window exists.
+///
+/// Slint creates the native window after `show()` returns. When that window
+/// first lands on a screen with another DPI scale, Windows sends
+/// `WM_DPICHANGED` and winit applies the rectangle Windows suggests: it takes
+/// the physical size asked for as if it were logical and scales it again, so
+/// at 125 % the pill comes out 25 % too big, anchored at its left edge. The
+/// centre then sits right of the screen's centre. Placing the pill again once
+/// the HWND exists fixes the size and the centre; this only has to happen for
+/// the first show.
+const PLACE_RETRY: Duration = Duration::from_millis(10);
 
 /// The pill's size in logical pixels. Keep in step with `ui/osd.slint`.
 pub const PILL_SIZE: Size = Size {
@@ -77,11 +95,27 @@ pub fn should_show(enabled: bool, source: OsdSource, changes: &[(MonitorId, u8)]
     enabled && source.shows_osd() && !changes.is_empty()
 }
 
+/// The device path of the monitor that holds the primary taskbar and tray.
+///
+/// `None` outside Windows, or when Windows reports no physical path for the
+/// primary screen. Tray scroll falls back to every screen in that case.
+pub fn primary_monitor_id() -> Option<MonitorId> {
+    platform::displays()
+        .into_iter()
+        .find(|display| display.primary)
+        .and_then(|display| display.id)
+        .map(MonitorId)
+}
+
 /// Where to place the pill on a monitor.
 ///
 /// `work_area` is the monitor's work area in physical pixels (without the
 /// taskbar), `scale` is its DPI scale and the result is the pill's physical
 /// rectangle: bottom centre and never outside the work area.
+///
+/// Every length is used in one unit: the work area is physical, while the
+/// pill's size and margin are logical and are scaled exactly once. The centre
+/// therefore does not depend on the DPI scale.
 pub fn pill_rect(work_area: Rect, scale: f32) -> Rect {
     pill_rect_for(work_area, scale, PILL_SIZE, BOTTOM_MARGIN)
 }
@@ -126,6 +160,10 @@ fn scaled_length(value: i32, scale: f32) -> i32 {
 struct Entry {
     id: MonitorId,
     window: OsdWindow,
+    /// The physical rectangle the pill should occupy.
+    rect: Rect,
+    /// Whether the native window exists and has been moved to [`Self::rect`].
+    placed: bool,
     /// When the visible time ends and the fade starts.
     deadline: Instant,
     /// Whether the pill is currently fading out.
@@ -147,6 +185,7 @@ pub struct Osd {
     theme: Cell<Option<theme::ResolvedTheme>>,
     state: Rc<RefCell<State>>,
     timer: Rc<Timer>,
+    placer: Rc<Timer>,
 }
 
 impl Osd {
@@ -157,6 +196,7 @@ impl Osd {
             theme: Cell::new(Some(resolved)),
             state: Rc::new(RefCell::new(State::default())),
             timer: Rc::new(Timer::default()),
+            placer: Rc::new(Timer::default()),
         }
     }
 
@@ -216,9 +256,12 @@ impl Osd {
         let displays = platform::displays();
         let now = Instant::now();
         let mut state = self.state.borrow_mut();
+        let mut needs_place = false;
 
         for (id, level) in changes {
             let level = (*level).min(100);
+            let display = display_for(&displays, id);
+            let rect = pill_rect(display.work_area, display.scale);
             let index = match state.windows.iter().position(|entry| &entry.id == id) {
                 Some(index) => index,
                 None => {
@@ -227,6 +270,8 @@ impl Osd {
                     let entry = Entry {
                         id: id.clone(),
                         window,
+                        rect,
+                        placed: false,
                         deadline: now,
                         fading: false,
                         visible: false,
@@ -236,12 +281,11 @@ impl Osd {
                 }
             };
 
-            let display = display_for(&displays, id);
-            let rect = pill_rect(display.work_area, display.scale);
             let name = state.names.get(id).cloned().unwrap_or_default();
             let entry = &mut state.windows[index];
             entry.window.set_monitor_name(name.into());
             entry.window.set_brightness(i32::from(level));
+            entry.rect = rect;
             set_window_rect(&entry.window, rect);
 
             // Put the no-activate bits on the hidden native window before it is
@@ -252,10 +296,12 @@ impl Osd {
                 entry.window.show()?;
                 entry.visible = true;
             }
-            window_style::apply_osd(entry.window.window());
-            // Set the physical size again now that the window exists, so a
-            // different DPI scale on another screen cannot resize the pill.
-            set_window_rect(&entry.window, rect);
+            // Set the physical rectangle again now that the window exists, so a
+            // different DPI scale on another screen cannot resize or move the
+            // pill. Slint may only create the window on a later event-loop
+            // pass; the placer below finishes the job when it does.
+            entry.placed = place(&entry.window, rect);
+            needs_place |= !entry.placed;
             window_style::restore_foreground(foreground);
             entry.window.set_shown(true);
             entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
@@ -263,6 +309,9 @@ impl Osd {
         }
 
         drop(state);
+        if needs_place {
+            self.start_place_timer();
+        }
         self.start_timer();
         Ok(())
     }
@@ -304,7 +353,8 @@ impl Osd {
             };
             prepare_window(&window, self.theme.get());
             let display = display_for(&displays, &id);
-            set_window_rect(&window, pill_rect(display.work_area, display.scale));
+            let rect = pill_rect(display.work_area, display.scale);
+            set_window_rect(&window, rect);
             window.set_monitor_name(name.into());
             window.set_brightness(0);
 
@@ -319,7 +369,7 @@ impl Osd {
             window_style::restore_foreground(foreground);
             // The window now exists; fix its physical size for this monitor's
             // DPI before it is hidden again.
-            set_window_rect(&window, pill_rect(display.work_area, display.scale));
+            set_window_rect(&window, rect);
             if let Err(error) = window.hide() {
                 eprintln!("lumenix: cannot hide the on-screen popup: {error}");
             }
@@ -328,6 +378,8 @@ impl Osd {
             self.state.borrow_mut().windows.push(Entry {
                 id,
                 window,
+                rect,
+                placed: false,
                 deadline: Instant::now(),
                 fading: false,
                 visible: false,
@@ -348,6 +400,30 @@ impl Osd {
                 timer.stop();
             }
         });
+    }
+
+    /// Keep placing pills until Slint has created their native windows.
+    fn start_place_timer(&self) {
+        let state = Rc::downgrade(&self.state);
+        let timer = Rc::clone(&self.placer);
+        self.placer
+            .start(TimerMode::Repeated, PLACE_RETRY, move || {
+                let Some(state) = state.upgrade() else {
+                    timer.stop();
+                    return;
+                };
+                let mut pending = false;
+                for entry in &mut state.borrow_mut().windows {
+                    if entry.placed || !entry.visible {
+                        continue;
+                    }
+                    entry.placed = place(&entry.window, entry.rect);
+                    pending |= !entry.placed;
+                }
+                if !pending {
+                    timer.stop();
+                }
+            });
     }
 }
 
@@ -413,6 +489,22 @@ fn set_window_rect(window: &OsdWindow, rect: Rect) {
         .set_position(WindowPosition::Physical(PhysicalPosition::new(
             rect.left, rect.top,
         )));
+}
+
+/// Move a pill to its physical rectangle now that its native window exists.
+///
+/// Returns whether the window existed. Slint shows a window on a later
+/// event-loop pass, so the first call can be too early; the caller retries
+/// until this returns `true`.
+fn place(window: &OsdWindow, rect: Rect) -> bool {
+    if !window_style::has_native_window(window.window()) {
+        return false;
+    }
+    set_window_rect(window, rect);
+    // winit rewrites the extended style around a show; put the popup's own
+    // style and topmost position back while the handle is known to exist.
+    window_style::apply_osd(window.window());
+    true
 }
 
 /// The monitor a pill belongs to, or the primary monitor when its device path
@@ -672,6 +764,39 @@ mod tests {
                 bottom: 1008,
             }
         );
+    }
+
+    #[test]
+    fn the_pill_is_centred_on_a_scaled_screen_right_of_the_primary_one() {
+        // The setup from the issue, as Windows lays it out: an MSI 1920x1080
+        // at 100 % at the origin, and the laptop panel at 125 % to its right,
+        // starting above y = 0. Windows reports the laptop's physical work
+        // area as 1920, -120, 1920x1140; the pill belongs at 2670, 885.
+        let area = Rect {
+            left: 1920,
+            top: -120,
+            right: 3840,
+            bottom: 1020,
+        };
+
+        let rect = pill_rect(area, 1.25);
+
+        assert_eq!(
+            rect,
+            Rect {
+                left: 2670,
+                top: 885,
+                right: 3090,
+                bottom: 980,
+            }
+        );
+
+        // Centre and gap are the same in logical pixels: 768 of the screen's
+        // 1536, and 32 above the work area's bottom.
+        let centre = ((rect.left + rect.right) / 2 - area.left) as f32 / 1.25;
+        let above_bottom = (area.bottom - rect.bottom) as f32 / 1.25;
+        assert_eq!(centre, 768.0);
+        assert_eq!(above_bottom, BOTTOM_MARGIN as f32);
     }
 
     #[test]

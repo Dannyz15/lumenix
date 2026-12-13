@@ -16,6 +16,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Remembers** each monitor's last values in a small settings file
 - **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
 - **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile
+- **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar
 - **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
 - **On-screen popup:** a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
@@ -28,7 +29,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Per-app profiles** (for example, switch automatically when a game opens)
-- **Optional extras,** each with its own on/off switch: idle dimming, scroll on the tray icon, input switching, monitor power off, restore after sleep or replug
+- **Optional extras,** each with its own on/off switch: idle dimming, input switching, monitor power off, restore after sleep or replug
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -114,6 +115,20 @@ The keys are saved in `%APPDATA%\Lumenix\config.toml`, so you can still edit the
 
 Brightness hotkeys and profile changes show a small on-screen popup on each changed screen. It has the monitor name, a progress bar and the new percentage, sits above the taskbar and fades out after about 1.5 seconds. Another change while it is visible updates the same pill and restarts the timer. Auto brightness and the sliders in the flyout or Settings do not show it. Turn it off with the **On-screen popup** switch on **Settings → Features** or `osd = false` in `[features]`.
 
+### Tray scroll
+
+Scroll the mouse wheel over the Lumenix tray icon to change brightness. Each notch changes the chosen screens by 5 % (the default) or 10 %, shows the same on-screen popup as a hotkey, and pauses auto brightness like a manual slider.
+
+Choose **All screens** (the default) or **Screen with the taskbar** under **Settings → Features → Tray scroll**, and pick 5 % or 10 % per notch there. The settings live in `%APPDATA%\Lumenix\config.toml`:
+
+```toml
+[tray_scroll]
+target = "all"      # "all" or "taskbar"
+step = 5            # 5 or 10 percent per notch
+```
+
+Lumenix only listens for the wheel while the pointer is over its tray icon, and stops as soon as the pointer leaves. It works for an icon in the hidden-icons flyout too while that flyout is open, because Windows reports the icon's position then. Turn the whole feature off with the **Tray scroll** switch or `tray_scroll = false` in `[features]`.
+
 ### Auto brightness
 
 Turn on **Auto brightness** with the switch under the flyout header. The line under the switch shows what is happening, for example `Auto: following the sun (day)`, `Auto: 19:00 schedule`, `Paused until 14:05` or `Off`. The chevron next to the switch opens **Settings → Auto brightness**, where the full setup lives.
@@ -144,7 +159,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 

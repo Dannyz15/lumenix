@@ -166,6 +166,22 @@ pub fn apply_osd(_window: &Window) -> Option<isize> {
     None
 }
 
+/// Whether Slint has created the native window behind `window`.
+///
+/// Slint creates the native window on a later event-loop pass than `show()`,
+/// so code that has to act on the real HWND (moving a window to another
+/// monitor) must retry until this returns `true`.
+#[cfg(windows)]
+pub fn has_native_window(window: &Window) -> bool {
+    platform::has_native_window(window)
+}
+
+/// Windows only: other systems have no behaviour to wait for.
+#[cfg(not(windows))]
+pub fn has_native_window(_window: &Window) -> bool {
+    true
+}
+
 /// The foreground window, so a newly created popup can give focus back.
 #[cfg(windows)]
 pub fn foreground_window() -> Option<isize> {
@@ -289,6 +305,11 @@ mod platform {
         style_osd(hwnd);
         raise_above_other_windows(hwnd);
         Some(native)
+    }
+
+    /// Whether Slint has created the native window yet.
+    pub fn has_native_window(window: &Window) -> bool {
+        native_hwnd(window).is_some()
     }
 
     /// The current foreground window, if there is one.
