@@ -164,6 +164,70 @@ pub struct StoredLocation {
     pub updated: u64,
 }
 
+/// Which light or dark theme the windows use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// Follow the Windows app light/dark setting.
+    #[default]
+    System,
+    /// Always use the light theme.
+    Light,
+    /// Always use the dark theme.
+    Dark,
+}
+
+impl ThemeMode {
+    /// The value shown to the UI: 0 = Follow Windows, 1 = Light, 2 = Dark.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::System => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+
+    /// Read a value from the UI. Unknown values keep the current choice.
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::System),
+            1 => Some(Self::Light),
+            2 => Some(Self::Dark),
+            _ => None,
+        }
+    }
+}
+
+/// Where the accent colour comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentChoice {
+    /// The Lumenix violet from the logo.
+    #[default]
+    Lumenix,
+    /// The accent colour chosen in Windows Settings.
+    Windows,
+}
+
+impl AccentChoice {
+    /// The value shown to the UI: 0 = Lumenix violet, 1 = Windows accent.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::Lumenix => 0,
+            Self::Windows => 1,
+        }
+    }
+
+    /// Read a value from the UI. Unknown values keep the current choice.
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Lumenix),
+            1 => Some(Self::Windows),
+            _ => None,
+        }
+    }
+}
+
 /// App-level settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -175,6 +239,10 @@ pub struct Settings {
     /// Name of the profile to apply and show as active, when one is selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_profile: Option<String>,
+    /// Light, dark or follow Windows.
+    pub theme: ThemeMode,
+    /// Lumenix violet or the Windows accent colour.
+    pub accent: AccentChoice,
 }
 
 impl Default for Settings {
@@ -183,6 +251,8 @@ impl Default for Settings {
             autostart: false,
             start_hidden: true,
             active_profile: None,
+            theme: ThemeMode::System,
+            accent: AccentChoice::Lumenix,
         }
     }
 }
@@ -642,6 +712,70 @@ autostart = true
         assert_eq!(hotkeys.brightness_up, "Ctrl+Alt+Up");
         assert_eq!(hotkeys.brightness_down, "Ctrl+Alt+Down");
         assert_eq!(hotkeys.next_profile, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn theme_defaults_follow_windows_with_the_lumenix_accent() {
+        let settings = Config::default().settings;
+
+        assert_eq!(settings.theme, ThemeMode::System);
+        assert_eq!(settings.accent, AccentChoice::Lumenix);
+        assert_eq!(settings.theme.index(), 0);
+        assert_eq!(settings.accent.index(), 0);
+    }
+
+    #[test]
+    fn theme_choices_round_trip_through_the_file() -> TestResult {
+        let dir = TempDir::new("theme")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.settings.theme = ThemeMode::Dark;
+        config.settings.accent = AccentChoice::Windows;
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("theme = \"dark\""));
+        assert!(text.contains("accent = \"windows\""));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_the_theme_options_still_loads() -> TestResult {
+        let dir = TempDir::new("old-theme")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+start_hidden = false
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert!(!config.settings.start_hidden);
+        assert_eq!(config.settings.theme, ThemeMode::System);
+        assert_eq!(config.settings.accent, AccentChoice::Lumenix);
+        Ok(())
+    }
+
+    #[test]
+    fn theme_indexes_match_the_settings_window() {
+        assert_eq!(ThemeMode::from_index(0), Some(ThemeMode::System));
+        assert_eq!(ThemeMode::from_index(1), Some(ThemeMode::Light));
+        assert_eq!(ThemeMode::from_index(2), Some(ThemeMode::Dark));
+        assert_eq!(ThemeMode::from_index(3), None);
+
+        assert_eq!(AccentChoice::from_index(0), Some(AccentChoice::Lumenix));
+        assert_eq!(AccentChoice::from_index(1), Some(AccentChoice::Windows));
+        assert_eq!(AccentChoice::from_index(-1), None);
     }
 
     #[test]
