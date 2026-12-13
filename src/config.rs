@@ -652,7 +652,6 @@ enabled = true
         let path = dir.config_path();
 
         let mut config = Config::default();
-        config.linked.set_master(70);
         config
             .linked
             .capture([(monitor_id(), 90), (MonitorId("MON-2".into()), 60)]);
@@ -661,12 +660,12 @@ enabled = true
 
         let text = fs::read_to_string(&path)?;
         assert!(text.contains("[linked]"));
-        assert!(text.contains("master = 70"));
+        assert!(text.contains("master = 90"));
         assert!(text.contains("offsets"));
         assert_eq!(load_from(&path), config);
         assert_eq!(
             load_from(&path).linked.offset(&MonitorId("MON-2".into())),
-            Some(-10)
+            Some(-30)
         );
         Ok(())
     }

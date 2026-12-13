@@ -1188,6 +1188,60 @@ component MonitorCard inherits VerticalLayout {
     }
 }
 
+// The linked brightness master row, styled like a monitor card.
+component LinkedCard inherits VerticalLayout {
+    in property <int> value: 50;
+    callback changed(value: int);
+
+    padding: 0;
+    spacing: 4px;
+
+    card-surface := Rectangle {
+        height: content.preferred-height;
+        border-radius: 8px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+
+        content := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+
+                Image {
+                    source: @image-url("icons/monitor.svg");
+                    width: 18px;
+                    height: 18px;
+                    colorize: Theme.secondary-text;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "All screens";
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            SliderRow {
+                use-icon: true;
+                icon: @image-url("icons/sun.svg");
+                value: root.value;
+                maximum: 100;
+                tint: Theme.accent;
+                accessible-label-text: "Brightness, all screens";
+                changed(value) => { root.changed(value); }
+            }
+        }
+    }
+}
+
 export component Flyout inherits Window {
     title: "Lumenix";
     preferred-width: 360px;
@@ -1671,12 +1725,8 @@ export component Flyout inherits Window {
                 VerticalLayout {
                     spacing: 12px;
 
-                    if (root.linked-enabled) : SliderRow {
-                        label: "All screens";
+                    if (root.linked-enabled) : LinkedCard {
                         value: root.linked-master;
-                        maximum: 100;
-                        tint: Theme.accent;
-                        accessible-label-text: "Brightness, all screens";
                         changed(value) => { root.linked-brightness-changed(value); }
                     }
 

@@ -77,13 +77,21 @@ impl LinkedConfig {
 
     /// Capture every offset from the monitors that are connected now.
     ///
-    /// The master itself is kept, and monitors missing from `levels` are
-    /// dropped. Call this when linked brightness is turned on.
+    /// The master becomes the brightest connected screen's level, so every
+    /// offset is zero or negative and the whole slider range does something.
+    /// Monitors missing from `levels` are dropped. Call this when linked
+    /// brightness is turned on, or after values are recaptured.
     pub fn capture(&mut self, levels: impl IntoIterator<Item = (MonitorId, u8)>) {
-        let master = i32::from(self.master_level());
+        let levels: BTreeMap<String, u8> = levels
+            .into_iter()
+            .map(|(id, level)| (id.0, level.min(MAX_LEVEL)))
+            .collect();
+        let master = levels.values().copied().max().unwrap_or(0);
+        self.set_master(master);
+        let master = i32::from(master);
         self.offsets = levels
             .into_iter()
-            .map(|(id, level)| (id.0, (i32::from(level.min(MAX_LEVEL)) - master) as i16))
+            .map(|(id, level)| (id, (i32::from(level) - master) as i16))
             .collect();
     }
 
@@ -132,52 +140,80 @@ mod tests {
         MonitorId(name.into())
     }
 
-    fn captured(master: u8, levels: impl IntoIterator<Item = (MonitorId, u8)>) -> LinkedConfig {
+    fn captured(levels: impl IntoIterator<Item = (MonitorId, u8)>) -> LinkedConfig {
         let mut linked = LinkedConfig::default();
-        linked.set_master(master);
         linked.capture(levels);
         linked
     }
 
     #[test]
-    fn capture_keeps_the_current_gap_from_the_master() {
+    fn capture_at_zero_starts_the_master_at_zero() {
         let laptop = monitor("LAPTOP");
         let msi = monitor("MSI");
-        let linked = captured(60, [(laptop.clone(), 80), (msi.clone(), 60)]);
+        let linked = captured([(laptop.clone(), 0), (msi.clone(), 0)]);
 
-        assert_eq!(linked.master_level(), 60);
-        assert_eq!(linked.offset(&laptop), Some(20));
+        assert_eq!(linked.master_level(), 0);
+        assert_eq!(linked.offset(&laptop), Some(0));
         assert_eq!(linked.offset(&msi), Some(0));
-        assert_eq!(linked.target(&laptop), Some(80));
-        assert_eq!(linked.target(&msi), Some(60));
-        assert_eq!(linked.targets(), BTreeMap::from([(laptop, 80), (msi, 60)]));
+        assert_eq!(linked.targets(), BTreeMap::from([(laptop, 0), (msi, 0)]));
+    }
+
+    #[test]
+    fn capture_uses_the_brightest_screen_as_master() {
+        let laptop = monitor("LAPTOP");
+        let msi = monitor("MSI");
+        let linked = captured([(laptop.clone(), 50), (msi.clone(), 80)]);
+
+        assert_eq!(linked.master_level(), 80);
+        assert_eq!(linked.offset(&laptop), Some(-30));
+        assert_eq!(linked.offset(&msi), Some(0));
+        assert_eq!(linked.target(&laptop), Some(50));
+        assert_eq!(linked.target(&msi), Some(80));
+    }
+
+    #[test]
+    fn moving_the_master_from_zero_changes_the_screens_at_once() {
+        let laptop = monitor("LAPTOP");
+        let msi = monitor("MSI");
+        let mut linked = captured([(laptop.clone(), 0), (msi.clone(), 0)]);
+
+        linked.set_master(10);
+        assert_eq!(linked.target(&laptop), Some(10));
+        assert_eq!(linked.target(&msi), Some(10));
+
+        linked.set_master(25);
+        assert_eq!(linked.targets(), BTreeMap::from([(laptop, 25), (msi, 25)]));
     }
 
     #[test]
     fn moving_the_master_keeps_the_gaps_and_clamps_each_target() {
         let laptop = monitor("LAPTOP");
         let msi = monitor("MSI");
-        let mut linked = captured(60, [(laptop.clone(), 80), (msi.clone(), 60)]);
+        let mut linked = captured([(laptop.clone(), 50), (msi.clone(), 80)]);
 
-        linked.set_master(90);
-        // The laptop would be 110, so it is clamped and keeps its gap of 20.
-        assert_eq!(linked.target(&laptop), Some(100));
-        assert_eq!(linked.target(&msi), Some(90));
+        linked.set_master(100);
+        assert_eq!(linked.target(&laptop), Some(70));
+        assert_eq!(linked.target(&msi), Some(100));
 
         // Coming back into range restores the gap.
-        linked.set_master(70);
-        assert_eq!(linked.target(&laptop), Some(90));
-        assert_eq!(linked.target(&msi), Some(70));
+        linked.set_master(80);
+        assert_eq!(linked.target(&laptop), Some(50));
+        assert_eq!(linked.target(&msi), Some(80));
 
-        linked.set_master(0);
+        linked.set_master(30);
+        // The laptop would be 0, so it is clamped and keeps its gap of 30.
+        assert_eq!(linked.target(&laptop), Some(0));
+        assert_eq!(linked.target(&msi), Some(30));
+
+        linked.set_master(50);
         assert_eq!(linked.target(&laptop), Some(20));
-        assert_eq!(linked.target(&msi), Some(0));
+        assert_eq!(linked.target(&msi), Some(50));
     }
 
     #[test]
     fn a_target_below_zero_is_clamped_and_keeps_its_offset() {
         let msi = monitor("MSI");
-        let mut linked = captured(50, [(msi.clone(), 30), (monitor("LAPTOP"), 50)]);
+        let mut linked = captured([(msi.clone(), 30), (monitor("LAPTOP"), 50)]);
 
         linked.set_master(20);
         assert_eq!(linked.target(&msi), Some(0));
@@ -191,16 +227,16 @@ mod tests {
     fn a_per_screen_edit_changes_only_that_offset() {
         let laptop = monitor("LAPTOP");
         let msi = monitor("MSI");
-        let mut linked = captured(60, [(laptop.clone(), 80), (msi.clone(), 60)]);
+        let mut linked = captured([(laptop.clone(), 50), (msi.clone(), 80)]);
 
         linked.set_screen(&msi, 40);
 
-        assert_eq!(linked.master_level(), 60);
-        assert_eq!(linked.offset(&msi), Some(-20));
+        assert_eq!(linked.master_level(), 80);
+        assert_eq!(linked.offset(&msi), Some(-40));
         assert_eq!(linked.target(&msi), Some(40));
         // The other screen did not move.
-        assert_eq!(linked.offset(&laptop), Some(20));
-        assert_eq!(linked.target(&laptop), Some(80));
+        assert_eq!(linked.offset(&laptop), Some(-30));
+        assert_eq!(linked.target(&laptop), Some(50));
     }
 
     #[test]
@@ -208,24 +244,42 @@ mod tests {
         let first = monitor("FIRST");
         let gone = monitor("GONE");
         let added = monitor("ADDED");
-        let mut linked = captured(50, [(first.clone(), 60), (gone.clone(), 80)]);
+        let mut linked = captured([(first.clone(), 60), (gone.clone(), 80)]);
 
         let changed = linked.sync([(first.clone(), 65), (added.clone(), 40)]);
 
         assert!(changed);
         assert_eq!(linked.offset(&gone), None);
         // An existing offset is kept as it was.
-        assert_eq!(linked.offset(&first), Some(10));
+        assert_eq!(linked.offset(&first), Some(-20));
         // A monitor added later gets offset = its current level - master.
-        assert_eq!(linked.offset(&added), Some(-10));
+        assert_eq!(linked.offset(&added), Some(-40));
         assert_eq!(linked.target(&added), Some(40));
         assert!(!linked.sync([(first, 65), (added, 40)]));
     }
 
     #[test]
+    fn recapturing_uses_the_new_brightest_screen_as_master() {
+        let first = monitor("FIRST");
+        let second = monitor("SECOND");
+        let mut linked = captured([(first.clone(), 20), (second.clone(), 40)]);
+        assert_eq!(linked.master_level(), 40);
+
+        linked.capture([(first.clone(), 10), (second.clone(), 70)]);
+
+        assert_eq!(linked.master_level(), 70);
+        assert_eq!(linked.offset(&first), Some(-60));
+        assert_eq!(linked.offset(&second), Some(0));
+        assert_eq!(
+            linked.targets(),
+            BTreeMap::from([(first, 10), (second, 70)])
+        );
+    }
+
+    #[test]
     fn an_out_of_range_master_still_gives_safe_targets() {
         let msi = monitor("MSI");
-        let mut linked = captured(50, [(msi.clone(), 50)]);
+        let mut linked = captured([(msi.clone(), 50)]);
         linked.master = 250;
 
         assert_eq!(linked.master_level(), 100);

@@ -5322,7 +5322,6 @@ mod tests {
         set_all_rows(&model, &cards.borrow());
         let mut settings = test_settings(false, PausePolicy::OneHour);
         settings.config.features.linked_brightness = true;
-        settings.config.linked.set_master(60);
         let levels = linked_levels(&cards.borrow());
         settings.config.linked.capture(levels);
         let settings = RefCell::new(settings);
@@ -5337,7 +5336,7 @@ mod tests {
             &auto,
         );
 
-        assert_eq!(settings.borrow().config.linked.master_level(), 70);
+        assert_eq!(settings.borrow().config.linked.master_level(), 60);
         assert_eq!(changes, vec![(msi_id(), 60)]);
         assert_eq!(cards.borrow().data[0].brightness, Some(value(60, 100)));
         wait_for_brightness(&worker, &msi_id(), 60)?;
@@ -5359,7 +5358,6 @@ mod tests {
         set_all_rows(&model, &cards.borrow());
         let mut settings = test_settings(false, PausePolicy::OneHour);
         settings.config.features.linked_brightness = true;
-        settings.config.linked.set_master(60);
         let levels = linked_levels(&cards.borrow());
         settings.config.linked.capture(levels);
         let settings = RefCell::new(settings);
@@ -5368,12 +5366,9 @@ mod tests {
         apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
 
         let linked = &settings.borrow().config.linked;
-        assert_eq!(linked.master_level(), 60);
-        assert_eq!(linked.offset(&msi_id()), Some(-20));
-        assert_eq!(
-            linked.offset(&FakeMonitor::laptop_panel().info.id),
-            Some(20)
-        );
+        assert_eq!(linked.master_level(), 80);
+        assert_eq!(linked.offset(&msi_id()), Some(-40));
+        assert_eq!(linked.offset(&FakeMonitor::laptop_panel().info.id), Some(0));
         assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
         wait_for_brightness(&worker, &msi_id(), 40)?;
         Ok(())
