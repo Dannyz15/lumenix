@@ -106,15 +106,24 @@ component TintedSlider inherits Rectangle {
     horizontal-stretch: 1;
 
     property <bool> handle-pressed;
+    property <float> press-start-value;
+    // The value the handle shows. A drag sets it without touching `value`,
+    // and a model change (a read-back or a hotkey) moves it back in step.
+    property <float> gesture-value: value;
+    changed value => {
+        if (!root.handle-pressed) {
+            root.gesture-value = value;
+        }
+    }
     property <length> thumb-size: 16px;
     property <float> progress: maximum > minimum
-        ? clamp((value - minimum) / (maximum - minimum), 0, 1)
+        ? clamp((root.shown-value() - minimum) / (maximum - minimum), 0, 1)
         : 0;
 
     accessible-role: slider;
     accessible-label: accessible-label-text;
     accessible-enabled: enabled;
-    accessible-value: value;
+    accessible-value: root.shown-value();
     accessible-value-minimum: minimum;
     accessible-value-maximum: maximum;
     accessible-value-step: min(step, (maximum - minimum) / 100);
@@ -187,7 +196,13 @@ component TintedSlider inherits Rectangle {
 
             if (event.kind == PointerEventKind.up) {
                 if (root.handle-pressed) {
-                    root.released(root.value);
+                    root.released(root.gesture-value);
+                    // The app may have rounded or clamped the value already.
+                    // If not, keep the dragged position for sliders whose
+                    // setting has no model property of its own.
+                    if (root.value != root.press-start-value) {
+                        root.gesture-value = root.value;
+                    }
                 }
                 root.handle-pressed = false;
                 return;
@@ -199,10 +214,11 @@ component TintedSlider inherits Rectangle {
             }
 
             if (!root.handle-pressed) {
-                root.set-value(root.value-at(touch-area.mouse-x));
-                self.pressed-value = root.value;
-                focus-scope.focus();
+                root.press-start-value = root.value;
                 root.handle-pressed = true;
+                root.set-value(root.value-at(touch-area.mouse-x));
+                self.pressed-value = root.gesture-value;
+                focus-scope.focus();
             }
         }
 
@@ -251,7 +267,7 @@ component TintedSlider inherits Rectangle {
             }
             if (event.text == Key.RightArrow || event.text == Key.LeftArrow
                 || event.text == Key.Home || event.text == Key.End) {
-                root.released(root.value);
+                root.released(root.shown-value());
             }
             return accept;
         }
@@ -266,24 +282,28 @@ component TintedSlider inherits Rectangle {
         return root.minimum + normalized * (root.maximum - root.minimum);
     }
 
+    pure public function shown-value() -> float {
+        return root.gesture-value;
+    }
+
     public function set-value(new-value: float) {
         if (!root.enabled) {
             return;
         }
         let clamped = max(root.minimum, min(root.maximum, new-value));
-        if (root.value == clamped) {
+        if (root.shown-value() == clamped) {
             return;
         }
-        root.value = clamped;
-        root.changed(root.value);
+        root.gesture-value = clamped;
+        root.changed(clamped);
     }
 
     public function increment() {
-        root.set-value(root.value + root.step);
+        root.set-value(root.shown-value() + root.step);
     }
 
     public function decrement() {
-        root.set-value(root.value - root.step);
+        root.set-value(root.shown-value() - root.step);
     }
 
     public function emit-released() {
@@ -339,7 +359,7 @@ component SliderRow inherits HorizontalLayout {
     }
 
     Text {
-        text: round(slider.value);
+        text: round(slider.shown-value());
         width: 34px;
         font-size: 12px;
         color: root.enabled ? Palette.foreground : Theme.disabled-text;

@@ -102,7 +102,7 @@ Profiles are stored in `config.toml`, so they survive restarts. Global hotkeys w
 | Brightness down | `Ctrl+Alt+Down` | `[hotkeys] brightness_down` |
 | Apply the next profile | `Ctrl+Alt+P` | `[hotkeys] next_profile` |
 
-Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns one off. Brightness changes every screen by 10. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
+Change the key strings in `%APPDATA%\Lumenix\config.toml`; an empty string turns one off. To turn every global hotkey off at once, set `hotkeys = false` in the file's `[features]` table. Brightness changes every screen by 10. If Windows refuses a key because another app owns it, Lumenix reports it and keeps running without that key.
 
 ### Auto brightness
 
@@ -113,6 +113,32 @@ Turn on **Auto brightness** under the flyout header, then open the panel next to
 - **When I change brightness myself** chooses what a manual slider, hotkey or profile change does: pause for one hour, pause until the next sunrise/sunset or schedule point, or turn auto brightness off.
 
 Lumenix moves each monitor about 1 % every two seconds, so a change is a smooth ramp rather than a jump. The card sliders and the remembered values follow along. Auto brightness settings are stored in `config.toml` and survive a restart; a pause is only for the current run.
+
+### Feature switches
+
+Every optional feature has an on/off flag. The Features page that will list them is still to come, but the flags are already stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
+
+| Feature | `config.toml` key | Default |
+| --- | --- | --- |
+| Global hotkeys | `[features] hotkeys` | on |
+| Restore after sleep | `[features] restore_on_wake` | on |
+| On-screen popup | `[features] osd` | on |
+| Tray scroll | `[features] tray_scroll` | on |
+| Linked brightness | `[features] linked_brightness` | off |
+| Idle dimming | `[features] idle_dimming` | off |
+| Per-app profiles | `[features] per_app_profiles` | off |
+| Input switching | `[features] input_power` | off |
+| Software dimming | `[features] software_dimming` | on |
+| HDR SDR brightness | `[features] hdr_sdr_brightness` | on |
+| USB monitors | `[features] usb_monitors` | on |
+| Picture modes | `[features] picture_modes` | on |
+| Auto-detect | `[features] auto_detect` | on |
+
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The Features page will show the planned features as **Coming soon**.
+
+Three switches keep their existing setting instead of being duplicated in `[features]`: auto brightness is `[auto] enabled`, the update check is `[updates] check_automatically`, and Start with Windows is `[settings] autostart` (plus the Run key that the tray menu changes).
+
+When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**. Idle dimming and per-app profiles arrive in a later version.
 
 ## Updates
 
