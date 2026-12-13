@@ -1,0 +1,99 @@
+// Lumenix on-screen popup (OSD).
+//
+// One small pill per changed screen, shown by `src/osd.rs` when a hotkey or
+// profile changes brightness. The native window is borderless, click-through
+// and never takes focus; this file only draws the pill. The size must stay in
+// step with `PILL_SIZE` in `src/osd.rs`, which positions the window.
+
+import { Palette } from "std-widgets.slint";
+
+import { Theme } from "theme.slint";
+
+export component Osd inherits Window {
+    title: "Lumenix";
+    preferred-width: 336px;
+    preferred-height: 76px;
+    no-frame: true;
+    // The pill's rounded corners show the desktop through the window.
+    background: transparent;
+    default-font-size: 13px;
+
+    // The monitor whose brightness changed, and the new 0-100 level.
+    in property <string> monitor-name: "";
+    in property <int> brightness: 0;
+
+    // Drives the fade. Rust sets this true on every change and false after the
+    // pill has been visible for about 1.5 s.
+    in property <bool> shown: false;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        background: Palette.background.with-alpha(0.96);
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+        opacity: root.shown ? 1 : 0;
+        animate opacity {
+            duration: 160ms;
+            easing: ease-out;
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 12px;
+
+            Text {
+                text: "☀";
+                font-size: 22px;
+                color: Theme.accent;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 7px;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: root.monitor-name;
+                        color: Palette.foreground;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        text: "\{root.brightness}%";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.rail;
+
+                    Rectangle {
+                        width: min(parent.width * root.brightness / 100, parent.width);
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -80,6 +80,26 @@ fn taskbar_style(style: isize) -> isize {
     (style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize)
 }
 
+/// The extended style of the on-screen popup.
+///
+/// It must never take focus, must be click-through, must draw over every
+/// window and must not get a taskbar button or an Alt+Tab entry. As with the
+/// flyout, `WS_EX_APPWINDOW` has to be cleared as well as setting the tool
+/// window bit.
+#[cfg(windows)]
+fn osd_style(style: isize) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    (style
+        | WS_EX_NOACTIVATE.0 as isize
+        | WS_EX_TRANSPARENT.0 as isize
+        | WS_EX_LAYERED.0 as isize
+        | WS_EX_TOOLWINDOW.0 as isize)
+        & !(WS_EX_APPWINDOW.0 as isize)
+}
+
 /// Style the flyout and place it in the taskbar corner.
 ///
 /// Returns the native window handle for [`is_foreground`], or `None` when the window has no
@@ -128,6 +148,45 @@ pub fn apply_settings(window: &Window, dark: bool) -> Option<isize> {
 pub fn apply_settings(_window: &Window, _dark: bool) -> Option<isize> {
     None
 }
+
+/// Style the on-screen popup: always on top, click-through and never focused.
+///
+/// Call this after every show and hide, because winit rewrites the extended
+/// style when it changes a window's visibility.
+#[cfg(windows)]
+pub fn apply_osd(window: &Window) -> Option<isize> {
+    platform::apply_osd(window)
+}
+
+/// Style the on-screen popup.
+///
+/// This is a no-op on other systems and always returns `None`.
+#[cfg(not(windows))]
+pub fn apply_osd(_window: &Window) -> Option<isize> {
+    None
+}
+
+/// The foreground window, so a newly created popup can give focus back.
+#[cfg(windows)]
+pub fn foreground_window() -> Option<isize> {
+    platform::foreground_window()
+}
+
+/// There is no foreground window to remember outside Windows.
+#[cfg(not(windows))]
+pub fn foreground_window() -> Option<isize> {
+    None
+}
+
+/// Give focus back to the window that had it before a popup appeared.
+#[cfg(windows)]
+pub fn restore_foreground(hwnd: Option<isize>) {
+    platform::restore_foreground(hwnd);
+}
+
+/// There is no foreground window to restore outside Windows.
+#[cfg(not(windows))]
+pub fn restore_foreground(_hwnd: Option<isize>) {}
 
 /// Bring the Settings window to the foreground when it is opened again.
 #[cfg(windows)]
@@ -183,14 +242,14 @@ mod platform {
         ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA, SHAppBarMessage,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, SPI_GETWORKAREA,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        SystemParametersInfoW,
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW,
     };
     use windows::core::BOOL;
 
-    use super::{MARGIN, Rect, Size, TaskbarEdge, position, taskbar_style};
+    use super::{MARGIN, Rect, Size, TaskbarEdge, osd_style, position, taskbar_style};
 
     /// Apply the Windows 11 look to the Slint window and return its HWND.
     ///
@@ -222,6 +281,31 @@ mod platform {
         set_rounded_corners(hwnd);
         set_dark_mode(hwnd, dark);
         Some(native)
+    }
+
+    /// Style the on-screen popup and raise it above other windows.
+    pub fn apply_osd(window: &Window) -> Option<isize> {
+        let (hwnd, native) = native_hwnd(window)?;
+        style_osd(hwnd);
+        raise_above_other_windows(hwnd);
+        Some(native)
+    }
+
+    /// The current foreground window, if there is one.
+    pub fn foreground_window() -> Option<isize> {
+        // SAFETY: GetForegroundWindow only reads the foreground window.
+        let hwnd = unsafe { GetForegroundWindow() };
+        (!hwnd.0.is_null()).then_some(hwnd.0 as isize)
+    }
+
+    /// Give focus back after a new popup created its window.
+    pub fn restore_foreground(hwnd: Option<isize>) {
+        let Some(hwnd) = hwnd else {
+            return;
+        };
+        // SAFETY: the caller passes the foreground window it just read. If that
+        // app has closed in the meantime, Windows ignores the request.
+        let _ = unsafe { SetForegroundWindow(HWND(hwnd as *mut c_void)) };
     }
 
     /// Change only the title-bar theme of an already styled window.
@@ -266,10 +350,25 @@ mod platform {
 
     /// Remove the window from the taskbar and from Alt+Tab.
     fn hide_from_taskbar(hwnd: HWND) {
-        // SAFETY: `hwnd` is a valid window handle for the rest of this call.
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-        let style = taskbar_style(style);
+        let style = extended_style(hwnd);
+        apply_extended_style(hwnd, taskbar_style(style));
+    }
 
+    /// Add the no-activate, click-through and tool-window bits to the popup.
+    fn style_osd(hwnd: HWND) {
+        let style = extended_style(hwnd);
+        apply_extended_style(hwnd, osd_style(style));
+    }
+
+    /// Read a window's extended style.
+    fn extended_style(hwnd: HWND) -> isize {
+        // SAFETY: `hwnd` is a live window handle; reading GWL_EXSTYLE has no
+        // side effects.
+        unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) }
+    }
+
+    /// Write an extended style and make Windows apply it at once.
+    fn apply_extended_style(hwnd: HWND, style: isize) {
         // SAFETY: same handle; the extended style is valid for any top-level
         // window. Returning the previous style is not needed.
         unsafe {
@@ -277,7 +376,7 @@ mod platform {
         }
 
         // SAFETY: ask Windows to recalculate the frame so the new extended
-        // style takes effect. No size or position changes.
+        // style takes effect. No size, position or z-order changes.
         let _ = unsafe {
             SetWindowPos(
                 hwnd,
@@ -287,6 +386,23 @@ mod platform {
                 0,
                 0,
                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            )
+        };
+    }
+
+    /// Put the popup on top without activating it.
+    fn raise_above_other_windows(hwnd: HWND) {
+        // SAFETY: `hwnd` is live. HWND_TOPMOST only changes the z-order, and
+        // SWP_NOACTIVATE keeps the user's app focused.
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOOWNERZORDER | SWP_NOSIZE,
             )
         };
     }
@@ -430,6 +546,17 @@ mod tests {
         assert_eq!(taskbar_style(0), 0x80);
         // Unrelated extended-style bits are preserved.
         assert_eq!(taskbar_style(0x40100), 0x180);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn osd_style_sets_noactivate_layered_transparent_and_toolwindow() {
+        // WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+        // WS_EX_TOOLWINDOW, with the app-window bit cleared.
+        assert_eq!(osd_style(0x40000), 0x0808_00A0);
+        assert_eq!(osd_style(0), 0x0808_00A0);
+        // Unrelated extended-style bits are preserved.
+        assert_eq!(osd_style(0x40100), 0x0808_01A0);
     }
 
     #[test]
