@@ -34,17 +34,22 @@ component NavItem inherits Rectangle {
     forward-focus: focus-scope;
 
     HorizontalLayout {
-        alignment: center;
         padding-left: 14px;
         padding-right: 10px;
         spacing: 12px;
 
-        Image {
-            source: root.icon;
-            width: 18px;
-            height: 18px;
-            colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
-            accessible-role: none;
+        // Centre the icon on the label's line.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
+                accessible-role: none;
+            }
         }
 
         Text {
@@ -246,7 +251,8 @@ export component SettingsWindow inherits Window {
                 scroll := ScrollView {
                     VerticalLayout {
                         width: scroll.visible-width;
-                        height: self.preferred-height;
+                        height: max(self.preferred-height, scroll.visible-height);
+                        alignment: start;
                         padding-left: 28px;
                         padding-right: 28px;
                         padding-top: 24px;
