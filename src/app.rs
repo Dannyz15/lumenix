@@ -22,7 +22,7 @@ use crate::autostart;
 use crate::cli;
 use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, ThemeMode};
 use crate::controls::{self, Card};
-use crate::features::{self, Feature};
+use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
@@ -45,8 +45,8 @@ mod ui {
 }
 
 use ui::{
-    AutoPointData, CardData, Flyout, HotkeyRowData, Palette as UiPalette, ProfileRowData,
-    SettingsWindow, Theme as UiTheme,
+    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, Palette as UiPalette,
+    ProfileRowData, SettingsWindow, Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -154,32 +154,33 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
 
     connect_callbacks(
         &window,
-        CardContext {
-            worker: &worker,
-            cards: &cards,
-            model: &model,
-        },
-        &settings,
-        &tray,
-        &updates,
-        &auto,
-        &hotkey_manager,
-    );
-    connect_settings_callbacks(
-        &settings_window,
-        SettingsContext {
-            flyout: &window,
-            model: &model,
-            cards: &cards,
+        CallbackContext {
+            cards: CardContext {
+                worker: &worker,
+                cards: &cards,
+                model: &model,
+            },
             settings: &settings,
-            worker: &worker,
             tray: &tray,
             updates: &updates,
             auto: &auto,
             hotkeys: &hotkey_manager,
-            state: &settings_state,
+            settings_window: settings_window.as_weak(),
         },
     );
+    connect_settings_callbacks(SettingsContext {
+        window: &settings_window,
+        settings: &settings,
+        tray: &tray,
+        updates: &updates,
+        state: &settings_state,
+        auto: &auto,
+        hotkeys: &hotkey_manager,
+        flyout: &window,
+        model: &model,
+        cards: &cards,
+        worker: &worker,
+    });
     sync_settings_window(
         &settings_window,
         &settings.borrow(),
@@ -188,11 +189,13 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &settings_state,
     );
     sync_profiles(&window, &settings, &tray);
-    sync_auto_panel(&window, &settings.borrow());
-    sync_auto_location(&window, &settings.borrow(), &auto.borrow());
-    if let Some(now) = LocalDateTime::now() {
-        sync_auto_status(&window, &settings.borrow(), &auto.borrow(), now);
-    }
+    sync_auto_points(&settings_window, &settings.borrow().config.auto.points);
+    sync_auto_windows(
+        Some(&window),
+        Some(&settings_window),
+        &settings.borrow(),
+        &auto.borrow(),
+    );
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -223,6 +226,24 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         });
     }
 
+    {
+        let flyout = window.as_weak();
+        let settings = settings_window.as_weak();
+        let flyout_state = Rc::clone(&state);
+        let settings_state = Rc::clone(&settings_state);
+        window.on_auto_settings_clicked(move || {
+            let (Some(flyout), Some(settings)) = (flyout.upgrade(), settings.upgrade()) else {
+                return;
+            };
+            settings.set_page(3);
+            if let Err(error) =
+                show_settings_window(&settings, &settings_state, &flyout, &flyout_state)
+            {
+                eprintln!("lumenix: cannot show the Settings window: {error}");
+            }
+        });
+    }
+
     let timer = Timer::default();
     {
         let weak = window.as_weak();
@@ -236,6 +257,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let tray = Rc::clone(&tray);
         let updates = Rc::clone(&updates);
         let hotkey_manager = Rc::clone(&hotkey_manager);
+        let auto = Rc::clone(&auto);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings);
             settings.borrow_mut().save_when_due();
@@ -259,6 +281,12 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 &hotkey_manager,
                 &updates.borrow(),
                 &settings_state,
+            );
+            sync_auto_windows(
+                Some(&window),
+                Some(&settings_window),
+                &settings,
+                &auto.borrow(),
             );
         });
     }
@@ -383,7 +411,13 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                             .iter()
                             .position(|profile| same_profile_name(&profile.name, &name));
                         if let Some(index) = index {
-                            pause_auto_for_manual_change(&window, &settings, &auto);
+                            let settings_window = settings_weak.upgrade();
+                            pause_auto_for_manual_change(
+                                &window,
+                                settings_window.as_ref(),
+                                &settings,
+                                &auto,
+                            );
                             apply_profile(
                                 index,
                                 &ApplyContext {
@@ -402,7 +436,6 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         if !set_feature(
                             Feature::StartWithWindows,
                             enabled,
-                            &window,
                             &settings,
                             &hotkey_manager,
                             &tray,
@@ -428,7 +461,8 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 let Some(window) = weak.upgrade() else {
                     return;
                 };
-                pause_auto_for_manual_change(&window, &settings, &auto);
+                let settings_window = settings_weak.upgrade();
+                pause_auto_for_manual_change(&window, settings_window.as_ref(), &settings, &auto);
                 apply_hotkey(
                     action,
                     &ApplyContext {
@@ -455,9 +489,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let cards = Rc::clone(&cards);
         let settings = Rc::clone(&settings);
         let auto = Rc::clone(&auto);
+        let settings_window = settings_window.as_weak();
         auto_timer.start(TimerMode::Repeated, AUTO_TICK_INTERVAL, move || {
             if let Some(window) = weak.upgrade() {
-                poll_auto(&window, &worker, &model, &cards, &settings, &auto);
+                let settings_window = settings_window.upgrade();
+                poll_auto(
+                    &window,
+                    settings_window.as_ref(),
+                    &worker,
+                    &model,
+                    &cards,
+                    &settings,
+                    &auto,
+                );
             }
         });
     }
@@ -513,6 +557,8 @@ struct SettingsState {
     /// rebuilds them when something changed.
     hotkey_rows: RefCell<String>,
     profile_rows: RefCell<String>,
+    /// Bitmask of the feature switches last written to the page.
+    features: Cell<Option<u16>>,
 }
 
 impl Default for SettingsState {
@@ -527,6 +573,7 @@ impl Default for SettingsState {
             profile_save_confirm: Cell::new(false),
             hotkey_rows: RefCell::new(String::new()),
             profile_rows: RefCell::new(String::new()),
+            features: Cell::new(None),
         }
     }
 }
@@ -732,6 +779,8 @@ fn sync_settings_window(
             .into(),
     );
 
+    sync_feature_switches(window, settings, state);
+
     // A capture unregisters the keys. If the page or the window went away, or
     // another app took the foreground, put them back rather than leaving them
     // off.
@@ -930,6 +979,7 @@ fn location_is_stale(updated: u64, now: u64) -> bool {
 /// monitor one step towards the target and refresh the status line.
 fn poll_auto(
     window: &Flyout,
+    settings_window: Option<&SettingsWindow>,
     worker: &WorkerHandle,
     model: &VecModel<CardData>,
     cards: &RefCell<Cards>,
@@ -972,7 +1022,12 @@ fn poll_auto(
         ramp_all_brightness(target, now, model, cards, settings, worker, auto);
     }
 
-    sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+    sync_auto_windows(
+        Some(window),
+        settings_window,
+        &settings.borrow(),
+        &auto.borrow(),
+    );
 }
 
 /// Move every monitor with a known brightness one step towards `target`.
@@ -1158,6 +1213,7 @@ fn next_auto_brightness(current: u16, target: u8, maximum: u16) -> u16 {
 /// Apply the pause policy after a manual brightness change.
 fn pause_auto_for_manual_change(
     window: &Flyout,
+    settings_window: Option<&SettingsWindow>,
     settings: &RefCell<Settings>,
     auto: &RefCell<AutoState>,
 ) {
@@ -1191,10 +1247,14 @@ fn pause_auto_for_manual_change(
         }
         auto.borrow_mut().arbiter.release_source(Source::Auto);
         auto.borrow_mut().arbiter.reset_pause();
-        window.set_auto_enabled(false);
     }
 
-    sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+    sync_auto_windows(
+        Some(window),
+        settings_window,
+        &settings.borrow(),
+        &auto.borrow(),
+    );
 }
 
 /// The line under the Auto brightness switch.
@@ -1241,13 +1301,24 @@ fn auto_status_text(
     }
 }
 
-/// The location line in the auto brightness panel.
-fn auto_location_text(config: &AutoConfig, auto: &AutoState, has_location: bool) -> (String, bool) {
+/// The location line in Settings → Auto brightness.
+fn auto_location_text(
+    config: &AutoConfig,
+    auto: &AutoState,
+    location: Option<&StoredLocation>,
+) -> (String, bool) {
     if config.mode != AutoMode::Sun {
         return (String::new(), false);
     }
-    if has_location {
-        return ("Using your approximate location".to_owned(), false);
+    if let Some(location) = location {
+        let text = match LocalDateTime::now() {
+            Some(now) => format!(
+                "Using your approximate location, updated {}",
+                settings_window::updated_date_text(location.updated, now, updater::now_unix())
+            ),
+            None => "Using your approximate location".to_owned(),
+        };
+        return (text, false);
     }
     if let Some(error) = &auto.location_error {
         return (error.clone(), true);
@@ -1264,45 +1335,97 @@ fn auto_location_text(config: &AutoConfig, auto: &AutoState, has_location: bool)
     ("Finding your location…".to_owned(), false)
 }
 
-/// Write the status line and the location line to the flyout.
-fn sync_auto_status(window: &Flyout, settings: &Settings, auto: &AutoState, now: LocalDateTime) {
-    let config = &settings.config.auto;
-    let status = auto_status_text(
-        config,
-        auto.arbiter.pause_state(),
-        auto.target,
-        now,
-        settings.config.location.is_some(),
-    );
-    window.set_auto_status(status.as_str().into());
-    sync_auto_location(window, settings, auto);
+/// The switch state and status line both windows show for auto brightness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoUiState {
+    enabled: bool,
+    status: Option<String>,
 }
 
-/// Write only the location line, which does not depend on the current time.
-fn sync_auto_location(window: &Flyout, settings: &Settings, auto: &AutoState) {
-    let (text, error) = auto_location_text(
-        &settings.config.auto,
-        auto,
-        settings.config.location.is_some(),
-    );
-    window.set_auto_location_status(text.as_str().into());
-    window.set_auto_location_error(error);
+impl AutoUiState {
+    /// Read the state from the config and the engine.
+    fn read(settings: &Settings, auto: &AutoState, now: Option<LocalDateTime>) -> Self {
+        let config = &settings.config.auto;
+        Self {
+            enabled: config.enabled,
+            status: now.map(|now| {
+                auto_status_text(
+                    config,
+                    auto.arbiter.pause_state(),
+                    auto.target,
+                    now,
+                    settings.config.location.is_some(),
+                )
+            }),
+        }
+    }
 }
 
-/// Send the auto brightness settings to the panel.
-fn sync_auto_panel(window: &Flyout, settings: &Settings) {
+/// A window that shows the auto brightness switch and status line.
+trait AutoUiTarget {
+    fn set_auto_ui(&self, state: &AutoUiState);
+}
+
+impl AutoUiTarget for Flyout {
+    fn set_auto_ui(&self, state: &AutoUiState) {
+        self.set_auto_enabled(state.enabled);
+        if let Some(status) = &state.status {
+            self.set_auto_status(status.as_str().into());
+        }
+    }
+}
+
+impl AutoUiTarget for SettingsWindow {
+    fn set_auto_ui(&self, state: &AutoUiState) {
+        self.set_auto_enabled(state.enabled);
+        if let Some(status) = &state.status {
+            self.set_auto_status(status.as_str().into());
+        }
+    }
+}
+
+/// Push the same switch state and status to one window.
+fn push_auto_ui(target: &dyn AutoUiTarget, state: &AutoUiState) {
+    target.set_auto_ui(state);
+}
+
+/// Push auto brightness to both windows and refresh the Settings page values.
+///
+/// This is the one place that copies `auto.enabled` and the status line into
+/// the flyout and Settings, so neither window can keep a stale switch.
+fn sync_auto_windows(
+    flyout: Option<&Flyout>,
+    settings_window: Option<&SettingsWindow>,
+    settings: &Settings,
+    auto: &AutoState,
+) {
+    let state = AutoUiState::read(settings, auto, LocalDateTime::now());
+    if let Some(flyout) = flyout {
+        push_auto_ui(flyout, &state);
+    }
+    if let Some(settings_window) = settings_window {
+        push_auto_ui(settings_window, &state);
+        sync_auto_page_values(settings_window, settings, auto);
+    }
+}
+
+/// Send the auto brightness settings and location to the Settings page.
+fn sync_auto_page_values(window: &SettingsWindow, settings: &Settings, auto: &AutoState) {
     let config = &settings.config.auto;
-    window.set_auto_enabled(config.enabled);
     window.set_auto_mode(auto_mode_value(config.mode));
     window.set_auto_day_level(i32::from(config.day_level));
     window.set_auto_night_level(i32::from(config.night_level));
     window.set_auto_fade_minutes(i32::from(config.fade_minutes));
     window.set_auto_pause_policy(pause_policy_value(config.pause));
-    sync_auto_points(window, &config.points);
+
+    let (text, error) = auto_location_text(config, auto, settings.config.location.as_ref());
+    window.set_auto_location_status(text.as_str().into());
+    window.set_auto_location_error(error);
+    window.set_auto_location_busy(auto.location_request.is_some());
 }
 
 /// Replace the schedule point model after a point was added or removed.
-fn sync_auto_points(window: &Flyout, points: &[SchedulePoint]) {
+fn sync_auto_points(window: &SettingsWindow, points: &[SchedulePoint]) {
     let rows = points
         .iter()
         .map(|point| AutoPointData {
@@ -1311,6 +1434,60 @@ fn sync_auto_points(window: &Flyout, points: &[SchedulePoint]) {
         })
         .collect::<Vec<_>>();
     window.set_auto_points(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
+/// One bit per [`Feature::ALL`] entry, for cheap change detection.
+fn feature_mask(config: &Config) -> u16 {
+    Feature::ALL
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (index, feature)| {
+            if features::is_enabled(config, *feature) {
+                mask | (1 << index)
+            } else {
+                mask
+            }
+        })
+}
+
+/// Find the feature a Features page switch identified by its stable key.
+fn feature_from_key(key: &str) -> Option<Feature> {
+    Feature::ALL
+        .into_iter()
+        .find(|feature| feature.key() == key)
+}
+
+/// Build one Features page group from the feature metadata and the config.
+fn feature_model(config: &Config, group: FeatureGroup) -> ModelRc<FeatureData> {
+    let rows = Feature::ALL
+        .iter()
+        .copied()
+        .filter(|feature| feature.group() == group)
+        .map(|feature| FeatureData {
+            key: feature.key().into(),
+            name: feature.name().into(),
+            description: feature.description().into(),
+            available: feature.available(),
+            enabled: features::is_enabled(config, feature),
+        })
+        .collect::<Vec<_>>();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+/// Write the four Features page groups when a switch changed.
+fn sync_feature_switches(window: &SettingsWindow, settings: &Settings, state: &SettingsState) {
+    let mask = feature_mask(&settings.config);
+    if state.features.get() == Some(mask) {
+        return;
+    }
+    state.features.set(Some(mask));
+
+    let config = &settings.config;
+    window.set_brightness_features(feature_model(config, FeatureGroup::BrightnessAndDisplay));
+    window.set_automation_features(feature_model(config, FeatureGroup::Automation));
+    window.set_monitor_features(feature_model(config, FeatureGroup::Monitors));
+    window.set_app_features(feature_model(config, FeatureGroup::App));
+    window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
 }
 
 /// Turn an auto mode into the panel's integer value.
@@ -1420,13 +1597,8 @@ fn auto_settings_changed(settings: &RefCell<Settings>, auto: &RefCell<AutoState>
     auto.borrow_mut().invalidate();
 }
 
-/// Turn auto brightness on or off from the switch.
-fn toggle_auto(
-    window: &Flyout,
-    enabled: bool,
-    settings: &RefCell<Settings>,
-    auto: &RefCell<AutoState>,
-) {
+/// Turn auto brightness on or off and save the config.
+fn toggle_auto(enabled: bool, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
     {
         let mut settings = settings.borrow_mut();
         settings.config.auto.enabled = enabled;
@@ -1439,28 +1611,24 @@ fn toggle_auto(
     }
     auto.borrow_mut()
         .request_location_if_needed(&settings.borrow());
-    window.set_auto_enabled(enabled);
-    window.set_auto_error("".into());
-    refresh_auto_status(window, settings, auto);
 }
 
 /// Apply a feature switch at once and save the config.
 ///
-/// The Settings pages will call this when they arrive. Today the existing
-/// switches already use it: auto brightness, the update check and Start with
-/// Windows. Turning a feature off always takes effect live:
+/// Auto brightness, the update check and Start with Windows keep their
+/// existing settings, so the Features page and their own pages always agree.
+/// Turning a feature off always takes effect live:
 ///
 /// - hotkeys are unregistered, and registered again when turned back on;
 /// - the update check timer stops, while a manual check still works;
 /// - auto brightness stops ramping and releases its claims;
 /// - Start with Windows writes or removes the per-user Run key.
 ///
-/// Returns `false` only when the Run key could not be changed, so the tray menu
+/// Returns `false` only when the Run key could not be changed, so the caller
 /// can show the old state again.
 fn set_feature(
     feature: Feature,
     enabled: bool,
-    window: &Flyout,
     settings: &RefCell<Settings>,
     hotkeys: &RefCell<Hotkeys>,
     tray: &Tray,
@@ -1473,7 +1641,7 @@ fn set_feature(
             }
             tray.set_autostart(enabled);
         }
-        Feature::AutoBrightness => toggle_auto(window, enabled, settings, auto),
+        Feature::AutoBrightness => toggle_auto(enabled, settings, auto),
         _ => {
             let mut settings = settings.borrow_mut();
             features::set_enabled(&mut settings.config, feature, enabled);
@@ -1494,12 +1662,7 @@ fn set_feature(
 }
 
 /// Pick Sun or Schedule mode.
-fn select_auto_mode(
-    window: &Flyout,
-    value: i32,
-    settings: &RefCell<Settings>,
-    auto: &RefCell<AutoState>,
-) {
+fn select_auto_mode(value: i32, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
     let mode = auto_mode_from_value(value);
     {
         let mut settings = settings.borrow_mut();
@@ -1513,22 +1676,23 @@ fn select_auto_mode(
     }
     auto.borrow_mut()
         .request_location_if_needed(&settings.borrow());
-    window.set_auto_mode(auto_mode_value(mode));
-    window.set_auto_error("".into());
-    refresh_auto_status(window, settings, auto);
 }
 
-/// Refresh both status lines after a setting changed.
-fn refresh_auto_status(window: &Flyout, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
-    sync_auto_location(window, &settings.borrow(), &auto.borrow());
-    if let Some(now) = LocalDateTime::now() {
-        sync_auto_status(window, &settings.borrow(), &auto.borrow(), now);
+/// Ask Windows for a new approximate location from the Refresh button.
+fn refresh_location(auto: &RefCell<AutoState>) {
+    let mut auto = auto.borrow_mut();
+    if auto.location_request.is_some() {
+        return;
     }
+    auto.location_error = None;
+    auto.location_request = Some(location::request_in_background());
+    auto.location_attempt = Some(Instant::now());
 }
 
-/// The panel's time field changed; apply it when it is a valid time.
+/// The Settings page's time field changed; apply it when it is a valid time.
 fn auto_point_time_changed(
-    window: &Flyout,
+    window: &SettingsWindow,
+    flyout: Option<&Flyout>,
     index: i32,
     text: &str,
     settings: &RefCell<Settings>,
@@ -1549,15 +1713,16 @@ fn auto_point_time_changed(
             window.set_auto_error("".into());
             sync_auto_points(window, &points);
             auto.borrow_mut().invalidate();
-            refresh_auto_status(window, settings, auto);
+            sync_auto_windows(flyout, Some(window), &settings.borrow(), &auto.borrow());
         }
         Err(message) => window.set_auto_error(message.into()),
     }
 }
 
-/// The panel's level slider for one point changed.
+/// The Settings page's level slider for one point changed.
 fn auto_point_level_changed(
-    window: &Flyout,
+    window: &SettingsWindow,
+    flyout: Option<&Flyout>,
     index: i32,
     value: i32,
     settings: &RefCell<Settings>,
@@ -1575,10 +1740,16 @@ fn auto_point_level_changed(
     }
     sync_auto_points(window, &settings.borrow().config.auto.points);
     auto_settings_changed(settings, auto);
+    sync_auto_windows(flyout, Some(window), &settings.borrow(), &auto.borrow());
 }
 
-/// Add a schedule point from the panel.
-fn auto_point_add(window: &Flyout, settings: &RefCell<Settings>, auto: &RefCell<AutoState>) {
+/// Add a schedule point from the Settings page.
+fn auto_point_add(
+    window: &SettingsWindow,
+    flyout: Option<&Flyout>,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+) {
     let result = {
         let mut settings = settings.borrow_mut();
         add_point(&mut settings.config.auto).map(|()| {
@@ -1591,15 +1762,16 @@ fn auto_point_add(window: &Flyout, settings: &RefCell<Settings>, auto: &RefCell<
             window.set_auto_error("".into());
             sync_auto_points(window, &points);
             auto.borrow_mut().invalidate();
-            refresh_auto_status(window, settings, auto);
+            sync_auto_windows(flyout, Some(window), &settings.borrow(), &auto.borrow());
         }
         Err(message) => window.set_auto_error(message.into()),
     }
 }
 
-/// Remove a schedule point from the panel.
+/// Remove a schedule point from the Settings page.
 fn auto_point_remove(
-    window: &Flyout,
+    window: &SettingsWindow,
+    flyout: Option<&Flyout>,
     index: i32,
     settings: &RefCell<Settings>,
     auto: &RefCell<AutoState>,
@@ -1619,7 +1791,7 @@ fn auto_point_remove(
         window.set_auto_error("".into());
         sync_auto_points(window, &settings.borrow().config.auto.points);
         auto.borrow_mut().invalidate();
-        refresh_auto_status(window, settings, auto);
+        sync_auto_windows(flyout, Some(window), &settings.borrow(), &auto.borrow());
     }
 }
 
@@ -1707,33 +1879,48 @@ struct ApplyContext<'a> {
 
 /// Everything the Settings window callbacks need.
 struct SettingsContext<'a> {
+    window: &'a SettingsWindow,
+    settings: &'a Rc<RefCell<Settings>>,
+    tray: &'a Rc<Tray>,
+    updates: &'a Rc<RefCell<UpdateCheck>>,
+    state: &'a Rc<SettingsState>,
+    auto: &'a Rc<RefCell<AutoState>>,
+    hotkeys: &'a Rc<RefCell<Hotkeys>>,
     flyout: &'a Flyout,
     model: &'a Rc<VecModel<CardData>>,
     cards: &'a Rc<RefCell<Cards>>,
-    settings: &'a Rc<RefCell<Settings>>,
     worker: &'a Rc<WorkerHandle>,
+}
+
+/// Everything the flyout callbacks need.
+struct CallbackContext<'a> {
+    cards: CardContext<'a>,
+    settings: &'a Rc<RefCell<Settings>>,
     tray: &'a Rc<Tray>,
     updates: &'a Rc<RefCell<UpdateCheck>>,
     auto: &'a Rc<RefCell<AutoState>>,
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
-    state: &'a Rc<SettingsState>,
+    settings_window: slint::Weak<SettingsWindow>,
 }
 
 /// Wire the Settings window to the config, the tray, the update check, the
-/// hotkeys and the saved profiles.
-fn connect_settings_callbacks(window: &SettingsWindow, context: SettingsContext<'_>) {
-    let flyout = context.flyout;
-    let model = context.model;
-    let cards = context.cards;
-    let settings = context.settings;
-    let worker = context.worker;
-    let tray = context.tray;
-    let updates = context.updates;
-    let auto = context.auto;
-    let hotkeys = context.hotkeys;
-    let state = context.state;
-
+/// hotkeys, auto brightness, the feature switches and the saved profiles.
+fn connect_settings_callbacks(context: SettingsContext<'_>) {
+    let SettingsContext {
+        window,
+        settings,
+        tray,
+        updates,
+        state,
+        auto,
+        hotkeys,
+        flyout,
+        model,
+        cards,
+        worker,
+    } = context;
     let weak = window.as_weak();
+    let flyout_window = flyout.as_weak();
     let settings_state = Rc::clone(state);
     let close_settings = Rc::clone(settings);
     let close_hotkeys = Rc::clone(hotkeys);
@@ -1813,15 +2000,21 @@ fn connect_settings_callbacks(window: &SettingsWindow, context: SettingsContext<
     // The master switch follows the same feature flag as the Features page.
     let toggle_settings = Rc::clone(settings);
     let toggle_hotkeys = Rc::clone(hotkeys);
+    let toggle_tray = Rc::clone(tray);
+    let toggle_auto = Rc::clone(auto);
+    let toggle_state = Rc::clone(state);
+    let toggle_window = window.as_weak();
     window.on_hotkeys_toggled(move |enabled| {
-        let mut settings = toggle_settings.borrow_mut();
-        features::set_enabled(&mut settings.config, Feature::Hotkeys, enabled);
-        settings.save_now();
-        let problems = toggle_hotkeys
-            .borrow_mut()
-            .set_enabled(&settings.config.hotkeys, enabled);
-        for problem in problems {
-            eprintln!("lumenix: {problem}");
+        set_feature(
+            Feature::Hotkeys,
+            enabled,
+            &toggle_settings,
+            &toggle_hotkeys,
+            &toggle_tray,
+            &toggle_auto,
+        );
+        if let Some(window) = toggle_window.upgrade() {
+            sync_feature_switches(&window, &toggle_settings.borrow(), &toggle_state);
         }
     });
 
@@ -1915,6 +2108,7 @@ fn connect_settings_callbacks(window: &SettingsWindow, context: SettingsContext<
     });
 
     let apply_flyout = flyout.as_weak();
+    let apply_window = window.as_weak();
     let apply_model = Rc::clone(model);
     let apply_cards = Rc::clone(cards);
     let apply_settings = Rc::clone(settings);
@@ -1928,7 +2122,13 @@ fn connect_settings_callbacks(window: &SettingsWindow, context: SettingsContext<
         let Some(index) = usize_index(index) else {
             return;
         };
-        pause_auto_for_manual_change(&flyout, &apply_settings, &apply_auto);
+        let settings_window = apply_window.upgrade();
+        pause_auto_for_manual_change(
+            &flyout,
+            settings_window.as_ref(),
+            &apply_settings,
+            &apply_auto,
+        );
         apply_profile(
             index,
             &ApplyContext {
@@ -2086,8 +2286,241 @@ fn connect_settings_callbacks(window: &SettingsWindow, context: SettingsContext<
         *closed_state.profile_error.borrow_mut() = None;
         closed_state.profile_save_confirm.set(false);
     });
-}
 
+    let feature_settings = Rc::clone(settings);
+    let feature_tray = Rc::clone(tray);
+    let feature_auto = Rc::clone(auto);
+    let feature_hotkeys = Rc::clone(hotkeys);
+    let feature_state = Rc::clone(state);
+    let feature_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_feature_toggled(move |key, checked| {
+        let Some(feature) = feature_from_key(key.as_str()) else {
+            return;
+        };
+        if !feature.available() {
+            return;
+        }
+        if !set_feature(
+            feature,
+            checked,
+            &feature_settings,
+            &feature_hotkeys,
+            &feature_tray,
+            &feature_auto,
+        ) {
+            feature_state.features.set(None);
+        }
+        if let Some(window) = weak.upgrade() {
+            let flyout = feature_flyout.upgrade();
+            sync_feature_switches(&window, &feature_settings.borrow(), &feature_state);
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &feature_settings.borrow(),
+                &feature_auto.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_tray = Rc::clone(tray);
+    let auto_hotkeys = Rc::clone(hotkeys);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_enabled_toggled(move |enabled| {
+        set_feature(
+            Feature::AutoBrightness,
+            enabled,
+            &auto_settings,
+            &auto_hotkeys,
+            &auto_tray,
+            &auto_state,
+        );
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_mode_selected(move |mode| {
+        select_auto_mode(mode, &auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            window.set_auto_error("".into());
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_day_changed(move |value| {
+        let level = level_value(value);
+        auto_settings.borrow_mut().config.auto.day_level = level;
+        auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            window.set_auto_day_level(i32::from(level));
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_night_changed(move |value| {
+        let level = level_value(value);
+        auto_settings.borrow_mut().config.auto.night_level = level;
+        auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            window.set_auto_night_level(i32::from(level));
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_fade_changed(move |value| {
+        let minutes = clamp_integer(value, 180);
+        auto_settings.borrow_mut().config.auto.fade_minutes = minutes;
+        auto_settings_changed(&auto_settings, &auto_state);
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            window.set_auto_fade_minutes(i32::from(minutes));
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_pause_selected(move |policy| {
+        auto_settings.borrow_mut().config.auto.pause = pause_policy_from_value(policy);
+        auto_settings.borrow_mut().save.touch(Instant::now());
+        auto_state.borrow_mut().invalidate();
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_point_time_changed(move |index, text| {
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            auto_point_time_changed(
+                &window,
+                flyout.as_ref(),
+                index,
+                text.as_str(),
+                &auto_settings,
+                &auto_state,
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_point_level_changed(move |index, value| {
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            auto_point_level_changed(
+                &window,
+                flyout.as_ref(),
+                index,
+                value,
+                &auto_settings,
+                &auto_state,
+            );
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_point_add(move || {
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            auto_point_add(&window, flyout.as_ref(), &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_point_remove(move |index| {
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            auto_point_remove(&window, flyout.as_ref(), index, &auto_settings, &auto_state);
+        }
+    });
+
+    let auto_settings = Rc::clone(settings);
+    let auto_state = Rc::clone(auto);
+    let auto_flyout = flyout_window.clone();
+    let weak = window.as_weak();
+    window.on_auto_refresh_location(move || {
+        refresh_location(&auto_state);
+        if let Some(window) = weak.upgrade() {
+            let flyout = auto_flyout.upgrade();
+            sync_auto_windows(
+                flyout.as_ref(),
+                Some(&window),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
+            );
+        }
+    });
+}
 /// The default key for an action, parsed.
 fn default_chord(action: HotkeyAction) -> Option<KeyChord> {
     KeyChord::parse(action.default_text()).ok().flatten()
@@ -2194,30 +2627,40 @@ fn delete_profile_index(config: &mut Config, index: usize) -> bool {
 }
 
 /// Wire every flyout callback to a command for the worker thread.
-fn connect_callbacks(
-    window: &Flyout,
-    context: CardContext<'_>,
-    settings: &Rc<RefCell<Settings>>,
-    tray: &Rc<Tray>,
-    updates: &Rc<RefCell<UpdateCheck>>,
-    auto: &Rc<RefCell<AutoState>>,
-    hotkeys: &Rc<RefCell<Hotkeys>>,
-) {
-    let worker = context.worker;
-    let cards = context.cards;
-    let model = context.model;
+fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
+    let CallbackContext {
+        cards: CardContext {
+            worker,
+            cards,
+            model,
+        },
+        settings,
+        tray,
+        updates,
+        auto,
+        hotkeys,
+        settings_window,
+    } = context;
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
     let auto_state = Rc::clone(auto);
     let slider_model = Rc::clone(model);
+    let settings_window_weak = settings_window;
+    let settings_window = settings_window_weak.clone();
     let weak = window.as_weak();
     window.on_brightness_changed(move |index, value| {
         let Some((row, value)) = card_value(&state, index, vcp_value(value)) else {
             return;
         };
         if let Some(window) = weak.upgrade() {
-            pause_auto_for_manual_change(&window, &profile_settings, &auto_state);
+            let settings_window = settings_window.upgrade();
+            pause_auto_for_manual_change(
+                &window,
+                settings_window.as_ref(),
+                &profile_settings,
+                &auto_state,
+            );
         }
         apply_manual_brightness(
             row,
@@ -2308,13 +2751,20 @@ fn connect_callbacks(
     let profile_model = Rc::clone(model);
     let handle = Rc::clone(worker);
     let profile_auto = Rc::clone(auto);
+    let settings_window = settings_window_weak.clone();
     let weak = window.as_weak();
     window.on_profile_selected(move |index| {
         let Some(index) = usize_index(index) else {
             return;
         };
         if let Some(window) = weak.upgrade() {
-            pause_auto_for_manual_change(&window, &profile_settings, &profile_auto);
+            let settings_window = settings_window.upgrade();
+            pause_auto_for_manual_change(
+                &window,
+                settings_window.as_ref(),
+                &profile_settings,
+                &profile_auto,
+            );
             apply_profile(
                 index,
                 &ApplyContext {
@@ -2386,111 +2836,28 @@ fn connect_callbacks(
     let auto_state = Rc::clone(auto);
     let auto_tray = Rc::clone(tray);
     let auto_hotkeys = Rc::clone(hotkeys);
+    let settings_window = settings_window_weak.clone();
     let weak = window.as_weak();
     window.on_auto_toggled(move |enabled| {
+        set_feature(
+            Feature::AutoBrightness,
+            enabled,
+            &auto_settings,
+            &auto_hotkeys,
+            &auto_tray,
+            &auto_state,
+        );
         if let Some(window) = weak.upgrade() {
-            set_feature(
-                Feature::AutoBrightness,
-                enabled,
-                &window,
-                &auto_settings,
-                &auto_hotkeys,
-                &auto_tray,
-                &auto_state,
+            let settings_window = settings_window.upgrade();
+            sync_auto_windows(
+                Some(&window),
+                settings_window.as_ref(),
+                &auto_settings.borrow(),
+                &auto_state.borrow(),
             );
         }
     });
 
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_mode_selected(move |mode| {
-        if let Some(window) = weak.upgrade() {
-            select_auto_mode(&window, mode, &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_day_changed(move |value| {
-        let level = level_value(value);
-        auto_settings.borrow_mut().config.auto.day_level = level;
-        auto_settings_changed(&auto_settings, &auto_state);
-        if let Some(window) = weak.upgrade() {
-            window.set_auto_day_level(i32::from(level));
-            refresh_auto_status(&window, &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_night_changed(move |value| {
-        let level = level_value(value);
-        auto_settings.borrow_mut().config.auto.night_level = level;
-        auto_settings_changed(&auto_settings, &auto_state);
-        if let Some(window) = weak.upgrade() {
-            window.set_auto_night_level(i32::from(level));
-            refresh_auto_status(&window, &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_fade_changed(move |value| {
-        let minutes = clamp_integer(value, 180);
-        auto_settings.borrow_mut().config.auto.fade_minutes = minutes;
-        auto_settings_changed(&auto_settings, &auto_state);
-        if let Some(window) = weak.upgrade() {
-            window.set_auto_fade_minutes(i32::from(minutes));
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    window.on_auto_pause_selected(move |policy| {
-        auto_settings.borrow_mut().config.auto.pause = pause_policy_from_value(policy);
-        auto_settings.borrow_mut().save.touch(Instant::now());
-        auto_state.borrow_mut().invalidate();
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_point_time_changed(move |index, text| {
-        if let Some(window) = weak.upgrade() {
-            auto_point_time_changed(&window, index, text.as_str(), &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_point_level_changed(move |index, value| {
-        if let Some(window) = weak.upgrade() {
-            auto_point_level_changed(&window, index, value, &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_point_add(move || {
-        if let Some(window) = weak.upgrade() {
-            auto_point_add(&window, &auto_settings, &auto_state);
-        }
-    });
-
-    let auto_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let weak = window.as_weak();
-    window.on_auto_point_remove(move |index| {
-        if let Some(window) = weak.upgrade() {
-            auto_point_remove(&window, index, &auto_settings, &auto_state);
-        }
-    });
     let update_state = Rc::clone(updates);
     let update_tray = Rc::clone(tray);
     let weak = window.as_weak();
@@ -4269,7 +4636,7 @@ mod tests {
         let auto = AutoState::default();
 
         assert_eq!(
-            auto_location_text(&config, &auto, false),
+            auto_location_text(&config, &auto, None),
             (
                 "Location is requested when auto brightness is on".to_owned(),
                 false
@@ -4278,30 +4645,108 @@ mod tests {
 
         config.enabled = true;
         assert_eq!(
-            auto_location_text(&config, &auto, false),
+            auto_location_text(&config, &auto, None),
             ("Finding your location…".to_owned(), false)
         );
 
-        let mut failed = AutoState {
+        let failed = AutoState {
             location_error: Some("Windows location is turned off".to_owned()),
             ..AutoState::default()
         };
         assert_eq!(
-            auto_location_text(&config, &failed, false),
+            auto_location_text(&config, &failed, None),
             ("Windows location is turned off".to_owned(), true)
         );
 
-        assert_eq!(
-            auto_location_text(&config, &auto, true),
-            ("Using your approximate location".to_owned(), false)
-        );
+        let location = StoredLocation {
+            latitude: 51.5,
+            longitude: -0.12,
+            updated: updater::now_unix(),
+        };
+        let (text, error) = auto_location_text(&config, &auto, Some(&location));
+        assert!(text.starts_with("Using your approximate location, updated "));
+        assert!(!error);
 
         config.mode = AutoMode::Schedule;
-        failed.location_error = None;
         assert_eq!(
-            auto_location_text(&config, &auto, true),
+            auto_location_text(&config, &auto, Some(&location)),
             (String::new(), false)
         );
+    }
+
+    #[derive(Default)]
+    struct FakeAutoUi {
+        enabled: Cell<Option<bool>>,
+        status: RefCell<Option<String>>,
+    }
+
+    impl AutoUiTarget for FakeAutoUi {
+        fn set_auto_ui(&self, state: &AutoUiState) {
+            self.enabled.set(Some(state.enabled));
+            self.status.replace(state.status.clone());
+        }
+    }
+
+    #[test]
+    fn auto_ui_state_reads_the_enabled_flag_and_status() {
+        let mut settings = test_settings(true, PausePolicy::OneHour);
+        settings.config.auto.mode = AutoMode::Schedule;
+        let auto = AutoState::default();
+
+        let enabled = AutoUiState::read(&settings, &auto, Some(auto_time(13, 0)));
+        assert!(enabled.enabled);
+        assert_eq!(enabled.status.as_deref(), Some("Auto: 19:00 schedule"));
+
+        // This is what the TurnOff pause policy writes before it syncs.
+        settings.config.auto.enabled = false;
+        let off = AutoUiState::read(&settings, &auto, Some(auto_time(13, 0)));
+        assert!(!off.enabled);
+        assert_eq!(off.status.as_deref(), Some("Off"));
+    }
+
+    #[test]
+    fn auto_sync_pushes_the_same_switch_state_to_both_windows() {
+        let mut settings = test_settings(true, PausePolicy::OneHour);
+        settings.config.auto.mode = AutoMode::Schedule;
+        let auto = AutoState::default();
+        let state = AutoUiState::read(&settings, &auto, Some(auto_time(13, 0)));
+
+        let flyout = FakeAutoUi::default();
+        let settings_window = FakeAutoUi::default();
+        push_auto_ui(&flyout, &state);
+        push_auto_ui(&settings_window, &state);
+
+        for target in [&flyout, &settings_window] {
+            assert_eq!(target.enabled.get(), Some(true));
+            assert_eq!(
+                target.status.borrow().as_deref(),
+                Some("Auto: 19:00 schedule")
+            );
+        }
+    }
+
+    #[test]
+    fn every_features_page_key_maps_back_to_its_feature() {
+        for feature in Feature::ALL {
+            assert_eq!(
+                feature_from_key(feature.key()),
+                Some(feature),
+                "{feature:?} is not reachable from the Features page"
+            );
+        }
+    }
+
+    #[test]
+    fn the_features_page_routes_hotkeys_to_the_global_hotkeys_switch() {
+        let Some(feature) = feature_from_key(Feature::Hotkeys.key()) else {
+            panic!("the Features page should route the hotkeys row");
+        };
+
+        assert_eq!(feature, Feature::Hotkeys);
+        assert!(feature.available());
+        // The switch label must not be confused with the sidebar's page item.
+        assert_eq!(feature.name(), "Global hotkeys");
+        assert_ne!(feature.name(), "Hotkeys");
     }
 
     #[test]
