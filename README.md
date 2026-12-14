@@ -33,7 +33,8 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
-- **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
+- **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and a built-in quirks database adds per-model fixes and friendly names (with your own overrides in `%APPDATA%\Lumenix\quirks.toml`)
+- **Connection awareness:** see how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink dock) and when hardware control isn't possible
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -182,6 +183,33 @@ After Lumenix turns a screen off, the next mouse move or key press sends DPM on 
 Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast and colour preset are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power and display mode (`0x60`, `0xD6`, `0xDC`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully.
 
 The result is cached per monitor model in `%APPDATA%\Lumenix\config.toml` under `[probe.<model>]`, with the working codes, the probe date and the probe version, so later starts don't probe that model again. Controls that fail the check are hidden.
+
+### Monitor quirks
+
+Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). The monitor cards start using the database in a later update.
+
+To override a built-in entry or add your own model, create `%APPDATA%\Lumenix\quirks.toml`. It uses the same schema as the built-in `quirks/*.toml` files, is loaded at startup, and wins over a built-in entry for the same model or EDID. A missing or invalid file is ignored (a bad file is logged) and never stops Lumenix starting. Example:
+
+```toml
+[[quirks]]
+model = "MSI PRO MP251"       # or omit and use the EDID pair
+edid_manufacturer = "CND"
+edid_product = 0x60D2
+display_name = "My monitor"
+hide_codes = ["0x12"]
+add_codes = ["0xDC"]
+write_delay_ms = 40
+software_brightness = false
+notes = "Optional note"
+
+[quirks.value_maps."0x14"]
+"0x05" = "Normal"
+
+[quirks.max_overrides]
+"0x10" = 100
+```
+
+All fields are optional, but an entry needs a model name or both EDID fields. Codes and value-map keys are hexadecimal strings, and value-map keys must be 0-255.
 
 ### Feature switches
 

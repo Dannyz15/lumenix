@@ -1,0 +1,4 @@
+# Dell P2419H: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "Dell P2419H"
+display_name = "Dell P2419H"

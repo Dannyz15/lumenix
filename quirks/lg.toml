@@ -1,0 +1,4 @@
+# LG 27GP850: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "LG 27GP850"
+display_name = "LG 27GP850"

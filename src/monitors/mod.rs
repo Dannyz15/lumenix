@@ -6,10 +6,12 @@
 //! never needs to know which brand or connection a monitor uses.
 
 pub mod caps;
+pub mod connection;
 pub mod ddc;
 pub mod fake;
 pub mod inputs;
 pub mod probe;
+pub mod quirks;
 pub mod wmi;
 
 use std::fmt;
