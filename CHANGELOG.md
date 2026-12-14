@@ -2,6 +2,12 @@
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
+## [Unreleased]
+
+### New
+
+- **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
+
 ## [0.3.0] - 2026-12-14
 
 ### New
