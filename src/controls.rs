@@ -174,13 +174,14 @@ mod tests {
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
 
-    /// The controls the worker reads for a card.
-    const CARD_CODES: [VcpCode; 5] = [
+    /// The values the worker reads for a card.
+    const CARD_CODES: [VcpCode; 6] = [
         vcp::CONTRAST,
         vcp::COLOR_PRESET,
         vcp::RED_GAIN,
         vcp::GREEN_GAIN,
         vcp::BLUE_GAIN,
+        vcp::INPUT_SOURCE,
     ];
 
     /// Read a monitor from the fake backend the way the worker's refresh does.

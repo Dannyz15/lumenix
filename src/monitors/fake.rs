@@ -2,7 +2,8 @@
 //!
 //! [`FakeBackend`] simulates monitors so logic can be tested without touching
 //! real screens (CI never has real screens). It can simulate:
-//! - an MSI PRO MP251-like DDC monitor (with its real capabilities string),
+//! - an MSI PRO MP251-like DDC monitor (with its real capabilities string,
+//!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
 //! - unsupported codes, slow replies and injected failures.
 
@@ -237,6 +238,35 @@ mod tests {
         assert_eq!(
             b.get_vcp(&id, vcp::CONTRAST),
             Err(Error::Unsupported(vcp::CONTRAST))
+        );
+        assert_eq!(
+            b.get_vcp(&id, vcp::INPUT_SOURCE),
+            Err(Error::Unsupported(vcp::INPUT_SOURCE))
+        );
+        assert_eq!(
+            b.get_vcp(&id, vcp::POWER_MODE),
+            Err(Error::Unsupported(vcp::POWER_MODE))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn msi_switches_input_and_turns_off() -> Result<()> {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+
+        assert_eq!(b.get_vcp(&id, vcp::INPUT_SOURCE)?.current, 0x11);
+        b.set_vcp(&id, vcp::INPUT_SOURCE, 0x01)?;
+        assert_eq!(b.get_vcp(&id, vcp::INPUT_SOURCE)?.current, 0x01);
+
+        b.set_vcp(&id, vcp::POWER_MODE, 0x05)?;
+        assert_eq!(b.get_vcp(&id, vcp::POWER_MODE)?.current, 0x05);
+        assert_eq!(
+            b.writes,
+            vec![
+                (id.clone(), vcp::INPUT_SOURCE, 0x01),
+                (id, vcp::POWER_MODE, 0x05),
+            ]
         );
         Ok(())
     }

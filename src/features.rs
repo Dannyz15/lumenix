@@ -138,7 +138,7 @@ impl Feature {
             Self::LinkedBrightness => "Linked brightness",
             Self::IdleDimming => "Idle dimming",
             Self::PerAppProfiles => "Per-app profiles",
-            Self::InputPower => "Input switching",
+            Self::InputPower => "Input & power",
             Self::SoftwareDimming => "Software dimming",
             Self::HdrSdrBrightness => "HDR SDR brightness",
             Self::UsbMonitors => "USB monitors",
@@ -162,7 +162,7 @@ impl Feature {
             Self::LinkedBrightness => "Move every screen together from one slider.",
             Self::IdleDimming => "Lower the screen after a while without activity.",
             Self::PerAppProfiles => "Switch to a profile when a chosen app opens.",
-            Self::InputPower => "Switch inputs and turn monitor power on or off.",
+            Self::InputPower => "Switch inputs and turn monitors off.",
             Self::SoftwareDimming => "Dim screens that can't change brightness themselves.",
             Self::HdrSdrBrightness => "Adjust SDR content brightness while HDR is on.",
             Self::UsbMonitors => "Control Apple Studio Display and LG UltraFine screens.",
@@ -207,6 +207,7 @@ impl Feature {
                 | Self::LinkedBrightness
                 | Self::TrayScroll
                 | Self::IdleDimming
+                | Self::PerAppProfiles
         )
     }
 
@@ -433,6 +434,7 @@ mod tests {
                     | Feature::LinkedBrightness
                     | Feature::TrayScroll
                     | Feature::IdleDimming
+                    | Feature::PerAppProfiles
             );
             assert_eq!(
                 feature.available(),
