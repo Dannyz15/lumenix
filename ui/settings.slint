@@ -11,7 +11,7 @@ import { AutoPage, AutoPointData } from "settings/auto.slint";
 import { FeatureData, FeaturesPage } from "settings/features.slint";
 import { GeneralPage } from "settings/general.slint";
 import { HotkeysPage, HotkeyRowData } from "settings/hotkeys.slint";
-import { ProfilesPage, ProfileRowData } from "settings/profiles.slint";
+import { ProfilesPage, PerAppRuleData, ProfileRowData } from "settings/profiles.slint";
 
 // One entry in the left navigation list.
 component NavItem inherits Rectangle {
@@ -143,6 +143,15 @@ export component SettingsWindow inherits Window {
     in-out property <string> profile-name: "";
     in-out property <bool> profile-include-colour: false;
 
+    // Per-app rules. Rust fills the rules and the apps found on the desktop;
+    // the page keeps the choices made in its two add rows.
+    in property <bool> per-app-enabled: false;
+    in property <[PerAppRuleData]> per-app-rules: [];
+    in property <[string]> per-app-profiles: [];
+    in property <[string]> running-apps: [];
+    in property <string> per-app-error: "";
+    in-out property <string> per-app-exe: "";
+
     // Auto brightness. The mode is 0 = Sun, 1 = Schedule; the pause policy is
     // 0 = one hour, 1 = until the next change, 2 = turn auto off.
     in-out property <bool> auto-enabled: false;
@@ -199,6 +208,11 @@ export component SettingsWindow inherits Window {
     callback profile-save(name: string, include-colour: bool, overwrite: bool);
     callback profile-panel-opened;
     callback profile-panel-closed;
+    callback per-app-add-running(exe: string, profile: string);
+    callback per-app-add-typed(exe: string, profile: string);
+    callback per-app-remove(exe: string);
+    callback per-app-profile-changed(exe: string, profile: string);
+    callback per-app-refresh-apps;
 
     callback auto-enabled-toggled(checked: bool);
     callback auto-mode-selected(mode: int);
@@ -402,6 +416,12 @@ export component SettingsWindow inherits Window {
                             panel <=> root.profile-panel;
                             name <=> root.profile-name;
                             include-colour <=> root.profile-include-colour;
+                            per-app-enabled: root.per-app-enabled;
+                            per-app-rules: root.per-app-rules;
+                            per-app-profiles: root.per-app-profiles;
+                            running-apps: root.running-apps;
+                            per-app-error: root.per-app-error;
+                            exe-name <=> root.per-app-exe;
 
                             panel-opened => { root.profile-panel-opened(); }
                             panel-closed => { root.profile-panel-closed(); }
@@ -419,6 +439,21 @@ export component SettingsWindow inherits Window {
                             }
                             save-profile(name, include-colour, overwrite) => {
                                 root.profile-save(name, include-colour, overwrite);
+                            }
+                            per-app-add-running(exe, profile) => {
+                                root.per-app-add-running(exe, profile);
+                            }
+                            per-app-add-typed(exe, profile) => {
+                                root.per-app-add-typed(exe, profile);
+                            }
+                            per-app-remove(exe) => {
+                                root.per-app-remove(exe);
+                            }
+                            per-app-profile-changed(exe, profile) => {
+                                root.per-app-profile-changed(exe, profile);
+                            }
+                            per-app-refresh-apps => {
+                                root.per-app-refresh-apps();
                             }
                         }
 

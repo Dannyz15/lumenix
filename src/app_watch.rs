@@ -36,26 +36,35 @@ pub struct PerAppConfig {
     pub rules: Vec<Rule>,
 }
 
-/// Why a rule could not be added.
+/// Why a rule could not be added or changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleError {
     /// The executable name is empty.
     EmptyExe,
+    /// The executable does not end in `.exe`.
+    MissingExtension,
+    /// The executable includes a folder instead of just a file name.
+    HasFolders,
     /// The profile name is empty.
     EmptyProfile,
     /// A rule for this executable already exists.
     DuplicateExe,
     /// No saved profile has this name.
     UnknownProfile,
+    /// No rule exists for this executable.
+    MissingRule,
 }
 
 impl fmt::Display for RuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyExe => f.write_str("choose an app for this rule"),
+            Self::EmptyExe => f.write_str("type the name of an app, such as game.exe"),
+            Self::MissingExtension => f.write_str("the app name must end with .exe"),
+            Self::HasFolders => f.write_str("use the app name only, without folders"),
             Self::EmptyProfile => f.write_str("choose a profile for this rule"),
             Self::DuplicateExe => f.write_str("this app already has a rule"),
             Self::UnknownProfile => f.write_str("profile not found"),
+            Self::MissingRule => f.write_str("this rule no longer exists"),
         }
     }
 }
@@ -70,6 +79,25 @@ impl std::error::Error for RuleError {}
 pub fn file_name(path: &str) -> Option<&str> {
     let name = path.rsplit(['\\', '/']).next()?.trim();
     (!name.is_empty()).then_some(name)
+}
+
+/// Check an executable name typed into the Settings window.
+///
+/// A typed rule is only a file name: it must end in `.exe` and must not carry
+/// a folder path. The returned name has its surrounding spaces removed.
+pub fn validate_exe_name(text: &str) -> Result<&str, RuleError> {
+    let name = text.trim();
+    if name.is_empty() {
+        return Err(RuleError::EmptyExe);
+    }
+    if name.contains(['\\', '/']) {
+        return Err(RuleError::HasFolders);
+    }
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".exe") || lower.len() == ".exe".len() {
+        return Err(RuleError::MissingExtension);
+    }
+    Ok(name)
 }
 
 /// The rule for `exe`, ignoring case and folders.
@@ -118,6 +146,36 @@ pub fn add_rule(config: &mut Config, exe: &str, profile: &str) -> Result<(), Rul
     Ok(())
 }
 
+/// Add a rule from a name typed by the user.
+///
+/// Unlike [`add_rule`], which also accepts a full path from the settings file,
+/// this refuses folders and names that do not end in `.exe`.
+pub fn add_typed_rule(config: &mut Config, exe: &str, profile: &str) -> Result<(), RuleError> {
+    let exe = validate_exe_name(exe)?;
+    add_rule(config, exe, profile)
+}
+
+/// Point the rule for `exe` at another saved profile.
+///
+/// The profile is stored in the saved profile's own spelling. Returns
+/// [`RuleError::MissingRule`] when the app has no rule.
+pub fn set_rule_profile(config: &mut Config, exe: &str, profile: &str) -> Result<(), RuleError> {
+    let profile = profile.trim();
+    if profile.is_empty() {
+        return Err(RuleError::EmptyProfile);
+    }
+    let profile = profiles::find(&config.profiles, profile).ok_or(RuleError::UnknownProfile)?;
+    let name = profile.name.clone();
+    let rule = config
+        .per_app
+        .rules
+        .iter_mut()
+        .find(|rule| same_exe(&rule.exe, exe))
+        .ok_or(RuleError::MissingRule)?;
+    rule.profile = name;
+    Ok(())
+}
+
 /// Remove the rule for `exe`, ignoring case and folders.
 ///
 /// Returns whether a rule was removed.
@@ -132,6 +190,21 @@ pub fn remove_rule(config: &mut Config, exe: &str) -> bool {
     };
     config.per_app.rules.remove(index);
     true
+}
+
+/// Point every rule that uses `old_name` at `new_name`.
+///
+/// Profile names are compared ignoring case and surrounding spaces, like the
+/// rest of the profile list. Returns how many rules changed.
+pub fn rename_rule_profiles(config: &mut Config, old_name: &str, new_name: &str) -> usize {
+    let mut renamed = 0;
+    for rule in &mut config.per_app.rules {
+        if same_profile_name(&rule.profile, old_name) {
+            rule.profile = new_name.to_owned();
+            renamed += 1;
+        }
+    }
+    renamed
 }
 
 /// The saved rules, in the order they were added.
@@ -230,15 +303,36 @@ impl RuleState {
     pub fn active_rule(&self) -> Option<&Rule> {
         self.active.as_ref().map(|active| &active.rule)
     }
+
+    /// Keep the active rule and its restore point pointing at a renamed
+    /// profile.
+    ///
+    /// A profile can be renamed while a rule is in front. The restore point
+    /// captured before the rule started must follow the new name too, or
+    /// leaving the app would fail to put the previous profile back.
+    pub fn rename_profile(&mut self, old_name: &str, new_name: &str) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if same_profile_name(&active.rule.profile, old_name) {
+            active.rule.profile = new_name.to_owned();
+        }
+        if let RestorePoint::Profile(name) = &mut active.restore
+            && same_profile_name(name, old_name)
+        {
+            *name = new_name.to_owned();
+        }
+    }
 }
 
 /// Whether two rules name the same app and profile, ignoring case and folders.
 fn same_rule(left: &Rule, right: &Rule) -> bool {
-    same_exe(&left.exe, &right.exe)
-        && left
-            .profile
-            .trim()
-            .eq_ignore_ascii_case(right.profile.trim())
+    same_exe(&left.exe, &right.exe) && same_profile_name(&left.profile, &right.profile)
+}
+
+/// Whether two profile names are the same, ignoring case and surrounding space.
+fn same_profile_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 /// Whether two executable values name the same file, ignoring case and folders.
@@ -698,6 +792,143 @@ mod tests {
         assert!(remove_rule(&mut config, r"D:\Apps\GAME.EXE"));
         assert_eq!(list_rules(&config), [rule("work.exe", "Work")]);
         assert!(!remove_rule(&mut config, "game.exe"));
+    }
+
+    #[test]
+    fn typed_names_must_be_a_bare_exe_file_name() {
+        assert_eq!(validate_exe_name("game.exe"), Ok("game.exe"));
+        assert_eq!(validate_exe_name("  GAME.EXE  "), Ok("GAME.EXE"));
+
+        assert_eq!(validate_exe_name(""), Err(RuleError::EmptyExe));
+        assert_eq!(validate_exe_name("   "), Err(RuleError::EmptyExe));
+        assert_eq!(validate_exe_name("game"), Err(RuleError::MissingExtension));
+        assert_eq!(validate_exe_name(".exe"), Err(RuleError::MissingExtension));
+        assert_eq!(
+            validate_exe_name("game.exe.txt"),
+            Err(RuleError::MissingExtension)
+        );
+        assert_eq!(
+            validate_exe_name(r"C:\Games\game.exe"),
+            Err(RuleError::HasFolders)
+        );
+        assert_eq!(
+            validate_exe_name("C:/Games/game.exe"),
+            Err(RuleError::HasFolders)
+        );
+    }
+
+    #[test]
+    fn typed_rules_round_trip_and_duplicates_are_refused() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut config = Config {
+            profiles: vec![profile("Gaming"), profile("Work")],
+            ..Config::default()
+        };
+
+        assert_eq!(add_typed_rule(&mut config, "game.exe", "gaming"), Ok(()));
+        assert_eq!(
+            add_typed_rule(&mut config, "GAME.EXE", "Work"),
+            Err(RuleError::DuplicateExe)
+        );
+        assert_eq!(
+            add_typed_rule(&mut config, r"C:\Games\game.exe", "Work"),
+            Err(RuleError::HasFolders)
+        );
+        assert_eq!(
+            add_typed_rule(&mut config, "game", "Work"),
+            Err(RuleError::MissingExtension)
+        );
+
+        // A saved rule comes back from the settings file unchanged.
+        let text = toml::to_string(&config)?;
+        let mut loaded: Config = toml::from_str(&text)?;
+        assert_eq!(list_rules(&loaded), [rule("game.exe", "Gaming")]);
+
+        assert_eq!(set_rule_profile(&mut loaded, "GAME.EXE", "work"), Ok(()));
+        assert_eq!(list_rules(&loaded), [rule("game.exe", "Work")]);
+        assert_eq!(
+            set_rule_profile(&mut loaded, "game.exe", "Missing"),
+            Err(RuleError::UnknownProfile)
+        );
+        assert_eq!(
+            set_rule_profile(&mut loaded, "missing.exe", "Work"),
+            Err(RuleError::MissingRule)
+        );
+
+        let text = toml::to_string(&loaded)?;
+        let mut reloaded: Config = toml::from_str(&text)?;
+        assert_eq!(list_rules(&reloaded), [rule("game.exe", "Work")]);
+
+        assert!(remove_rule(&mut reloaded, "game.exe"));
+        assert!(list_rules(&reloaded).is_empty());
+        let text = toml::to_string(&reloaded)?;
+        let empty: Config = toml::from_str(&text)?;
+        assert!(list_rules(&empty).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn renaming_a_profile_updates_every_rule_that_uses_it() {
+        let mut config = Config {
+            per_app: PerAppConfig {
+                rules: vec![
+                    rule("game.exe", "Gaming"),
+                    rule("launcher.exe", "gaming"),
+                    rule("work.exe", "Work"),
+                ],
+            },
+            ..Config::default()
+        };
+
+        assert_eq!(rename_rule_profiles(&mut config, "GAMING", "Play"), 2);
+        assert_eq!(
+            list_rules(&config),
+            [
+                rule("game.exe", "Play"),
+                rule("launcher.exe", "Play"),
+                rule("work.exe", "Work"),
+            ]
+        );
+
+        assert_eq!(rename_rule_profiles(&mut config, "Missing", "Nope"), 0);
+        assert_eq!(list_rules(&config).len(), 3);
+    }
+
+    #[test]
+    fn renaming_a_profile_updates_the_active_rule_and_restore_point() {
+        let rules = vec![rule("game.exe", "Gaming")];
+        let profiles = vec![profile("Gaming"), profile("Day")];
+        let mut state = RuleState::default();
+        state.on_foreground(
+            "game.exe",
+            &rules,
+            &profiles,
+            RestorePoint::Profile("Day".into()),
+        );
+
+        state.rename_profile("gaming", "Play");
+        state.rename_profile("DAY", "Home");
+
+        assert_eq!(
+            state.active_rule().map(|rule| rule.profile.as_str()),
+            Some("Play")
+        );
+        match state.active.as_ref().map(|active| &active.restore) {
+            Some(RestorePoint::Profile(name)) => assert_eq!(name, "Home"),
+            other => panic!("expected a profile restore point, got {other:?}"),
+        }
+
+        // Other names, including a brightness restore point, stay untouched.
+        state.rename_profile("Other", "Nope");
+        assert_eq!(
+            state.active_rule().map(|rule| rule.profile.as_str()),
+            Some("Play")
+        );
+
+        let mut state = RuleState::default();
+        state.on_foreground("game.exe", &rules, &profiles, levels(40));
+        state.rename_profile("Gaming", "Play");
+        assert_eq!(state.leave(), Some(RuleAction::Restore(levels(40))));
     }
 
     #[test]
