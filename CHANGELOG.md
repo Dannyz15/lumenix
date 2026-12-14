@@ -16,6 +16,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar. It shows the on-screen popup and pauses auto brightness like a slider.
 - **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
 - **Per-app profiles:** give an app a profile and Lumenix applies it while that app is in front, then puts the previous profile or brightness back when you leave. It is off by default, and the foreground watch only runs while the switch is on.
+- **Input & power:** Lumenix can switch a monitor's input source and turn it off over DDC/CI, using only the inputs and DPM off mode the monitor lists. The flyout controls arrive in a later update.
 
 ## [0.2.0] - 2026-12-13
 

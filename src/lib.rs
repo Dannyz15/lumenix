@@ -12,6 +12,7 @@ pub mod config;
 pub mod controls;
 pub mod features;
 pub mod hotkeys;
+pub mod input_power;
 pub mod linked;
 pub mod location;
 pub mod monitors;

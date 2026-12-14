@@ -8,6 +8,7 @@
 pub mod caps;
 pub mod ddc;
 pub mod fake;
+pub mod inputs;
 pub mod wmi;
 
 use std::fmt;
@@ -107,6 +108,8 @@ pub enum Error {
     Unsupported(VcpCode),
     /// A value outside the allowed range was requested.
     OutOfRange { code: VcpCode, value: u16, max: u16 },
+    /// The monitor doesn't list this value as one it accepts.
+    NotAllowed { code: VcpCode, value: u16 },
     /// The monitor didn't answer (DDC/CI timeouts are common; callers may retry).
     NoResponse(MonitorId),
     /// The backend refused for safety (e.g. factory reset without confirmation).
@@ -124,6 +127,9 @@ impl fmt::Display for Error {
             Error::Unsupported(code) => write!(f, "VCP code {code} is not supported"),
             Error::OutOfRange { code, value, max } => {
                 write!(f, "value {value} out of range for {code} (max {max})")
+            }
+            Error::NotAllowed { code, value } => {
+                write!(f, "value {value} is not allowed for {code}")
             }
             Error::NoResponse(id) => write!(f, "monitor did not respond: {id}"),
             Error::Refused(why) => write!(f, "refused: {why}"),
@@ -207,6 +213,18 @@ mod tests {
             })
         );
         assert_eq!(check_write(vcp::BRIGHTNESS, 100, 100), Ok(()));
+    }
+
+    #[test]
+    fn not_allowed_displays_like_the_other_errors() {
+        assert_eq!(
+            Error::NotAllowed {
+                code: vcp::INPUT_SOURCE,
+                value: 0x09
+            }
+            .to_string(),
+            "value 9 is not allowed for 0x60"
+        );
     }
 
     #[test]
