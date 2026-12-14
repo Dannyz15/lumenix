@@ -24,7 +24,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **On-screen popup** *(next version)*: a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
 - **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
 - **Idle dimming** *(next version)*: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
-- **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave
+- **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
 - **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -90,7 +90,7 @@ Open **Settings** from the ⚙ button in the flyout header, or with **Settings�
 
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
 - **Hotkeys:** change the keys for brightness and profiles, turn them off or reset them, and switch all global hotkeys on or off.
-- **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one.
+- **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one. The **Per-app profiles** section below the list adds, changes and removes the app rules.
 - **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
 - **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
@@ -192,6 +192,8 @@ The built features take effect at once: turning **Global hotkeys** off unregiste
 exe = "game.exe"
 profile = "Gaming"
 ```
+
+Add, change and remove the rules under **Settings → Profiles → Per-app profiles**. Pick an app from the list of running apps, or type its file name: typed names must end in `.exe`, have no folders and be unique. Changes save as soon as you make them; if the **Per-app profiles** switch is off, the page says so and the rules stay editable until you turn it on.
 
 Turn the feature on with the **Per-app profiles** switch or `per_app_profiles = true` in `[features]`.
 

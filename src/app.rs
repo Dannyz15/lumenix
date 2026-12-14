@@ -52,7 +52,7 @@ pub(crate) mod ui {
 
 use ui::{
     AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, Palette as UiPalette,
-    ProfileRowData, SettingsWindow, Theme as UiTheme,
+    PerAppRuleData, ProfileRowData, SettingsWindow, Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -659,10 +659,18 @@ struct SettingsState {
     profile_error: RefCell<Option<String>>,
     /// Whether the save panel asks to replace an existing profile.
     profile_save_confirm: Cell<bool>,
+    /// The error shown under the per-app rules.
+    per_app_error: RefCell<Option<String>>,
     /// The row models last sent to the window, so the 30 ms timer only
     /// rebuilds them when something changed.
     hotkey_rows: RefCell<String>,
     profile_rows: RefCell<String>,
+    profile_names: RefCell<String>,
+    per_app_rows: RefCell<String>,
+    /// A background scan of the apps that are running, and the sorted list
+    /// last written to the page.
+    app_scan: RefCell<Option<Receiver<Vec<String>>>>,
+    running_apps: RefCell<String>,
     /// Bitmask of the feature switches last written to the page.
     features: Cell<Option<u16>>,
 }
@@ -677,8 +685,13 @@ impl Default for SettingsState {
             hotkey_errors: RefCell::new(std::array::from_fn(|_| None)),
             profile_error: RefCell::new(None),
             profile_save_confirm: Cell::new(false),
+            per_app_error: RefCell::new(None),
             hotkey_rows: RefCell::new(String::new()),
             profile_rows: RefCell::new(String::new()),
+            profile_names: RefCell::new(String::new()),
+            per_app_rows: RefCell::new(String::new()),
+            app_scan: RefCell::new(None),
+            running_apps: RefCell::new(String::new()),
             features: Cell::new(None),
         }
     }
@@ -827,6 +840,11 @@ fn show_settings_window(
         state.native.set(Some(hwnd));
         window_style::bring_to_front(hwnd);
     }
+    // The app list goes stale while the window is hidden and the Profiles page
+    // is already built, so ask again when it comes back.
+    if window.get_page() == 2 {
+        refresh_running_apps(state);
+    }
     Ok(())
 }
 
@@ -873,9 +891,13 @@ fn sync_settings_window(
 
     sync_hotkey_rows(window, settings, state);
     sync_profile_rows(window, settings, state);
+    sync_per_app_rows(window, settings, state);
+    poll_running_apps(window, state);
 
     window.set_profile_error(state.profile_error.borrow().as_deref().unwrap_or("").into());
     window.set_profile_save_confirm(state.profile_save_confirm.get());
+    window.set_per_app_enabled(features::is_enabled(config, Feature::PerAppProfiles));
+    window.set_per_app_error(state.per_app_error.borrow().as_deref().unwrap_or("").into());
 
     let summary = updates.settings_summary(config.updates.last_check);
     window.set_update_status(summary.text.as_str().into());
@@ -962,6 +984,137 @@ fn sync_profile_rows(window: &SettingsWindow, settings: &Settings, state: &Setti
     if *cached != signature {
         window.set_profile_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
         *cached = signature;
+    }
+
+    let names = settings
+        .config
+        .profiles
+        .iter()
+        .map(|profile| SharedString::from(profile.name.as_str()))
+        .collect::<Vec<_>>();
+    let signature = names
+        .iter()
+        .map(SharedString::as_str)
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.profile_names.borrow_mut();
+    if *cached != signature {
+        window.set_per_app_profiles(ModelRc::from(Rc::new(VecModel::from(names))));
+        *cached = signature;
+    }
+}
+
+/// Build and send the per-app rule rows.
+fn sync_per_app_rows(window: &SettingsWindow, settings: &Settings, state: &SettingsState) {
+    let profiles = &settings.config.profiles;
+    let rows = settings
+        .config
+        .per_app
+        .rules
+        .iter()
+        .map(|rule| {
+            let index = profiles
+                .iter()
+                .position(|profile| same_profile_name(&profile.name, &rule.profile));
+            PerAppRuleData {
+                exe: rule.exe.as_str().into(),
+                profile: index
+                    .map(|index| profiles[index].name.as_str())
+                    .unwrap_or(rule.profile.as_str())
+                    .into(),
+                profile_index: index
+                    .and_then(|index| i32::try_from(index).ok())
+                    .unwrap_or(-1),
+            }
+        })
+        .collect::<Vec<_>>();
+    let signature = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}\u{1d}{}\u{1d}{}",
+                row.exe, row.profile, row.profile_index
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.per_app_rows.borrow_mut();
+    if *cached != signature {
+        window.set_per_app_rules(ModelRc::from(Rc::new(VecModel::from(rows))));
+        *cached = signature;
+    }
+}
+
+/// Start listing the apps with a visible window, off the UI thread.
+fn refresh_running_apps(state: &SettingsState) {
+    if state.app_scan.borrow().is_some() {
+        return;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("lumenix-app-list".into())
+        .spawn(move || {
+            // A closed receiver only means Settings went away.
+            let _ = sender.send(app_watch::running_apps());
+        });
+    match started {
+        Ok(_) => *state.app_scan.borrow_mut() = Some(receiver),
+        Err(error) => eprintln!("lumenix: cannot list the running apps: {error}"),
+    }
+}
+
+/// Take a finished running-app scan and show its list.
+fn poll_running_apps(window: &SettingsWindow, state: &SettingsState) {
+    let result = {
+        let scan = state.app_scan.borrow();
+        scan.as_ref().map(|receiver| receiver.try_recv())
+    };
+    let apps = match result {
+        Some(Ok(apps)) => apps,
+        Some(Err(TryRecvError::Empty)) => return,
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.app_scan.borrow_mut().take();
+            return;
+        }
+        None => return,
+    };
+    state.app_scan.borrow_mut().take();
+
+    let signature = apps.join("\u{1e}");
+    let mut cached = state.running_apps.borrow_mut();
+    if *cached != signature {
+        let model = apps.into_iter().map(SharedString::from).collect::<Vec<_>>();
+        window.set_running_apps(ModelRc::from(Rc::new(VecModel::from(model))));
+        *cached = signature;
+    }
+}
+
+/// Save a successful per-app rule change, or show why it was refused.
+fn finish_per_app_change(
+    result: Result<(), app_watch::RuleError>,
+    settings: &RefCell<Settings>,
+    state: &SettingsState,
+    window: Option<&SettingsWindow>,
+    clear_exe: bool,
+) {
+    match result {
+        Ok(()) => {
+            settings.borrow_mut().save_now();
+            *state.per_app_error.borrow_mut() = None;
+            if let Some(window) = window {
+                window.set_per_app_error("".into());
+                if clear_exe {
+                    window.set_per_app_exe("".into());
+                }
+            }
+        }
+        Err(error) => {
+            let message = sentence_case(&error.to_string());
+            *state.per_app_error.borrow_mut() = Some(message.clone());
+            if let Some(window) = window {
+                window.set_per_app_error(message.into());
+            }
+        }
     }
 }
 
@@ -3112,6 +3265,86 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     window.on_profile_panel_closed(move || {
         *closed_state.profile_error.borrow_mut() = None;
         closed_state.profile_save_confirm.set(false);
+    });
+
+    let add_window = window.as_weak();
+    let add_settings = Rc::clone(settings);
+    let add_state = Rc::clone(state);
+    window.on_per_app_add_running(move |exe, profile| {
+        let result = {
+            let mut settings = add_settings.borrow_mut();
+            app_watch::add_rule(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &add_settings,
+            &add_state,
+            add_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let typed_window = window.as_weak();
+    let typed_settings = Rc::clone(settings);
+    let typed_state = Rc::clone(state);
+    window.on_per_app_add_typed(move |exe, profile| {
+        let result = {
+            let mut settings = typed_settings.borrow_mut();
+            app_watch::add_typed_rule(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &typed_settings,
+            &typed_state,
+            typed_window.upgrade().as_ref(),
+            true,
+        );
+    });
+
+    let remove_window = window.as_weak();
+    let remove_settings = Rc::clone(settings);
+    let remove_state = Rc::clone(state);
+    window.on_per_app_remove(move |exe| {
+        let result = {
+            let mut settings = remove_settings.borrow_mut();
+            if app_watch::remove_rule(&mut settings.config, exe.as_str()) {
+                Ok(())
+            } else {
+                Err(app_watch::RuleError::MissingRule)
+            }
+        };
+        finish_per_app_change(
+            result,
+            &remove_settings,
+            &remove_state,
+            remove_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let change_window = window.as_weak();
+    let change_settings = Rc::clone(settings);
+    let change_state = Rc::clone(state);
+    window.on_per_app_profile_changed(move |exe, profile| {
+        let result = {
+            let mut settings = change_settings.borrow_mut();
+            app_watch::set_rule_profile(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &change_settings,
+            &change_state,
+            change_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let refresh_state = Rc::clone(state);
+    window.on_per_app_refresh_apps(move || {
+        // A list refresh also starts a clean page, so an old add error does
+        // not follow the user back to Profiles.
+        *refresh_state.per_app_error.borrow_mut() = None;
+        refresh_running_apps(&refresh_state);
     });
 
     let feature_settings = Rc::clone(settings);
