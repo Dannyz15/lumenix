@@ -613,19 +613,23 @@ mod tests {
 
         let text = format_report(&data);
 
-        for secret in [
+        let fake_serials = [
             "SN12345678",
             "SECRET9876",
             "SERIAL-1",
             "12345678",
             "ABCD",
             "ABC123",
-        ] {
-            assert!(
-                !text.contains(secret),
-                "serial value {secret:?} leaked into the report:\n{text}"
-            );
-        }
+        ];
+        let leaked: Vec<&str> = fake_serials
+            .into_iter()
+            .filter(|fake| text.contains(fake))
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "{} fake serial value(s) leaked into the report",
+            leaked.len()
+        );
         assert!(text.contains("vcp(10)"));
         assert!(text.contains("Model: Monitor"));
     }
