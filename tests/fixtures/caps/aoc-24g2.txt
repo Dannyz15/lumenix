@@ -1,0 +1,1 @@
+(prot(monitor)type(LCD)model(24G2W1G5)cmds(01 02 03 07 0C E3 F3)vcp(04 10 12 14(01 04 05 08 0B) 16 18 1A 60(01 03 0F 11 12) D6(01 05))mswhql(1)mccs_ver(2.2))

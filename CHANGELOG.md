@@ -2,6 +2,12 @@
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
+## [Unreleased]
+
+### Improved
+
+- **Auto-detect:** Lumenix checks which brightness, colour, input and power controls each monitor model really supports, without changing anything on screen, and remembers the result so later starts skip the check. Controls that don't answer are hidden.
+
 ## [0.3.0] - 2026-12-14
 
 ### New

@@ -7,7 +7,7 @@
 //! - a laptop panel (brightness only, no capabilities),
 //! - unsupported codes, slow replies and injected failures.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use super::{
@@ -25,6 +25,9 @@ pub struct FakeMonitor {
     pub caps: Option<String>,
     /// Supported codes with their `(current, max)` values.
     pub values: HashMap<VcpCode, VcpValue>,
+    /// Codes the monitor claims in its caps string but doesn't really support.
+    /// Reads fail and writes are ignored without changing the value.
+    pub lying: BTreeSet<VcpCode>,
 }
 
 impl FakeMonitor {
@@ -50,6 +53,7 @@ impl FakeMonitor {
             },
             caps: Some(MSI_MP251_CAPS.into()),
             values,
+            lying: BTreeSet::new(),
         }
     }
 
@@ -71,6 +75,7 @@ impl FakeMonitor {
             },
             caps: None,
             values,
+            lying: BTreeSet::new(),
         }
     }
 }
@@ -108,6 +113,28 @@ impl FakeBackend {
     /// Add an artificial delay to every call.
     pub fn set_delay(&mut self, delay: Option<Duration>) {
         self.delay = delay;
+    }
+
+    /// Simulate a slow monitor that takes `delay` to answer every call.
+    pub fn slow_replies(&mut self, delay: Duration) {
+        self.set_delay(Some(delay));
+    }
+
+    /// Replace a monitor's capabilities string.
+    ///
+    /// `None` or an empty string simulates a monitor with missing caps.
+    pub fn set_caps(&mut self, id: &MonitorId, caps: Option<&str>) -> Result<()> {
+        self.monitor_mut(id)?.caps = caps.map(str::to_owned);
+        Ok(())
+    }
+
+    /// Make a monitor claim a VCP code in its caps string that doesn't work.
+    ///
+    /// Reads fail and writes are ignored, like a cheap monitor that lies in
+    /// its capabilities string.
+    pub fn lie_about(&mut self, id: &MonitorId, code: VcpCode) -> Result<()> {
+        self.monitor_mut(id)?.lying.insert(code);
+        Ok(())
     }
 
     /// Simulate unplugging a monitor.
@@ -158,7 +185,11 @@ impl Backend for FakeBackend {
 
     fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
         self.before_call(Some(id))?;
-        self.monitor_mut(id)?
+        let monitor = self.monitor_mut(id)?;
+        if monitor.lying.contains(&code) {
+            return Err(Error::Unsupported(code));
+        }
+        monitor
             .values
             .get(&code)
             .copied()
@@ -168,6 +199,10 @@ impl Backend for FakeBackend {
     fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
         self.before_call(Some(id))?;
         let monitor = self.monitor_mut(id)?;
+        if monitor.lying.contains(&code) {
+            // The monitor says it worked but ignored the write.
+            return Ok(());
+        }
         let entry = monitor
             .values
             .get_mut(&code)
@@ -289,5 +324,28 @@ mod tests {
         assert_eq!(b.get_brightness(&id), Err(Error::NotFound(id.clone())));
         b.plug(FakeMonitor::msi_mp251());
         assert!(b.get_brightness(&id).is_ok());
+    }
+
+    #[test]
+    fn lying_caps_and_slow_modes() -> Result<()> {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+
+        b.lie_about(&id, vcp::CONTRAST)?;
+        assert_eq!(
+            b.get_vcp(&id, vcp::CONTRAST),
+            Err(Error::Unsupported(vcp::CONTRAST))
+        );
+        b.set_vcp(&id, vcp::CONTRAST, 30)?;
+        assert!(b.writes.is_empty(), "a lying write changes nothing");
+
+        b.set_caps(&id, None)?;
+        assert_eq!(b.capabilities(&id)?, None);
+        b.set_caps(&id, Some("vcp(10)"))?;
+        assert_eq!(b.capabilities(&id)?, Some("vcp(10)".into()));
+
+        b.slow_replies(Duration::from_millis(1));
+        assert!(b.get_brightness(&id).is_ok());
+        Ok(())
     }
 }
