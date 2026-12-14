@@ -235,13 +235,13 @@ impl IdleDimming {
     }
 }
 
-/// Whole seconds since the last keyboard or mouse input.
+/// The last-input and current tick counts, in milliseconds.
 ///
-/// Only the time of the last input is read, never the key or the pointer. On
-/// systems without the Windows call this returns `None`, and the app then
-/// never dims on a guess.
+/// `GetLastInputInfo` reports the tick of the last keyboard or mouse input and
+/// `GetTickCount` the current tick. Both use the same clock behind
+/// [`seconds_since_last_input`] and wrap about every 50 days.
 #[cfg(windows)]
-pub fn seconds_since_last_input() -> Option<u64> {
+pub fn input_ticks() -> Option<(u32, u32)> {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
@@ -254,10 +254,27 @@ pub fn seconds_since_last_input() -> Option<u64> {
     if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
         return None;
     }
-    // SAFETY: no pointer arguments; the tick count is a plain value. Both
-    // ticks wrap about every 50 days, so the subtraction must wrap too.
+    // SAFETY: no pointer arguments; the tick count is a plain value.
     let now = unsafe { GetTickCount() };
-    Some(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
+    Some((info.dwTime, now))
+}
+
+/// There is no input timestamp on systems without the Windows call.
+#[cfg(not(windows))]
+pub fn input_ticks() -> Option<(u32, u32)> {
+    None
+}
+
+/// Whole seconds since the last keyboard or mouse input.
+///
+/// Only the time of the last input is read, never the key or the pointer. On
+/// systems without the Windows call this returns `None`, and the app then
+/// never dims on a guess.
+#[cfg(windows)]
+pub fn seconds_since_last_input() -> Option<u64> {
+    let (last_input, now) = input_ticks()?;
+    // Both ticks wrap about every 50 days, so the subtraction must wrap too.
+    Some(u64::from(now.wrapping_sub(last_input)) / 1000)
 }
 
 /// Whole seconds since the last input on systems without the Windows call.

@@ -18,7 +18,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
 - **Per-app profiles:** give an app a profile and Lumenix applies it while that app is in front, then puts the previous profile or brightness back when you leave. It is off by default, and the foreground watch only runs while the switch is on.
 - **Per-app rules in Settings:** add, change and remove app-to-profile rules in **Settings → Profiles**. Pick an app that is running or type its file name; every change saves at once and takes effect live.
-- **Input & power:** Lumenix can switch a monitor's input source and turn it off over DDC/CI, using only the inputs and DPM off mode the monitor lists. The flyout controls arrive in a later update.
+- **Input & power:** switch a monitor's input or turn it off from its card, using only the inputs and DPM off mode the monitor lists. The first switch and first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys start with no keys set. Screens Lumenix turned off wake again on the next mouse or keyboard input.
 
 ## [0.2.0] - 2026-12-13
 

@@ -24,6 +24,13 @@ export struct CardData {
     green: int,
     blue: int,
     gain-max: int,
+    // Input sources from the monitor's capabilities and the current one.
+    input-names: [string],
+    input-values: [int],
+    input-index: int,
+    input-name: string,
+    // Whether the monitor lists DPM off, so the card shows a power button.
+    has-power: bool,
     error: string,
 }
 
@@ -360,6 +367,230 @@ component SliderRow inherits HorizontalLayout {
         horizontal-alignment: right;
         vertical-alignment: center;
         accessible-role: none;
+    }
+}
+
+// A small ⏻ button in the monitor card header.
+component PowerButton inherits Rectangle {
+    in property <string> monitor;
+    callback clicked;
+
+    width: 24px;
+    height: 20px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: "Turn off " + root.monitor;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    Image {
+        source: @image-url("icons/power.svg");
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: Theme.secondary-text;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// One input source in the selector's open list.
+component InputChoice inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 28px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        Text {
+            text: root.selected ? "✓" : "";
+            width: 12px;
+            font-size: 11px;
+            font-weight: 700;
+            color: Theme.accent-text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// The input source picker on a monitor card. Opening it lists the inputs the
+// monitor reports, inline, so the flyout never needs another window.
+component InputSelector inherits VerticalLayout {
+    in property <string> monitor;
+    in property <[string]> names;
+    in property <[int]> values;
+    in property <int> selected-index: -1;
+    in property <string> current;
+    callback picked(index: int, value: int);
+
+    property <bool> open: false;
+    spacing: 4px;
+
+    selector := Rectangle {
+        height: 28px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.open ? Theme.accent : Theme.card-stroke;
+        background: button-touch.has-hover || root.open ? Theme.accent-soft : transparent;
+
+        accessible-role: button;
+        accessible-label: "Input, " + root.monitor;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        forward-focus: button-focus;
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+
+            Text {
+                text: "Input";
+                width: 54px;
+                font-size: 12px;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.current == "" ? "Choose" : root.current;
+                font-size: 12px;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Image {
+                source: root.open
+                    ? @image-url("icons/chevron-up.svg")
+                    : @image-url("icons/chevron-down.svg");
+                width: 10px;
+                height: 10px;
+                colorize: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        button-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open = !root.open; }
+        }
+
+        button-focus := FocusScope {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+
+            key-pressed(event) => {
+                if (event.text == Key.Space || event.text == Key.Return) {
+                    root.open = !root.open;
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        if (button-focus.has-focus) : Rectangle {
+            border-width: 2px;
+            border-color: Theme.accent;
+            border-radius: 4px;
+            background: transparent;
+        }
+    }
+
+    if (root.open) : VerticalLayout {
+        spacing: 1px;
+
+        for name[index] in root.names : InputChoice {
+            text: name;
+            selected: index == root.selected-index;
+            clicked => {
+                root.open = false;
+                root.picked(index, root.values[index]);
+            }
+        }
     }
 }
 
@@ -1028,10 +1259,13 @@ component UpdateNotice inherits Rectangle {
 // callbacks and the monitor index to the application.
 component MonitorCard inherits VerticalLayout {
     in property <CardData> card;
+    in property <bool> input-power-enabled: false;
     callback brightness-changed(value: int);
     callback contrast-changed(value: int);
     callback preset-selected(preset: int);
     callback gain-changed(channel: int, value: int);
+    callback input-selected(value: int);
+    callback power-off-clicked;
 
     property <bool> colour-open: false;
     property <int> selected-preset: card.preset-index;
@@ -1090,6 +1324,11 @@ component MonitorCard inherits VerticalLayout {
                         }
                     }
                 }
+
+                if (root.input-power-enabled && root.card.has-power) : PowerButton {
+                    monitor: root.card.name;
+                    clicked => { root.power-off-clicked(); }
+                }
             }
 
             SliderRow {
@@ -1100,6 +1339,15 @@ component MonitorCard inherits VerticalLayout {
                 tint: Theme.accent;
                 accessible-label-text: "Brightness, " + root.card.name;
                 changed(value) => { root.brightness-changed(value); }
+            }
+
+            if (root.input-power-enabled && root.card.input-names.length > 0) : InputSelector {
+                monitor: root.card.name;
+                names: root.card.input-names;
+                values: root.card.input-values;
+                selected-index: root.card.input-index;
+                current: root.card.input-name;
+                picked(index, value) => { root.input-selected(value); }
             }
 
             if (root.card.has-colour) : DisclosureButton {
@@ -1282,6 +1530,14 @@ export component Flyout inherits Window {
     in property <bool> linked-enabled: false;
     in-out property <int> linked-master: 50;
 
+    // Input and power controls stay hidden until the feature switch is on.
+    in property <bool> input-power-enabled: false;
+    // 0 = closed, 1 = input confirm, 2 = power confirm.
+    in-out property <int> confirm-panel: 0;
+    in property <string> confirm-text: "";
+    in property <string> confirm-action: "Switch";
+    in-out property <bool> confirm-dont-ask: false;
+
     // The update notice. Rust keeps these in step with the background check.
     in property <bool> update-available: false;
     in property <string> update-version: "";
@@ -1308,6 +1564,11 @@ export component Flyout inherits Window {
             green: 96,
             blue: 90,
             gain-max: 100,
+            input-names: ["VGA-1", "HDMI-1"],
+            input-values: [1, 17],
+            input-index: 1,
+            input-name: "HDMI-1",
+            has-power: true,
             error: "",
         },
         {
@@ -1326,6 +1587,11 @@ export component Flyout inherits Window {
             green: 0,
             blue: 0,
             gain-max: 0,
+            input-names: [],
+            input-values: [],
+            input-index: -1,
+            input-name: "",
+            has-power: false,
             error: "",
         },
     ];
@@ -1335,6 +1601,8 @@ export component Flyout inherits Window {
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
+    callback input-selected(index: int, value: int);
+    callback power-off-clicked(index: int);
     callback settings-clicked;
     // The gear opens the Settings window from the header.
     in property <bool> show-settings: true;
@@ -1346,6 +1614,9 @@ export component Flyout inherits Window {
     callback save-profile(name: string, include-colour: bool, overwrite: bool);
     callback rename-profile(name: string);
     callback delete-profile;
+
+    callback confirm-accepted(dont-ask: bool);
+    callback confirm-cancelled;
 
     callback auto-toggled(enabled: bool);
     callback auto-settings-clicked;
@@ -1376,6 +1647,14 @@ export component Flyout inherits Window {
         }
     }
 
+    public function cancel-confirm-panel() {
+        if (root.confirm-panel != 0) {
+            root.confirm-panel = 0;
+            root.confirm-dont-ask = false;
+            root.confirm-cancelled();
+        }
+    }
+
     // The window-sized focus scope keeps Esc working even before a control
     // has focus. Key events from the sliders bubble up to it.
     focus-scope := FocusScope {
@@ -1385,6 +1664,8 @@ export component Flyout inherits Window {
             if (event.text == Key.Escape) {
                 if (root.profile-menu-open) {
                     root.profile-menu-open = false;
+                } else if (root.confirm-panel != 0) {
+                    root.cancel-confirm-panel();
                 } else if (root.profile-panel != 0) {
                     root.cancel-profile-panel();
                 } else {
@@ -1566,6 +1847,57 @@ export component Flyout inherits Window {
                     }
                 }
 
+                // The one-time safety confirm for an input switch or power off.
+                // It stays in the flyout, like the profile save panel.
+                if (root.confirm-panel != 0) : Rectangle {
+                    border-radius: 8px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
+
+                    accessible-role: groupbox;
+                    accessible-label: root.confirm-panel == 1
+                        ? "Confirm input switch"
+                        : "Confirm turn off";
+                    accessible-live-region: polite;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.confirm-text;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        CheckRow {
+                            checked <=> root.confirm-dont-ask;
+                            label: "Don't ask again";
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            PanelButton {
+                                text: "Cancel";
+                                clicked => { root.cancel-confirm-panel(); }
+                            }
+
+                            PanelButton {
+                                text: root.confirm-action;
+                                primary: true;
+                                clicked => {
+                                    root.confirm-accepted(root.confirm-dont-ask);
+                                    root.confirm-panel = 0;
+                                    root.confirm-dont-ask = false;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // The save, rename and delete actions stay inside the flyout.
                 if (root.profile-panel != 0) : Rectangle {
                     border-radius: 8px;
@@ -1732,10 +2064,13 @@ export component Flyout inherits Window {
 
                     for card[index] in root.cards : MonitorCard {
                         card: card;
+                        input-power-enabled: root.input-power-enabled;
                         brightness-changed(value) => { root.brightness-changed(index, value); }
                         contrast-changed(value) => { root.contrast-changed(index, value); }
                         preset-selected(preset) => { root.preset-selected(index, preset); }
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+                        input-selected(value) => { root.input-selected(index, value); }
+                        power-off-clicked => { root.power-off-clicked(index); }
                     }
                 }
 

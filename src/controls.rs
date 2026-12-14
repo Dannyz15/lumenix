@@ -4,7 +4,7 @@
 //! one monitor card, and keeps the rules for colour presets and RGB gains in
 //! one testable place. No I/O happens here.
 
-use crate::monitors::{MonitorId, VcpCode, VcpValue, vcp};
+use crate::monitors::{MonitorId, VcpCode, VcpValue, inputs, vcp};
 use crate::worker::{Command, MonitorState};
 
 /// One colour temperature preset a monitor offers.
@@ -16,6 +16,15 @@ pub struct Preset {
     pub label: String,
     /// The detail shown under the name, e.g. `6500K` or `R/G/B`.
     pub detail: String,
+}
+
+/// One input source a monitor offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputSource {
+    /// The MCCS value written to [`vcp::INPUT_SOURCE`].
+    pub value: u16,
+    /// The name the backend shows, e.g. `HDMI-1`.
+    pub name: String,
 }
 
 /// Everything the flyout needs to draw one monitor card.
@@ -34,6 +43,13 @@ pub struct Card {
     pub gains: Option<[VcpValue; 3]>,
     /// Whether the RGB gains apply: only in the Custom preset.
     pub gains_enabled: bool,
+    /// Input sources from the monitor's capabilities, in the order it declared
+    /// them. Empty when the monitor has no input control.
+    pub inputs: Vec<InputSource>,
+    /// The current [`vcp::INPUT_SOURCE`] value, when the monitor reports one.
+    pub input: Option<u16>,
+    /// Whether the monitor lists DPM off, so it can be turned off.
+    pub can_power_off: bool,
 }
 
 /// Build a card from the worker's view of a monitor.
@@ -65,6 +81,17 @@ pub fn card(state: &MonitorState) -> Card {
         (Some(&red), Some(&green), Some(&blue)) => Some([red, green, blue]),
         _ => None,
     };
+    let sources = inputs::inputs(state.caps.as_ref())
+        .iter()
+        .map(|&value| InputSource {
+            value,
+            name: inputs::name(value),
+        })
+        .collect();
+    let input = state
+        .values
+        .get(&vcp::INPUT_SOURCE)
+        .map(|value| value.current);
 
     Card {
         id: state.info.id.clone(),
@@ -76,6 +103,9 @@ pub fn card(state: &MonitorState) -> Card {
         preset,
         gains,
         gains_enabled: preset == Some(vcp::PRESET_USER_1),
+        inputs: sources,
+        input,
+        can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
     }
 }
 
@@ -148,6 +178,7 @@ pub fn apply(card: &mut Card, code: VcpCode, value: VcpValue) {
         vcp::RED_GAIN => set_gain(card, 0, value),
         vcp::GREEN_GAIN => set_gain(card, 1, value),
         vcp::BLUE_GAIN => set_gain(card, 2, value),
+        vcp::INPUT_SOURCE => card.input = Some(value.current),
         _ => {}
     }
 }
@@ -269,6 +300,21 @@ mod tests {
             Some([value(50, 100), value(50, 100), value(50, 100)])
         );
         assert!(!card.gains_enabled);
+        assert_eq!(
+            card.inputs,
+            [
+                InputSource {
+                    value: 0x01,
+                    name: "VGA-1".into(),
+                },
+                InputSource {
+                    value: 0x11,
+                    name: "HDMI-1".into(),
+                },
+            ]
+        );
+        assert_eq!(card.input, Some(0x11));
+        assert!(card.can_power_off);
         Ok(())
     }
 
@@ -284,6 +330,9 @@ mod tests {
         assert_eq!(card.preset, None);
         assert_eq!(card.gains, None);
         assert!(!card.gains_enabled);
+        assert!(card.inputs.is_empty());
+        assert_eq!(card.input, None);
+        assert!(!card.can_power_off);
 
         // A gain event can't add controls the laptop doesn't have.
         apply(&mut card, vcp::RED_GAIN, value(10, 100));
@@ -395,6 +444,7 @@ mod tests {
             card.gains,
             Some([value(50, 100), value(65, 100), value(50, 100)])
         );
+        assert_eq!(card.input, Some(0x01));
         Ok(())
     }
 

@@ -107,6 +107,13 @@ pub fn primary_monitor_id() -> Option<MonitorId> {
         .map(MonitorId)
 }
 
+/// The device path of the monitor that contains the mouse cursor.
+///
+/// `None` outside Windows, or when the cursor is not over a monitor.
+pub fn monitor_at_cursor_id() -> Option<MonitorId> {
+    platform::monitor_at_cursor().map(MonitorId)
+}
+
 /// Where to place the pill on a monitor.
 ///
 /// `work_area` is the monitor's work area in physical pixels (without the
@@ -577,14 +584,7 @@ mod platform {
 
     /// Read one monitor's work area, device path and DPI scale.
     fn display(hmonitor: HMONITOR) -> Option<Display> {
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        // SAFETY: `info` is a zeroed MONITORINFOEXW with `cbSize` set, and
-        // GetMonitorInfoW only writes into it.
-        unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) }
-            .ok()
-            .ok()?;
-
+        let info = monitor_info(hmonitor)?;
         let rect = info.monitorInfo.rcWork;
         let primary = info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
         Some(Display {
@@ -598,6 +598,37 @@ mod platform {
             scale: dpi_scale(hmonitor),
             primary,
         })
+    }
+
+    /// The device path of the monitor that contains the cursor, if any.
+    pub fn monitor_at_cursor() -> Option<String> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        let mut point = POINT::default();
+        // SAFETY: `point` is a live POINT on the stack and the call only writes it.
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return None;
+        }
+        // SAFETY: no pointer arguments; the returned handle is only read below.
+        let hmonitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) };
+        if hmonitor.is_invalid() {
+            return None;
+        }
+        device_path(&monitor_info(hmonitor)?)
+    }
+
+    /// The extended information Windows keeps for a monitor handle.
+    fn monitor_info(hmonitor: HMONITOR) -> Option<MONITORINFOEXW> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `info` is a zeroed MONITORINFOEXW with `cbSize` set, and
+        // GetMonitorInfoW only writes into it.
+        unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) }
+            .ok()
+            .ok()?;
+        Some(info)
     }
 
     /// Every monitor attached to the desktop (`EnumDisplayMonitors`).
@@ -700,6 +731,11 @@ mod platform {
     /// No display API outside Windows, so the popup falls back to one screen.
     pub fn displays() -> Vec<Display> {
         Vec::new()
+    }
+
+    /// There is no monitor under the cursor outside Windows.
+    pub fn monitor_at_cursor() -> Option<String> {
+        None
     }
 }
 

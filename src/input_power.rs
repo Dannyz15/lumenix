@@ -10,12 +10,134 @@
 //! monitor that doesn't list the feature simply gets [`Error::Unsupported`].
 //! VCP `0x04` (factory reset) is refused by [`check_write`] before anything is
 //! sent.
+//!
+//! Turning a screen off also remembers it in [`WakeOnInput`], so the next user
+//! input can send DPM on (`0xD6` = `01`) to the screens Lumenix turned off.
 
+use std::collections::BTreeMap;
+
+use crate::config::InputPowerConfig;
 use crate::monitors::{
     Error, MonitorId, Result, check_write, inputs,
     vcp::{self, POWER_MODE},
 };
 use crate::worker::{Command, MonitorState, WorkerHandle};
+
+/// The MCCS DPM "on" value for VCP `0xD6`.
+pub const POWER_ON: u16 = 0x01;
+
+/// How long after a turn-off before new input wakes that monitor.
+///
+/// The click or key that turned the screen off is input too, so an input that
+/// arrives within this grace period is ignored.
+pub const WAKE_GRACE_MILLIS: u32 = 1000;
+
+/// The monitors Lumenix turned off, waiting for the next user input.
+///
+/// Pure: the caller supplies `GetTickCount` ticks in milliseconds. A monitor is
+/// due once the last input is strictly newer than its turn-off tick plus
+/// [`WAKE_GRACE_MILLIS`], so the click or hotkey that turned it off doesn't wake
+/// it at once.
+#[derive(Debug, Default)]
+pub struct WakeOnInput {
+    monitors: BTreeMap<MonitorId, u32>,
+}
+
+impl WakeOnInput {
+    /// Remember monitors that were turned off at tick `now`.
+    pub fn remember(&mut self, monitors: impl IntoIterator<Item = MonitorId>, now: u32) {
+        for id in monitors {
+            self.monitors.insert(id, now);
+        }
+    }
+
+    /// Whether any monitor is waiting to be woken.
+    pub fn is_empty(&self) -> bool {
+        self.monitors.is_empty()
+    }
+
+    /// Remove and return the monitors whose grace passed after new input.
+    ///
+    /// `last_input` and `now` come from [`crate::idle::input_ticks`]. Each
+    /// monitor is returned once and then forgotten.
+    pub fn due(&mut self, last_input: u32, now: u32) -> Vec<MonitorId> {
+        let due = self
+            .monitors
+            .iter()
+            .filter(|&(_, &turned_off)| input_after_grace(last_input, now, turned_off))
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in &due {
+            self.monitors.remove(id);
+        }
+        due
+    }
+}
+
+/// Whether the last input came after a turn-off plus the grace period.
+fn input_after_grace(last_input: u32, now: u32, turned_off: u32) -> bool {
+    let since_input = now.wrapping_sub(last_input);
+    let since_turn_off = now.wrapping_sub(turned_off);
+    since_input < since_turn_off.saturating_sub(WAKE_GRACE_MILLIS)
+}
+
+/// The two actions that ask once before their first use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmKind {
+    /// Switching a monitor to another input.
+    Input,
+    /// Turning a monitor off.
+    Power,
+}
+
+impl ConfirmKind {
+    /// Whether this action still needs the safety confirm.
+    ///
+    /// "Don't ask again" turns the matching flag on, so the question is asked
+    /// only until the user answers it once for that action.
+    pub const fn needs_confirm(self, config: &InputPowerConfig) -> bool {
+        match self {
+            Self::Input => !config.skip_input_confirm,
+            Self::Power => !config.skip_power_confirm,
+        }
+    }
+
+    /// Remember "Don't ask again" for this action.
+    pub const fn remember(self, config: &mut InputPowerConfig) {
+        match self {
+            Self::Input => config.skip_input_confirm = true,
+            Self::Power => config.skip_power_confirm = true,
+        }
+    }
+
+    /// The flyout panel value: 0 is closed, 1 input and 2 power.
+    pub const fn panel(self) -> i32 {
+        match self {
+            Self::Input => 1,
+            Self::Power => 2,
+        }
+    }
+
+    /// The primary button in the confirm panel.
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Input => "Switch",
+            Self::Power => "Turn off",
+        }
+    }
+}
+
+/// The input confirm shown before the first switch.
+pub fn input_confirm_text(monitor: &str, input: &str) -> String {
+    format!(
+        "{monitor} will show {input}. To come back, use the monitor's own buttons or switch back here."
+    )
+}
+
+/// The power confirm shown before the first turn-off.
+pub fn power_confirm_text(monitor: &str) -> String {
+    format!("{monitor} will turn off. Move the mouse or press a key to wake it.")
+}
 
 /// Switch a monitor to one of the input values its capabilities list.
 pub fn set_input(
@@ -29,22 +151,39 @@ pub fn set_input(
 }
 
 /// Turn a monitor off with DPM off (`0xD6` = `05`).
-pub fn power_off(worker: &WorkerHandle, states: &[MonitorState], id: &MonitorId) -> Result<()> {
+///
+/// Returns the monitor that was queued, so the caller can remember it for
+/// waking on the next input.
+pub fn power_off(
+    worker: &WorkerHandle,
+    states: &[MonitorState],
+    id: &MonitorId,
+) -> Result<MonitorId> {
     let state = state_for(states, id)?;
-    send(worker, power_command(state)?)
+    send(worker, power_command(state)?)?;
+    Ok(state.info.id.clone())
 }
 
 /// Turn off every monitor that lists DPM off.
 ///
 /// Monitors without the control are skipped, and the command is never sent to
-/// a monitor that only lists another power mode.
-pub fn power_off_all(worker: &WorkerHandle, states: &[MonitorState]) -> Result<()> {
+/// a monitor that only lists another power mode. Returns the monitors that were
+/// queued, so the caller can remember them for waking.
+pub fn power_off_all(worker: &WorkerHandle, states: &[MonitorState]) -> Result<Vec<MonitorId>> {
+    let mut turned_off = Vec::new();
     for state in states {
         if inputs::power_off_value(state.caps.as_ref()).is_some() {
             send(worker, power_command(state)?)?;
+            turned_off.push(state.info.id.clone());
         }
     }
-    Ok(())
+    Ok(turned_off)
+}
+
+/// Turn a monitor back on with DPM on (`0xD6` = `01`).
+pub fn wake(worker: &WorkerHandle, states: &[MonitorState], id: &MonitorId) -> Result<()> {
+    let state = state_for(states, id)?;
+    send(worker, wake_command(state)?)
 }
 
 /// Switch a monitor to the input after its current one, wrapping around.
@@ -101,6 +240,27 @@ fn power_command(state: &MonitorState) -> Result<Command> {
         id: state.info.id.clone(),
         code: POWER_MODE,
         value,
+    })
+}
+
+/// Build and check the write that turns a monitor back on.
+///
+/// DPM on is the MCCS standard value `01`. It is used when the monitor lists
+/// `01` for `0xD6` or when it lists `0xD6` at all; a monitor without the power
+/// mode control is left alone.
+fn wake_command(state: &MonitorState) -> Result<Command> {
+    let caps = state.caps.as_ref();
+    let allowed = inputs::allowed(caps, POWER_MODE);
+    let can_wake =
+        allowed.contains(&POWER_ON) || caps.is_some_and(|caps| caps.supports(POWER_MODE));
+    if !can_wake {
+        return Err(Error::Unsupported(POWER_MODE));
+    }
+    check_write(POWER_MODE, POWER_ON, POWER_ON)?;
+    Ok(Command::SetVcp {
+        id: state.info.id.clone(),
+        code: POWER_MODE,
+        value: POWER_ON,
     })
 }
 
@@ -179,6 +339,10 @@ mod tests {
 
     fn laptop_id() -> MonitorId {
         FakeMonitor::laptop_panel().info.id
+    }
+
+    fn monitor(name: &str) -> MonitorId {
+        MonitorId(name.into())
     }
 
     fn msi_caps() -> Capabilities {
@@ -324,6 +488,8 @@ mod tests {
             input_command(&states[1], 0x04),
             power_command(&states[0]),
             power_command(&states[1]),
+            wake_command(&states[0]),
+            wake_command(&states[1]),
         ];
 
         for command in commands {
@@ -373,8 +539,9 @@ mod tests {
     fn power_off_all_turns_off_only_the_monitors_that_list_it() -> TestResult {
         let (worker, fake, states) = running_states()?;
 
-        power_off_all(&worker, &states)?;
+        let turned_off = power_off_all(&worker, &states)?;
 
+        assert_eq!(turned_off, vec![msi_id()]);
         assert_eq!(
             wait_for(&worker, vcp::POWER_MODE, inputs::POWER_OFF)?,
             value(inputs::POWER_OFF, inputs::POWER_OFF)
@@ -391,6 +558,96 @@ mod tests {
     }
 
     #[test]
+    fn wake_command_uses_dpm_on_only_when_allowed_or_listed() {
+        let command = wake_command(&msi_state(Some(0x11)))
+            .unwrap_or_else(|error| panic!("the MSI lists DPM on: {error}"));
+        assert_eq!(
+            command,
+            Command::SetVcp {
+                id: msi_id(),
+                code: vcp::POWER_MODE,
+                value: POWER_ON,
+            }
+        );
+
+        // The MCCS standard value may be used when D6 is listed.
+        assert!(wake_command(&state(Some(parsed("vcp(10 D6)")), None)).is_ok());
+        assert!(wake_command(&state(Some(parsed("vcp(10 D6(05))")), None)).is_ok());
+
+        for caps in ["vcp(10 60(01 11))", "vcp(10)"] {
+            assert_eq!(
+                wake_command(&state(Some(parsed(caps)), None)),
+                Err(Error::Unsupported(vcp::POWER_MODE)),
+                "{caps}"
+            );
+        }
+        assert_eq!(
+            wake_command(&laptop_state()),
+            Err(Error::Unsupported(vcp::POWER_MODE))
+        );
+    }
+
+    #[test]
+    fn wake_sends_dpm_on_through_the_worker() -> TestResult {
+        let (worker, fake, states) = running_states()?;
+
+        power_off(&worker, &states, &msi_id())?;
+        wait_for(&worker, vcp::POWER_MODE, inputs::POWER_OFF)?;
+        wake(&worker, &states, &msi_id())?;
+
+        assert_eq!(
+            wait_for(&worker, vcp::POWER_MODE, POWER_ON)?,
+            value(POWER_ON, inputs::POWER_OFF)
+        );
+        assert_eq!(
+            fake.writes().last(),
+            Some(&(msi_id(), vcp::POWER_MODE, POWER_ON))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wake_state_remembers_the_turned_off_monitor_and_waits_for_input() {
+        let mut wake = WakeOnInput::default();
+        assert!(wake.is_empty());
+
+        wake.remember([monitor("a")], 10_000);
+        assert!(!wake.is_empty());
+
+        // The click that turned it off and anything inside the grace is ignored.
+        assert!(wake.due(10_000, 10_500).is_empty());
+        assert!(wake.due(10_900, 11_100).is_empty());
+
+        // Time passing without input is not input either.
+        assert!(wake.due(10_000, 30_000).is_empty());
+        assert!(!wake.is_empty());
+    }
+
+    #[test]
+    fn wake_state_wakes_once_after_input_past_the_grace() {
+        let mut wake = WakeOnInput::default();
+        let id = monitor("a");
+        wake.remember([id.clone()], 10_000);
+
+        assert_eq!(wake.due(11_001, 11_100), vec![id.clone()]);
+        assert!(wake.is_empty(), "the monitor is forgotten after the wake");
+        assert!(
+            wake.due(12_000, 12_100).is_empty(),
+            "a monitor is woken only once"
+        );
+    }
+
+    #[test]
+    fn turning_off_all_screens_remembers_every_monitor() {
+        let mut wake = WakeOnInput::default();
+        let ids = [monitor("a"), monitor("b"), monitor("c")];
+
+        wake.remember(ids.clone(), 100);
+        assert_eq!(wake.due(1_101, 1_200), ids.to_vec());
+        assert!(wake.is_empty());
+    }
+
+    #[test]
     fn power_off_reports_unsupported_without_writing() -> TestResult {
         let (worker, fake, states) = running_states()?;
 
@@ -400,5 +657,48 @@ mod tests {
         );
         assert!(fake.writes().is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn confirm_is_asked_until_the_user_remembers() {
+        let mut config = InputPowerConfig::default();
+
+        assert!(ConfirmKind::Input.needs_confirm(&config));
+        assert!(ConfirmKind::Power.needs_confirm(&config));
+
+        ConfirmKind::Input.remember(&mut config);
+        assert!(
+            !ConfirmKind::Input.needs_confirm(&config),
+            "the input answer is remembered"
+        );
+        assert!(
+            ConfirmKind::Power.needs_confirm(&config),
+            "remembering input must not skip the power confirm"
+        );
+
+        ConfirmKind::Power.remember(&mut config);
+        assert!(!ConfirmKind::Power.needs_confirm(&config));
+        assert!(config.skip_input_confirm);
+        assert!(config.skip_power_confirm);
+    }
+
+    #[test]
+    fn confirm_kinds_drive_the_flyout_panel() {
+        assert_eq!(ConfirmKind::Input.panel(), 1);
+        assert_eq!(ConfirmKind::Power.panel(), 2);
+        assert_eq!(ConfirmKind::Input.action(), "Switch");
+        assert_eq!(ConfirmKind::Power.action(), "Turn off");
+    }
+
+    #[test]
+    fn confirm_text_names_the_monitor_and_the_change() {
+        assert_eq!(
+            input_confirm_text("MSI PRO MP251", "HDMI-1"),
+            "MSI PRO MP251 will show HDMI-1. To come back, use the monitor's own buttons or switch back here."
+        );
+        assert_eq!(
+            power_confirm_text("MSI PRO MP251"),
+            "MSI PRO MP251 will turn off. Move the mouse or press a key to wake it."
+        );
     }
 }

@@ -1,4 +1,4 @@
-//! Global hotkeys: brightness up/down and the next profile.
+//! Global hotkeys: brightness, profiles, input and power.
 //!
 //! Hotkeys keep working while Lumenix is in the tray. Their key strings live in
 //! the settings file and look like `Ctrl+Alt+Up`; parsing and formatting them
@@ -26,11 +26,21 @@ pub enum HotkeyAction {
     BrightnessDown,
     /// Apply the next saved profile.
     NextProfile,
+    /// Turn off every screen that lists DPM off.
+    PowerOffAll,
+    /// Switch the monitor under the mouse to its next input.
+    NextInput,
 }
 
 impl HotkeyAction {
     /// Every action, in the order Settings → Hotkeys lists them.
-    pub const ALL: [Self; 3] = [Self::BrightnessUp, Self::BrightnessDown, Self::NextProfile];
+    pub const ALL: [Self; 5] = [
+        Self::BrightnessUp,
+        Self::BrightnessDown,
+        Self::NextProfile,
+        Self::PowerOffAll,
+        Self::NextInput,
+    ];
 
     /// The action at an index from the Settings window.
     pub fn from_index(index: i32) -> Option<Self> {
@@ -43,6 +53,8 @@ impl HotkeyAction {
             Self::BrightnessUp => "brightness up",
             Self::BrightnessDown => "brightness down",
             Self::NextProfile => "next profile",
+            Self::PowerOffAll => "turn off all screens",
+            Self::NextInput => "next input",
         }
     }
 
@@ -52,6 +64,8 @@ impl HotkeyAction {
             Self::BrightnessUp => "Brightness up",
             Self::BrightnessDown => "Brightness down",
             Self::NextProfile => "Next profile",
+            Self::PowerOffAll => "Turn off all screens",
+            Self::NextInput => "Next input (screen under the mouse)",
         }
     }
 
@@ -61,6 +75,8 @@ impl HotkeyAction {
             Self::BrightnessUp => &config.brightness_up,
             Self::BrightnessDown => &config.brightness_down,
             Self::NextProfile => &config.next_profile,
+            Self::PowerOffAll => &config.power_off_all,
+            Self::NextInput => &config.next_input,
         }
     }
 
@@ -70,16 +86,22 @@ impl HotkeyAction {
             Self::BrightnessUp => &mut config.brightness_up,
             Self::BrightnessDown => &mut config.brightness_down,
             Self::NextProfile => &mut config.next_profile,
+            Self::PowerOffAll => &mut config.power_off_all,
+            Self::NextInput => &mut config.next_input,
         };
         *slot = text.to_owned();
     }
 
     /// The key this action uses with default settings.
+    ///
+    /// The input and power actions start with no key: they change a screen in
+    /// a way that is easy to notice, so the user opts in.
     pub const fn default_text(self) -> &'static str {
         match self {
             Self::BrightnessUp => "Ctrl+Alt+Up",
             Self::BrightnessDown => "Ctrl+Alt+Down",
             Self::NextProfile => "Ctrl+Alt+P",
+            Self::PowerOffAll | Self::NextInput => "",
         }
     }
 }
@@ -749,7 +771,11 @@ mod tests {
     fn actions_read_and_write_their_own_config_field() {
         let mut config = HotkeyConfig::default();
 
-        for action in HotkeyAction::ALL {
+        for action in [
+            HotkeyAction::BrightnessUp,
+            HotkeyAction::BrightnessDown,
+            HotkeyAction::NextProfile,
+        ] {
             assert_eq!(action.text(&config), action.default_text());
             assert_eq!(
                 KeyChord::parse(action.text(&config)),
@@ -757,13 +783,35 @@ mod tests {
             );
         }
 
+        for action in [HotkeyAction::PowerOffAll, HotkeyAction::NextInput] {
+            assert_eq!(action.text(&config), "");
+            assert_eq!(action.default_text(), "");
+        }
+
         HotkeyAction::BrightnessUp.set_text(&mut config, "Ctrl+Shift+F9");
         assert_eq!(config.brightness_up, "Ctrl+Shift+F9");
         assert_eq!(config.brightness_down, "Ctrl+Alt+Down");
         assert_eq!(config.next_profile, "Ctrl+Alt+P");
+        assert_eq!(config.power_off_all, "");
+        assert_eq!(config.next_input, "");
 
         HotkeyAction::NextProfile.set_text(&mut config, "");
         assert_eq!(config.next_profile, "");
+
+        HotkeyAction::PowerOffAll.set_text(&mut config, "Ctrl+Alt+O");
+        HotkeyAction::NextInput.set_text(&mut config, "Ctrl+Alt+I");
+        assert_eq!(config.power_off_all, "Ctrl+Alt+O");
+        assert_eq!(config.next_input, "Ctrl+Alt+I");
+    }
+
+    #[test]
+    fn input_and_power_hotkeys_have_no_default_keys() {
+        let config = HotkeyConfig::default();
+
+        for action in [HotkeyAction::PowerOffAll, HotkeyAction::NextInput] {
+            assert_eq!(action.default_text(), "", "{action:?}");
+            assert_eq!(KeyChord::parse(action.text(&config)), Ok(None));
+        }
     }
 
     #[test]
@@ -777,8 +825,10 @@ mod tests {
             Some(HotkeyAction::BrightnessDown)
         );
         assert_eq!(HotkeyAction::from_index(2), Some(HotkeyAction::NextProfile));
+        assert_eq!(HotkeyAction::from_index(3), Some(HotkeyAction::PowerOffAll));
+        assert_eq!(HotkeyAction::from_index(4), Some(HotkeyAction::NextInput));
         assert_eq!(HotkeyAction::from_index(-1), None);
-        assert_eq!(HotkeyAction::from_index(3), None);
+        assert_eq!(HotkeyAction::from_index(5), None);
     }
 
     #[test]
@@ -931,6 +981,7 @@ mod tests {
             brightness_up: String::new(),
             brightness_down: "Hyper+Down".to_owned(),
             next_profile: "Ctrl+Alt+P".to_owned(),
+            ..HotkeyConfig::default()
         };
         assert_eq!(
             conflict(&off, HotkeyAction::BrightnessDown, next),
@@ -973,6 +1024,7 @@ mod tests {
             brightness_up: String::new(),
             brightness_down: "Hyper+Down".to_owned(),
             next_profile: "Ctrl+Alt+P".to_owned(),
+            ..HotkeyConfig::default()
         };
 
         let (keys, problems) = plan(&config, true);

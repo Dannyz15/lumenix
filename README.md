@@ -25,6 +25,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
 - **Idle dimming** *(next version)*: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
 - **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
+- **Input & power** *(next version)*: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
 - **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -35,7 +36,6 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
-- **Optional extras,** each with its own on/off switch: input switching and monitor power off over DDC/CI (the flyout controls arrive next)
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -89,7 +89,7 @@ Left-click the tray icon to open the flyout above it; left-click again, press **
 Open **Settings** from the ⚙ button in the flyout header, or with **Settings…** in the tray menu. It opens a normal Windows 11 window with a sidebar:
 
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
-- **Hotkeys:** change the keys for brightness and profiles, turn them off or reset them, and switch all global hotkeys on or off.
+- **Hotkeys:** change the keys for brightness, profiles, input and power, turn them off or reset them, and switch all global hotkeys on or off.
 - **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one. The **Per-app profiles** section below the list adds, changes and removes the app rules.
 - **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
 - **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
@@ -114,8 +114,10 @@ Profiles are stored in `config.toml`, so they survive restarts. Global hotkeys w
 | Brightness up | `Ctrl+Alt+Up` | `[hotkeys] brightness_up` |
 | Brightness down | `Ctrl+Alt+Down` | `[hotkeys] brightness_down` |
 | Apply the next profile | `Ctrl+Alt+P` | `[hotkeys] next_profile` |
+| Turn off all screens | No key | `[hotkeys] power_off_all` |
+| Next input (screen under the mouse) | No key | `[hotkeys] next_input` |
 
-Change a key in **Settings → Hotkeys**: click the key box, press the new combination (it must include Ctrl, Alt or Win) and it works at once; **Esc** cancels. **✕** turns that action off, and **Reset** puts its default key back. If Windows refuses a key because another app owns it, or two actions use the same combination, the problem appears under the row and the old key stays. The switch at the top is the same **Global hotkeys** feature flag as the Features page.
+Change a key in **Settings → Hotkeys**: click the key box, press the new combination (it must include Ctrl, Alt or Win) and it works at once; **Esc** cancels. **✕** turns that action off, and **Reset** puts its default key back (for **Turn off all screens** and **Next input**, whose default is no key, Reset turns the action off). If Windows refuses a key because another app owns it, or two actions use the same combination, the problem appears under the row and the old key stays. The switch at the top is the same **Global hotkeys** feature flag as the Features page.
 
 The keys are saved in `%APPDATA%\Lumenix\config.toml`, so you can still edit the strings there; an empty string turns one off. To turn every global hotkey off at once, use the switch on the Hotkeys page or set `hotkeys = false` in the file's `[features]` table. Brightness changes every screen by 10.
 
@@ -161,6 +163,22 @@ level = 10
 
 Linked brightness keeps its master and gaps: each screen dims to the level on its own, and the old levels come back exactly. When more than one thing wants to set brightness, idle dimming wins over per-app profiles and auto brightness but loses to a manual change.
 
+### Input & power
+
+Turn on **Input & power** under **Settings → Features** and every card whose monitor reports an input or DPM off gets an **Input** picker and a **⏻** button. The picker lists only the inputs in the monitor's own capabilities and starts on the input it reports. A monitor with neither control is left exactly as it was, and turning the switch off hides both.
+
+Switching input or turning a screen off asks once, with **Don't ask again** in the same small panel. **Don't ask again** is remembered per action in `%APPDATA%\Lumenix\config.toml`:
+
+```toml
+[input_power]
+skip_input_confirm = false
+skip_power_confirm = false
+```
+
+The **Turn off all screens** and **Next input (screen under the mouse)** hotkeys do not ask, because you set them up on purpose. **Next input** uses the screen that contains the mouse pointer. Both use the same DDC/CI checks as the buttons: only values the monitor lists are written, and factory reset is never sent.
+
+After Lumenix turns a screen off, the next mouse move or key press sends DPM on (`0xD6` = `01`) back to exactly the screens it turned off. The click or hotkey that turned them off does not count, and a screen that was already woken some other way simply gets a harmless **on**. This only happens on screens whose capabilities list the power mode control.
+
 ### Feature switches
 
 Every optional feature has its own switch on **Settings → Features**, grouped under *Brightness & display*, *Automation*, *Monitors* and *App*. The flags are stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
@@ -181,7 +199,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Input & power** off hides the input picker and power button on every card. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 
