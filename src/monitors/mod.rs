@@ -6,13 +6,18 @@
 //! never needs to know which brand or connection a monitor uses.
 
 pub mod caps;
+pub mod connection;
 pub mod ddc;
 pub mod fake;
 pub mod inputs;
+pub mod probe;
+pub mod quirks;
 pub mod software_dim;
 pub mod wmi;
 
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 /// Stable identifier of a physical monitor, e.g. `DISPLAY\CND60D2\5&249ec5&0&UID4352`.
 ///
@@ -64,7 +69,7 @@ pub struct MonitorInfo {
 }
 
 /// A VCP (MCCS) feature code, e.g. `0x10` for brightness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VcpCode(pub u8);
 
 impl fmt::Display for VcpCode {

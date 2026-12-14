@@ -21,6 +21,7 @@ use crate::app_watch::PerAppConfig;
 use crate::features::FeatureFlags;
 use crate::idle::IdleConfig;
 use crate::linked::LinkedConfig;
+use crate::monitors::probe::{PROBE_VERSION, ProbeResult};
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
 use crate::schedule::AutoConfig;
@@ -132,6 +133,9 @@ pub struct Config {
     /// The one-time safety confirmations for input and power changes.
     #[serde(default)]
     pub input_power: InputPowerConfig,
+    /// Cached auto-detect results, keyed by monitor model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub probe: BTreeMap<String, ProbeResult>,
 }
 
 fn default_version() -> u32 {
@@ -155,6 +159,7 @@ impl Default for Config {
             tray_scroll: TrayScrollConfig::default(),
             idle: IdleConfig::default(),
             input_power: InputPowerConfig::default(),
+            probe: BTreeMap::new(),
         }
     }
 }
@@ -179,6 +184,29 @@ impl Config {
             vcp::BLUE_GAIN => values.blue = Some(value),
             _ => {}
         }
+    }
+
+    /// The cached probe result for a model, if it is from the current probe
+    /// version.
+    pub fn cached_probe(&self, model_key: &str) -> Option<&ProbeResult> {
+        self.probe
+            .get(model_key)
+            .filter(|result| result.version == PROBE_VERSION)
+    }
+
+    /// Whether a model still needs to be probed.
+    pub fn needs_probe(&self, model_key: &str) -> bool {
+        self.cached_probe(model_key).is_none()
+    }
+
+    /// Save a probe result for a model.
+    pub fn store_probe(&mut self, model_key: impl Into<String>, result: ProbeResult) {
+        self.probe.insert(model_key.into(), result);
+    }
+
+    /// Forget a model's cached probe result, so the next run probes it again.
+    pub fn forget_probe(&mut self, model_key: &str) -> Option<ProbeResult> {
+        self.probe.remove(model_key)
     }
 }
 
@@ -1451,5 +1479,118 @@ autostart = true
         assert_eq!(config.per_app, PerAppConfig::default());
         assert!(config.per_app.rules.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn probe_results_round_trip_in_their_own_tables() -> TestResult {
+        let dir = TempDir::new("probe")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.store_probe(
+            "CND60D2",
+            ProbeResult {
+                working: std::collections::BTreeSet::from([
+                    vcp::BRIGHTNESS,
+                    vcp::CONTRAST,
+                    vcp::INPUT_SOURCE,
+                ]),
+                probed_at: 1_700_000_000,
+                version: PROBE_VERSION,
+            },
+        );
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[probe.CND60D2]"));
+        assert!(text.contains("working"));
+        assert!(text.contains("probed_at = 1700000000"));
+        assert!(text.contains("version = 2"));
+        assert_eq!(load_from(&path), config);
+        assert!(load_from(&path).cached_probe("CND60D2").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_probe_results_still_loads() -> TestResult {
+        let dir = TempDir::new("old-probe")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert!(config.probe.is_empty());
+        assert!(config.needs_probe("CND60D2"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_probe_results_get_serde_defaults() -> TestResult {
+        let dir = TempDir::new("partial-probe")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[probe.DELL]
+working = [16, 18]
+"#,
+        )?;
+
+        let config = load_from(&path);
+        let entry = config
+            .probe
+            .get("DELL")
+            .ok_or("the probe entry is missing")?;
+        assert_eq!(
+            entry.working,
+            std::collections::BTreeSet::from([vcp::BRIGHTNESS, vcp::CONTRAST])
+        );
+        assert_eq!(entry.probed_at, 0);
+        assert_eq!(entry.version, PROBE_VERSION);
+        Ok(())
+    }
+
+    #[test]
+    fn forgetting_a_probe_makes_the_model_due_again() {
+        let mut config = Config::default();
+        let result = ProbeResult {
+            working: std::collections::BTreeSet::from([vcp::BRIGHTNESS]),
+            probed_at: 42,
+            version: PROBE_VERSION,
+        };
+        config.store_probe("CND60D2", result.clone());
+        assert!(!config.needs_probe("CND60D2"));
+
+        assert_eq!(config.forget_probe("CND60D2"), Some(result));
+        assert!(config.needs_probe("CND60D2"));
+    }
+
+    #[test]
+    fn an_old_probe_version_is_not_treated_as_current() {
+        let mut config = Config::default();
+        config.store_probe(
+            "CND60D2",
+            ProbeResult {
+                working: std::collections::BTreeSet::from([vcp::BRIGHTNESS]),
+                probed_at: 42,
+                version: PROBE_VERSION - 1,
+            },
+        );
+
+        assert!(config.cached_probe("CND60D2").is_none());
+        assert!(config.needs_probe("CND60D2"));
+        assert!(config.probe.contains_key("CND60D2"));
     }
 }
