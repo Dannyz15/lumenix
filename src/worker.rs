@@ -80,14 +80,16 @@ pub struct MonitorState {
     pub values: BTreeMap<VcpCode, VcpValue>,
 }
 
-/// The controls shown on a monitor card, besides brightness. Only the ones a
-/// monitor's capabilities list are read.
-const CARD_CODES: [VcpCode; 5] = [
+/// The values read on refresh, besides brightness: the controls shown on a
+/// monitor card and the current input source. Only the ones a monitor's
+/// capabilities list are read.
+const CARD_CODES: [VcpCode; 6] = [
     vcp::CONTRAST,
     vcp::COLOR_PRESET,
     vcp::RED_GAIN,
     vcp::GREEN_GAIN,
     vcp::BLUE_GAIN,
+    vcp::INPUT_SOURCE,
 ];
 
 /// The UI's end of the worker thread.
@@ -634,6 +636,13 @@ mod tests {
                 VcpValue {
                     current: 50,
                     max: 100,
+                },
+            ),
+            (
+                vcp::INPUT_SOURCE,
+                VcpValue {
+                    current: 0x11,
+                    max: 0x11,
                 },
             ),
         ])

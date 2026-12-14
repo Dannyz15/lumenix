@@ -1,0 +1,404 @@
+//! Input switching and monitor power, as app-level actions.
+//!
+//! The flyout, its confirm panel and the hotkeys call these functions. They
+//! check a request against the monitor's capabilities, check it again with
+//! [`check_write`], and send the write to the worker thread, so no DDC/CI call
+//! ever runs on the UI thread. The worker reads the value back and reports it
+//! like any other change.
+//!
+//! Only VCP `0x60` (input source) and `0xD6` (power mode) are written, and a
+//! monitor that doesn't list the feature simply gets [`Error::Unsupported`].
+//! VCP `0x04` (factory reset) is refused by [`check_write`] before anything is
+//! sent.
+
+use crate::monitors::{
+    Error, MonitorId, Result, check_write, inputs,
+    vcp::{self, POWER_MODE},
+};
+use crate::worker::{Command, MonitorState, WorkerHandle};
+
+/// Switch a monitor to one of the input values its capabilities list.
+pub fn set_input(
+    worker: &WorkerHandle,
+    states: &[MonitorState],
+    id: &MonitorId,
+    value: u16,
+) -> Result<()> {
+    let state = state_for(states, id)?;
+    send(worker, input_command(state, value)?)
+}
+
+/// Turn a monitor off with DPM off (`0xD6` = `05`).
+pub fn power_off(worker: &WorkerHandle, states: &[MonitorState], id: &MonitorId) -> Result<()> {
+    let state = state_for(states, id)?;
+    send(worker, power_command(state)?)
+}
+
+/// Turn off every monitor that lists DPM off.
+///
+/// Monitors without the control are skipped, and the command is never sent to
+/// a monitor that only lists another power mode.
+pub fn power_off_all(worker: &WorkerHandle, states: &[MonitorState]) -> Result<()> {
+    for state in states {
+        if inputs::power_off_value(state.caps.as_ref()).is_some() {
+            send(worker, power_command(state)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Switch a monitor to the input after its current one, wrapping around.
+///
+/// When the monitor reports no current input, or one it doesn't list, the
+/// first listed input is next.
+pub fn next_input(worker: &WorkerHandle, states: &[MonitorState], id: &MonitorId) -> Result<()> {
+    let state = state_for(states, id)?;
+    let current = state
+        .values
+        .get(&vcp::INPUT_SOURCE)
+        .map(|value| value.current);
+    let value = inputs::next(inputs::inputs(state.caps.as_ref()), current)
+        .ok_or(Error::Unsupported(vcp::INPUT_SOURCE))?;
+    send(worker, input_command(state, value)?)
+}
+
+/// The monitor with this ID, as the worker last reported it.
+fn state_for<'a>(states: &'a [MonitorState], id: &MonitorId) -> Result<&'a MonitorState> {
+    states
+        .iter()
+        .find(|state| &state.info.id == id)
+        .ok_or_else(|| Error::NotFound(id.clone()))
+}
+
+/// Build and check the write that selects an input.
+fn input_command(state: &MonitorState, value: u16) -> Result<Command> {
+    let allowed = inputs::inputs(state.caps.as_ref());
+    let max = allowed
+        .iter()
+        .copied()
+        .max()
+        .ok_or(Error::Unsupported(vcp::INPUT_SOURCE))?;
+    if !allowed.contains(&value) {
+        return Err(Error::NotAllowed {
+            code: vcp::INPUT_SOURCE,
+            value,
+        });
+    }
+    check_write(vcp::INPUT_SOURCE, value, max)?;
+    Ok(Command::SetVcp {
+        id: state.info.id.clone(),
+        code: vcp::INPUT_SOURCE,
+        value,
+    })
+}
+
+/// Build and check the write that turns a monitor off.
+fn power_command(state: &MonitorState) -> Result<Command> {
+    let value =
+        inputs::power_off_value(state.caps.as_ref()).ok_or(Error::Unsupported(POWER_MODE))?;
+    check_write(POWER_MODE, value, value)?;
+    Ok(Command::SetVcp {
+        id: state.info.id.clone(),
+        code: POWER_MODE,
+        value,
+    })
+}
+
+/// Queue a command for the worker thread.
+fn send(worker: &WorkerHandle, command: Command) -> Result<()> {
+    worker
+        .send(command)
+        .map_err(|_| Error::Os("the worker thread is not running".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::error::Error as StdError;
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::monitors::{
+        Backend, BackendKind, MonitorInfo, VcpCode, VcpValue,
+        caps::{self, Capabilities},
+        fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS},
+        vcp,
+    };
+    use crate::worker::{Event, Worker};
+
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// A [`FakeBackend`] shared by the test and the worker thread.
+    #[derive(Clone)]
+    struct SharedFake(Arc<Mutex<FakeBackend>>);
+
+    impl SharedFake {
+        fn user_setup() -> Self {
+            Self(Arc::new(Mutex::new(FakeBackend::user_setup())))
+        }
+
+        fn lock(&self) -> MutexGuard<'_, FakeBackend> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        fn writes(&self) -> Vec<(MonitorId, VcpCode, u16)> {
+            self.lock().writes.clone()
+        }
+    }
+
+    impl Backend for SharedFake {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Fake
+        }
+
+        fn enumerate(&mut self) -> Result<Vec<MonitorInfo>> {
+            self.lock().enumerate()
+        }
+
+        fn capabilities(&mut self, id: &MonitorId) -> Result<Option<String>> {
+            self.lock().capabilities(id)
+        }
+
+        fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
+            self.lock().get_vcp(id, code)
+        }
+
+        fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
+            self.lock().set_vcp(id, code, value)
+        }
+    }
+
+    fn msi_id() -> MonitorId {
+        FakeMonitor::msi_mp251().info.id
+    }
+
+    fn laptop_id() -> MonitorId {
+        FakeMonitor::laptop_panel().info.id
+    }
+
+    fn msi_caps() -> Capabilities {
+        caps::parse(MSI_MP251_CAPS)
+            .unwrap_or_else(|error| panic!("the MSI capabilities should parse: {error}"))
+    }
+
+    fn parsed(text: &str) -> Capabilities {
+        caps::parse(text).unwrap_or_else(|error| panic!("test capabilities should parse: {error}"))
+    }
+
+    fn value(current: u16, max: u16) -> VcpValue {
+        VcpValue { current, max }
+    }
+
+    fn state(caps: Option<Capabilities>, input: Option<u16>) -> MonitorState {
+        let mut values = BTreeMap::new();
+        if let Some(current) = input {
+            values.insert(vcp::INPUT_SOURCE, value(current, 0x12));
+        }
+        MonitorState {
+            info: FakeMonitor::msi_mp251().info,
+            brightness: None,
+            caps,
+            values,
+        }
+    }
+
+    fn msi_state(input: Option<u16>) -> MonitorState {
+        state(Some(msi_caps()), input)
+    }
+
+    fn laptop_state() -> MonitorState {
+        MonitorState {
+            info: FakeMonitor::laptop_panel().info,
+            brightness: Some(value(80, 100)),
+            caps: None,
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Start a worker on the simulated setup and collect the monitor list.
+    fn running_states() -> TestResult<(WorkerHandle, SharedFake, Vec<MonitorState>)> {
+        let fake = SharedFake::user_setup();
+        let worker = Worker::spawn(vec![Box::new(fake.clone())]);
+        worker.send(Command::Refresh)?;
+        loop {
+            match worker.events().recv_timeout(TIMEOUT)? {
+                Event::Monitors(states) => return Ok((worker, fake, states)),
+                Event::Error { error, .. } => return Err(error.into()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Wait for the worker to report the value it read back.
+    fn wait_for(worker: &WorkerHandle, code: VcpCode, current: u16) -> TestResult<VcpValue> {
+        loop {
+            match worker.events().recv_timeout(TIMEOUT)? {
+                Event::Value {
+                    code: event_code,
+                    value,
+                    ..
+                } if event_code == code && value.current == current => return Ok(value),
+                Event::Error { error, .. } => return Err(error.into()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn input_command_uses_a_listed_value() {
+        let command = input_command(&msi_state(Some(0x11)), 0x01)
+            .unwrap_or_else(|error| panic!("a listed input should be accepted: {error}"));
+
+        assert_eq!(
+            command,
+            Command::SetVcp {
+                id: msi_id(),
+                code: vcp::INPUT_SOURCE,
+                value: 0x01,
+            }
+        );
+    }
+
+    #[test]
+    fn input_command_rejects_a_value_the_monitor_does_not_list() {
+        assert_eq!(
+            input_command(&msi_state(Some(0x11)), 0x09),
+            Err(Error::NotAllowed {
+                code: vcp::INPUT_SOURCE,
+                value: 0x09,
+            })
+        );
+    }
+
+    #[test]
+    fn input_command_rejects_monitors_without_the_control() {
+        assert_eq!(
+            input_command(&laptop_state(), 0x01),
+            Err(Error::Unsupported(vcp::INPUT_SOURCE))
+        );
+        assert_eq!(
+            input_command(&state(Some(parsed("vcp(10 60)")), None), 0x01),
+            Err(Error::Unsupported(vcp::INPUT_SOURCE))
+        );
+    }
+
+    #[test]
+    fn power_command_only_uses_dpm_off_when_it_is_listed() {
+        let command = power_command(&msi_state(Some(0x11)))
+            .unwrap_or_else(|error| panic!("the MSI lists DPM off: {error}"));
+        assert_eq!(
+            command,
+            Command::SetVcp {
+                id: msi_id(),
+                code: vcp::POWER_MODE,
+                value: inputs::POWER_OFF,
+            }
+        );
+
+        for caps in ["vcp(10 D6(01))", "vcp(10 D6)", "vcp(10)"] {
+            assert_eq!(
+                power_command(&state(Some(parsed(caps)), None)),
+                Err(Error::Unsupported(vcp::POWER_MODE)),
+                "{caps}"
+            );
+        }
+        assert_eq!(
+            power_command(&laptop_state()),
+            Err(Error::Unsupported(vcp::POWER_MODE))
+        );
+    }
+
+    #[test]
+    fn no_command_ever_writes_factory_reset() {
+        let states = [
+            msi_state(Some(0x11)),
+            state(Some(parsed("vcp(10 60(01 04) D6(01 05))")), Some(0x04)),
+        ];
+        let commands = [
+            input_command(&states[0], 0x01),
+            input_command(&states[1], 0x04),
+            power_command(&states[0]),
+            power_command(&states[1]),
+        ];
+
+        for command in commands {
+            let command =
+                command.unwrap_or_else(|error| panic!("the write should be allowed: {error}"));
+            match command {
+                Command::SetVcp { code, .. } => {
+                    assert_ne!(code, vcp::FACTORY_RESET);
+                    assert!(code == vcp::INPUT_SOURCE || code == vcp::POWER_MODE);
+                }
+                other => panic!("expected a VCP write, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn next_input_goes_through_the_worker_and_wraps() -> TestResult {
+        let (worker, fake, states) = running_states()?;
+
+        // The fake MSI starts on HDMI-1 (0x11); the next listed input is VGA-1.
+        next_input(&worker, &states, &msi_id())?;
+
+        assert_eq!(
+            wait_for(&worker, vcp::INPUT_SOURCE, 0x01)?,
+            value(0x01, 0x11)
+        );
+        assert_eq!(fake.writes(), vec![(msi_id(), vcp::INPUT_SOURCE, 0x01)]);
+        Ok(())
+    }
+
+    #[test]
+    fn set_input_rejects_an_unlisted_value_without_writing() -> TestResult {
+        let (worker, fake, states) = running_states()?;
+
+        assert_eq!(
+            set_input(&worker, &states, &msi_id(), 0x09),
+            Err(Error::NotAllowed {
+                code: vcp::INPUT_SOURCE,
+                value: 0x09,
+            })
+        );
+        assert!(fake.writes().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn power_off_all_turns_off_only_the_monitors_that_list_it() -> TestResult {
+        let (worker, fake, states) = running_states()?;
+
+        power_off_all(&worker, &states)?;
+
+        assert_eq!(
+            wait_for(&worker, vcp::POWER_MODE, inputs::POWER_OFF)?,
+            value(inputs::POWER_OFF, inputs::POWER_OFF)
+        );
+        let writes = fake.writes();
+        assert_eq!(writes, vec![(msi_id(), vcp::POWER_MODE, inputs::POWER_OFF)]);
+        assert!(!writes.iter().any(|(id, _, _)| *id == laptop_id()));
+        assert!(
+            !writes
+                .iter()
+                .any(|(_, code, _)| *code == vcp::FACTORY_RESET)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn power_off_reports_unsupported_without_writing() -> TestResult {
+        let (worker, fake, states) = running_states()?;
+
+        assert_eq!(
+            power_off(&worker, &states, &laptop_id()),
+            Err(Error::Unsupported(vcp::POWER_MODE))
+        );
+        assert!(fake.writes().is_empty());
+        Ok(())
+    }
+}

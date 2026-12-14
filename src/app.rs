@@ -4567,6 +4567,7 @@ fn error_message(code: VcpCode, error: &MonitorError) -> String {
         MonitorError::NotFound(_) => "Monitor disconnected".to_owned(),
         MonitorError::Unsupported(_) => format!("{code} is not supported"),
         MonitorError::OutOfRange { .. } => format!("{code}: value out of range"),
+        MonitorError::NotAllowed { .. } => format!("{code}: value not allowed"),
         MonitorError::NoResponse(_) => format!("{code}: no response from the monitor"),
         MonitorError::Refused(why) => format!("{code}: {why}"),
         MonitorError::NotImplemented(what) => format!("{code}: {what}"),
@@ -4661,6 +4662,7 @@ mod tests {
                 (vcp::RED_GAIN, value(50, 100)),
                 (vcp::GREEN_GAIN, value(50, 100)),
                 (vcp::BLUE_GAIN, value(50, 100)),
+                (vcp::INPUT_SOURCE, value(0x11, 0x11)),
             ]),
         }
     }
