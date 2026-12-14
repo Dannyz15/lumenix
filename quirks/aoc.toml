@@ -1,0 +1,4 @@
+# AOC 24G2: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "AOC 24G2"
+display_name = "AOC 24G2"

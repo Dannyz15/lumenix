@@ -1,0 +1,4 @@
+# BenQ GW2480: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "BenQ GW2480"
+display_name = "BenQ GW2480"
