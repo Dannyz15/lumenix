@@ -129,6 +129,9 @@ pub struct Config {
     /// Idle dimming: the wait and the level.
     #[serde(default)]
     pub idle: IdleConfig,
+    /// The one-time safety confirmations for input and power changes.
+    #[serde(default)]
+    pub input_power: InputPowerConfig,
 }
 
 fn default_version() -> u32 {
@@ -151,6 +154,7 @@ impl Default for Config {
             features: FeatureFlags::default(),
             tray_scroll: TrayScrollConfig::default(),
             idle: IdleConfig::default(),
+            input_power: InputPowerConfig::default(),
         }
     }
 }
@@ -295,6 +299,10 @@ pub struct HotkeyConfig {
     pub brightness_down: String,
     /// Apply the next saved profile.
     pub next_profile: String,
+    /// Turn off every screen that lists DPM off. No default key.
+    pub power_off_all: String,
+    /// Switch the monitor under the mouse to its next input. No default key.
+    pub next_input: String,
 }
 
 impl Default for HotkeyConfig {
@@ -303,8 +311,24 @@ impl Default for HotkeyConfig {
             brightness_up: "Ctrl+Alt+Up".to_owned(),
             brightness_down: "Ctrl+Alt+Down".to_owned(),
             next_profile: "Ctrl+Alt+P".to_owned(),
+            power_off_all: String::new(),
+            next_input: String::new(),
         }
     }
+}
+
+/// The one-time safety confirmations before an input switch or power off.
+///
+/// Both actions are easy to undo, but a switched input can leave a monitor on
+/// another port and a screen that is off shows nothing. Lumenix therefore asks
+/// once, and "Don't ask again" remembers the answer here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputPowerConfig {
+    /// Skip the confirm before switching a monitor's input.
+    pub skip_input_confirm: bool,
+    /// Skip the confirm before turning a monitor off.
+    pub skip_power_confirm: bool,
 }
 
 /// Display values remembered for one monitor.
@@ -488,6 +512,27 @@ mod tests {
 
         save_to(&config, &path)?;
 
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn input_power_confirmations_and_hotkeys_round_trip() -> TestResult {
+        let dir = TempDir::new("input-power")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.hotkeys.power_off_all = "Ctrl+Alt+O".to_owned();
+        config.hotkeys.next_input = "Ctrl+Alt+I".to_owned();
+        config.input_power.skip_input_confirm = true;
+        config.input_power.skip_power_confirm = true;
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[input_power]"));
+        assert!(text.contains("skip_input_confirm = true"));
+        assert!(text.contains("skip_power_confirm = true"));
         assert_eq!(load_from(&path), config);
         Ok(())
     }

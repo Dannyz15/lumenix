@@ -27,6 +27,7 @@ use crate::controls::{self, Card};
 use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
+use crate::input_power::{self, ConfirmKind};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::osd::{self, Osd, OsdSource};
@@ -203,6 +204,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             hotkeys: &hotkey_manager,
             osd: &osd,
             settings_window: settings_window.as_weak(),
+            state: &state,
         },
     );
     connect_settings_callbacks(SettingsContext {
@@ -236,6 +238,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &auto.borrow(),
     );
     sync_linked(&window, &settings.borrow());
+    sync_input_power(&window, &settings.borrow());
 
     if features::is_enabled(&settings.borrow().config, Feature::PerAppProfiles) {
         set_per_app_enabled(
@@ -544,7 +547,14 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                     return;
                 };
                 let settings_window = settings_weak.upgrade();
-                pause_auto_for_manual_change(&window, settings_window.as_ref(), &settings, &auto);
+                if !matches!(action, HotkeyAction::PowerOffAll | HotkeyAction::NextInput) {
+                    pause_auto_for_manual_change(
+                        &window,
+                        settings_window.as_ref(),
+                        &settings,
+                        &auto,
+                    );
+                }
                 apply_hotkey(
                     action,
                     &ApplyContext {
@@ -640,6 +650,51 @@ struct FlyoutState {
     focused: Cell<bool>,
     lost_since: Cell<Option<Instant>>,
     native: Cell<Option<isize>>,
+    /// An input switch or power off waiting for the one-time confirm.
+    pending_input_power: RefCell<Option<PendingInputPower>>,
+}
+
+/// An input switch or power off the flyout is about to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingInputPower {
+    /// Switch a monitor to one of the inputs it lists.
+    Input { id: MonitorId, value: u16 },
+    /// Turn a monitor off with DPM off.
+    Power { id: MonitorId },
+}
+
+impl PendingInputPower {
+    /// Which confirm panel, if any, this action needs.
+    fn kind(&self) -> ConfirmKind {
+        match self {
+            Self::Input { .. } => ConfirmKind::Input,
+            Self::Power { .. } => ConfirmKind::Power,
+        }
+    }
+
+    /// The confirm text naming the monitor and the change.
+    fn confirm_text(&self, cards: &Cards) -> Option<String> {
+        let card = cards.data.iter().find(|card| &card.id == self.id())?;
+        Some(match self {
+            Self::Input { value, .. } => {
+                let input = card
+                    .inputs
+                    .iter()
+                    .find(|input| input.value == *value)
+                    .map(|input| input.name.as_str())
+                    .unwrap_or("another input");
+                input_power::input_confirm_text(&card.name, input)
+            }
+            Self::Power { .. } => input_power::power_confirm_text(&card.name),
+        })
+    }
+
+    /// The monitor this action changes.
+    fn id(&self) -> &MonitorId {
+        match self {
+            Self::Input { id, .. } | Self::Power { id } => id,
+        }
+    }
 }
 
 /// Whether the Settings window is open, and which title-bar theme it has.
@@ -2685,6 +2740,7 @@ struct CallbackContext<'a> {
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
     osd: &'a Rc<Osd>,
     settings_window: slint::Weak<SettingsWindow>,
+    state: &'a Rc<FlyoutState>,
 }
 
 /// Wire the Settings window to the config, the tray, the update check, the
@@ -2918,17 +2974,20 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         let Some(action) = HotkeyAction::from_index(action) else {
             return;
         };
-        let result = default_chord(action)
-            .ok_or_else(|| "The default key is not valid".to_owned())
-            .and_then(|chord| {
-                change_hotkey(
-                    action,
-                    Some(chord),
-                    &reset_settings,
-                    &reset_hotkeys,
-                    &reset_state,
-                )
-            });
+        let result = match default_chord(action) {
+            Some(chord) => change_hotkey(
+                action,
+                Some(chord),
+                &reset_settings,
+                &reset_hotkeys,
+                &reset_state,
+            ),
+            // The input and power actions have no default key: reset means off.
+            None if action.default_text().is_empty() => {
+                change_hotkey(action, None, &reset_settings, &reset_hotkeys, &reset_state)
+            }
+            None => Err("The default key is not valid".to_owned()),
+        };
         set_hotkey_error(&reset_state, action, result.err());
     });
 
@@ -3167,6 +3226,12 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
                         osd: &feature_osd,
                     },
                 );
+            }
+            if let Some(flyout) = flyout.as_ref() {
+                sync_input_power(flyout, &feature_settings.borrow());
+                if feature == Feature::InputPower && !checked {
+                    flyout.set_confirm_panel(0);
+                }
             }
             sync_feature_switches(&window, &feature_settings.borrow(), &feature_state);
             sync_auto_windows(
@@ -3498,6 +3563,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         hotkeys,
         osd,
         settings_window,
+        state: flyout_state,
     } = context;
     let handle = Rc::clone(worker);
     let state = Rc::clone(cards);
@@ -3631,6 +3697,106 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
                 mark_profile_custom(&window, &profile_settings);
             }
         }
+    });
+
+    let power_window = window.as_weak();
+    let power_cards = Rc::clone(cards);
+    let power_settings = Rc::clone(settings);
+    let power_worker = Rc::clone(worker);
+    let power_state = Rc::clone(flyout_state);
+    window.on_input_selected(move |index, value| {
+        let Some(window) = power_window.upgrade() else {
+            return;
+        };
+        if !features::is_enabled(&power_settings.borrow().config, Feature::InputPower) {
+            return;
+        }
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let pending = {
+            let cards = power_cards.borrow();
+            let Some(card) = cards.data.get(index) else {
+                return;
+            };
+            let value = vcp_value(value);
+            if card.input == Some(value) || !card.inputs.iter().any(|input| input.value == value) {
+                return;
+            }
+            PendingInputPower::Input {
+                id: card.id.clone(),
+                value,
+            }
+        };
+        request_input_power(
+            &window,
+            pending,
+            &power_state,
+            &power_settings,
+            &power_cards,
+            &power_worker,
+        );
+    });
+
+    let power_window = window.as_weak();
+    let power_cards = Rc::clone(cards);
+    let power_settings = Rc::clone(settings);
+    let power_worker = Rc::clone(worker);
+    let power_state = Rc::clone(flyout_state);
+    window.on_power_off_clicked(move |index| {
+        let Some(window) = power_window.upgrade() else {
+            return;
+        };
+        if !features::is_enabled(&power_settings.borrow().config, Feature::InputPower) {
+            return;
+        }
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let pending = {
+            let cards = power_cards.borrow();
+            let Some(card) = cards.data.get(index) else {
+                return;
+            };
+            if !card.can_power_off {
+                return;
+            }
+            PendingInputPower::Power {
+                id: card.id.clone(),
+            }
+        };
+        request_input_power(
+            &window,
+            pending,
+            &power_state,
+            &power_settings,
+            &power_cards,
+            &power_worker,
+        );
+    });
+
+    let confirm_settings = Rc::clone(settings);
+    let confirm_cards = Rc::clone(cards);
+    let confirm_worker = Rc::clone(worker);
+    let confirm_state = Rc::clone(flyout_state);
+    window.on_confirm_accepted(move |dont_ask| {
+        let Some(pending) = confirm_state.pending_input_power.borrow_mut().take() else {
+            return;
+        };
+        if !features::is_enabled(&confirm_settings.borrow().config, Feature::InputPower) {
+            return;
+        }
+        if dont_ask {
+            let mut settings = confirm_settings.borrow_mut();
+            pending.kind().remember(&mut settings.config.input_power);
+            settings.save_now();
+        }
+        perform_input_power(&pending, &confirm_cards, &confirm_worker);
+    });
+
+    let confirm_state = Rc::clone(flyout_state);
+    window.on_confirm_cancelled(move || {
+        confirm_state.pending_input_power.borrow_mut().take();
     });
 
     let state = Rc::clone(cards);
@@ -4152,6 +4318,60 @@ fn gain_code(channel: i32) -> Option<VcpCode> {
     }
 }
 
+/// Ask before an input switch or power off, or run it straight away.
+///
+/// The confirm is shown inside the flyout. "Don't ask again" is handled when
+/// the user accepts; hotkeys call [`input_power`] directly and never come here.
+fn request_input_power(
+    window: &Flyout,
+    pending: PendingInputPower,
+    state: &FlyoutState,
+    settings: &RefCell<Settings>,
+    cards: &RefCell<Cards>,
+    worker: &WorkerHandle,
+) {
+    let kind = pending.kind();
+    if !kind.needs_confirm(&settings.borrow().config.input_power) {
+        perform_input_power(&pending, cards, worker);
+        return;
+    }
+
+    let text = {
+        let cards = cards.borrow();
+        pending.confirm_text(&cards)
+    };
+    let Some(text) = text else {
+        return;
+    };
+
+    *state.pending_input_power.borrow_mut() = Some(pending);
+    window.set_confirm_panel(kind.panel());
+    window.set_confirm_text(text.into());
+    window.set_confirm_action(kind.action().into());
+    window.set_confirm_dont_ask(false);
+}
+
+/// Send the queued input switch or power off to the worker.
+fn perform_input_power(pending: &PendingInputPower, cards: &RefCell<Cards>, worker: &WorkerHandle) {
+    let result = {
+        let cards = cards.borrow();
+        match pending {
+            PendingInputPower::Input { id, value } => {
+                input_power::set_input(worker, &cards.states, id, *value)
+            }
+            PendingInputPower::Power { id } => input_power::power_off(worker, &cards.states, id),
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("lumenix: cannot change the monitor's input or power: {error}");
+    }
+}
+
+/// Show or hide the input selector and power button with the feature switch.
+fn sync_input_power(window: &Flyout, settings: &Settings) {
+    window.set_input_power_enabled(features::is_enabled(&settings.config, Feature::InputPower));
+}
+
 /// Convert a Slint integer to a row index. Negative values have no row.
 fn usize_index(index: i32) -> Option<usize> {
     usize::try_from(index).ok()
@@ -4275,6 +4495,7 @@ fn set_card_value(card: &mut Card, code: VcpCode, value: u16) {
         vcp::RED_GAIN => set_gain_current(card, 0, value),
         vcp::GREEN_GAIN => set_gain_current(card, 1, value),
         vcp::BLUE_GAIN => set_gain_current(card, 2, value),
+        vcp::INPUT_SOURCE => card.input = Some(value),
         _ => {}
     }
 }
@@ -4934,6 +5155,33 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
                 apply_profile_value(&profile, context);
             }
         }
+        HotkeyAction::PowerOffAll => {
+            if !features::is_enabled(&context.settings.borrow().config, Feature::InputPower) {
+                return;
+            }
+            let result = {
+                let cards = context.cards.borrow();
+                input_power::power_off_all(context.worker, &cards.states)
+            };
+            if let Err(error) = result {
+                eprintln!("lumenix: cannot turn off the screens: {error}");
+            }
+        }
+        HotkeyAction::NextInput => {
+            if !features::is_enabled(&context.settings.borrow().config, Feature::InputPower) {
+                return;
+            }
+            let Some(id) = osd::monitor_at_cursor_id() else {
+                return;
+            };
+            let result = {
+                let cards = context.cards.borrow();
+                input_power::next_input(context.worker, &cards.states, &id)
+            };
+            if let Err(error) = result {
+                eprintln!("lumenix: cannot switch the input under the mouse: {error}");
+            }
+        }
     }
 }
 
@@ -5129,6 +5377,25 @@ fn card_data(card: &Card, error: &str) -> CardData {
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or(-1);
     let has_colour = card.contrast.is_some() || !card.presets.is_empty() || card.gains.is_some();
+    let input_names = card
+        .inputs
+        .iter()
+        .map(|input| SharedString::from(input.name.as_str()))
+        .collect::<Vec<_>>();
+    let input_values = card
+        .inputs
+        .iter()
+        .map(|input| i32::from(input.value))
+        .collect::<Vec<_>>();
+    let input_index = card
+        .input
+        .and_then(|value| card.inputs.iter().position(|input| input.value == value))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1);
+    let input_name = card
+        .input
+        .map(crate::monitors::inputs::name)
+        .unwrap_or_default();
 
     CardData {
         name: card.name.as_str().into(),
@@ -5146,6 +5413,11 @@ fn card_data(card: &Card, error: &str) -> CardData {
         green: i32::from(green),
         blue: i32::from(blue),
         gain_max: i32::from(gain_max),
+        input_names: ModelRc::from(Rc::new(VecModel::from(input_names))),
+        input_values: ModelRc::from(Rc::new(VecModel::from(input_values))),
+        input_index,
+        input_name: input_name.into(),
+        has_power: card.can_power_off,
         error: error.into(),
     }
 }
@@ -5175,7 +5447,7 @@ mod tests {
 
     use super::*;
     use crate::config::MonitorValues;
-    use crate::controls::Preset;
+    use crate::controls::{InputSource, Preset};
     use crate::monitors::caps::{self, Capabilities};
     use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
 
@@ -5217,6 +5489,18 @@ mod tests {
             preset: Some(0x05),
             gains: Some([value(50, 100), value(51, 100), value(52, 100)]),
             gains_enabled: false,
+            inputs: vec![
+                InputSource {
+                    value: 0x01,
+                    name: "VGA-1".into(),
+                },
+                InputSource {
+                    value: 0x11,
+                    name: "HDMI-1".into(),
+                },
+            ],
+            input: Some(0x11),
+            can_power_off: true,
         }
     }
 
@@ -5231,6 +5515,9 @@ mod tests {
             preset: None,
             gains: None,
             gains_enabled: false,
+            inputs: Vec::new(),
+            input: None,
+            can_power_off: false,
         }
     }
 
@@ -5349,6 +5636,19 @@ mod tests {
             .collect()
     }
 
+    fn input_names(data: &CardData) -> Vec<String> {
+        (0..data.input_names.row_count())
+            .filter_map(|index| data.input_names.row_data(index))
+            .map(|name| name.to_string())
+            .collect()
+    }
+
+    fn input_values(data: &CardData) -> Vec<i32> {
+        (0..data.input_values.row_count())
+            .filter_map(|index| data.input_values.row_data(index))
+            .collect()
+    }
+
     #[test]
     fn card_data_maps_brightness_contrast_presets_and_gains() {
         let data = card_data(&msi_card(), "");
@@ -5368,6 +5668,11 @@ mod tests {
             (data.red, data.green, data.blue, data.gain_max),
             (50, 51, 52, 100)
         );
+        assert_eq!(input_names(&data), ["VGA-1", "HDMI-1"]);
+        assert_eq!(input_values(&data), [0x01, 0x11]);
+        assert_eq!(data.input_index, 1);
+        assert_eq!(data.input_name.as_str(), "HDMI-1");
+        assert!(data.has_power);
         assert_eq!(data.error.as_str(), "");
     }
 
@@ -5403,6 +5708,11 @@ mod tests {
             (data.red, data.green, data.blue, data.gain_max),
             (0, 0, 0, 0)
         );
+        assert!(input_names(&data).is_empty());
+        assert!(input_values(&data).is_empty());
+        assert_eq!(data.input_index, -1);
+        assert_eq!(data.input_name.as_str(), "");
+        assert!(!data.has_power);
     }
 
     #[test]
@@ -5570,8 +5880,15 @@ mod tests {
 
     #[test]
     fn the_default_hotkeys_parse_and_errors_are_kept_per_row() {
-        for action in HotkeyAction::ALL {
+        for action in [
+            HotkeyAction::BrightnessUp,
+            HotkeyAction::BrightnessDown,
+            HotkeyAction::NextProfile,
+        ] {
             assert!(default_chord(action).is_some(), "{action:?}");
+        }
+        for action in [HotkeyAction::PowerOffAll, HotkeyAction::NextInput] {
+            assert_eq!(default_chord(action), None, "{action:?}");
         }
 
         let state = SettingsState::default();
@@ -5585,6 +5902,8 @@ mod tests {
             assert!(errors[0].is_none());
             assert_eq!(errors[1].as_deref(), Some("Another app uses it"));
             assert!(errors[2].is_none());
+            assert!(errors[3].is_none());
+            assert!(errors[4].is_none());
         }
 
         set_hotkey_error(&state, HotkeyAction::BrightnessDown, None);

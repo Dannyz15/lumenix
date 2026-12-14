@@ -11,11 +11,70 @@
 //! VCP `0x04` (factory reset) is refused by [`check_write`] before anything is
 //! sent.
 
+use crate::config::InputPowerConfig;
 use crate::monitors::{
     Error, MonitorId, Result, check_write, inputs,
     vcp::{self, POWER_MODE},
 };
 use crate::worker::{Command, MonitorState, WorkerHandle};
+
+/// The two actions that ask once before their first use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmKind {
+    /// Switching a monitor to another input.
+    Input,
+    /// Turning a monitor off.
+    Power,
+}
+
+impl ConfirmKind {
+    /// Whether this action still needs the safety confirm.
+    ///
+    /// "Don't ask again" turns the matching flag on, so the question is asked
+    /// only until the user answers it once for that action.
+    pub const fn needs_confirm(self, config: &InputPowerConfig) -> bool {
+        match self {
+            Self::Input => !config.skip_input_confirm,
+            Self::Power => !config.skip_power_confirm,
+        }
+    }
+
+    /// Remember "Don't ask again" for this action.
+    pub const fn remember(self, config: &mut InputPowerConfig) {
+        match self {
+            Self::Input => config.skip_input_confirm = true,
+            Self::Power => config.skip_power_confirm = true,
+        }
+    }
+
+    /// The flyout panel value: 0 is closed, 1 input and 2 power.
+    pub const fn panel(self) -> i32 {
+        match self {
+            Self::Input => 1,
+            Self::Power => 2,
+        }
+    }
+
+    /// The primary button in the confirm panel.
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Input => "Switch",
+            Self::Power => "Turn off",
+        }
+    }
+}
+
+/// The input confirm shown before the first switch.
+pub fn input_confirm_text(monitor: &str, input: &str) -> String {
+    format!(
+        "{monitor} will show {input}. To come back, use the monitor's own buttons or switch back here."
+    )
+}
+
+/// The power confirm shown before the first turn-off.
+pub fn power_confirm_text(monitor: &str) -> String {
+    format!("{monitor} will turn off. Move the mouse or press a key to wake it.")
+}
 
 /// Switch a monitor to one of the input values its capabilities list.
 pub fn set_input(
@@ -400,5 +459,48 @@ mod tests {
         );
         assert!(fake.writes().is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn confirm_is_asked_until_the_user_remembers() {
+        let mut config = InputPowerConfig::default();
+
+        assert!(ConfirmKind::Input.needs_confirm(&config));
+        assert!(ConfirmKind::Power.needs_confirm(&config));
+
+        ConfirmKind::Input.remember(&mut config);
+        assert!(
+            !ConfirmKind::Input.needs_confirm(&config),
+            "the input answer is remembered"
+        );
+        assert!(
+            ConfirmKind::Power.needs_confirm(&config),
+            "remembering input must not skip the power confirm"
+        );
+
+        ConfirmKind::Power.remember(&mut config);
+        assert!(!ConfirmKind::Power.needs_confirm(&config));
+        assert!(config.skip_input_confirm);
+        assert!(config.skip_power_confirm);
+    }
+
+    #[test]
+    fn confirm_kinds_drive_the_flyout_panel() {
+        assert_eq!(ConfirmKind::Input.panel(), 1);
+        assert_eq!(ConfirmKind::Power.panel(), 2);
+        assert_eq!(ConfirmKind::Input.action(), "Switch");
+        assert_eq!(ConfirmKind::Power.action(), "Turn off");
+    }
+
+    #[test]
+    fn confirm_text_names_the_monitor_and_the_change() {
+        assert_eq!(
+            input_confirm_text("MSI PRO MP251", "HDMI-1"),
+            "MSI PRO MP251 will show HDMI-1. To come back, use the monitor's own buttons or switch back here."
+        );
+        assert_eq!(
+            power_confirm_text("MSI PRO MP251"),
+            "MSI PRO MP251 will turn off. Move the mouse or press a key to wake it."
+        );
     }
 }

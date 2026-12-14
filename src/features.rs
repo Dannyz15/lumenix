@@ -208,6 +208,7 @@ impl Feature {
                 | Self::TrayScroll
                 | Self::IdleDimming
                 | Self::PerAppProfiles
+                | Self::InputPower
         )
     }
 
@@ -435,6 +436,7 @@ mod tests {
                     | Feature::TrayScroll
                     | Feature::IdleDimming
                     | Feature::PerAppProfiles
+                    | Feature::InputPower
             );
             assert_eq!(
                 feature.available(),
