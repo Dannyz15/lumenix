@@ -9,6 +9,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
 - **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards start using it in a later update.
 
+### Improved
+
+- **Auto-detect:** Lumenix checks which brightness, colour, input and power controls each monitor model really supports, without changing anything on screen, and remembers the result so later starts skip the check. Controls that don't answer are hidden.
+
 ## [0.3.0] - 2026-12-14
 
 ### New

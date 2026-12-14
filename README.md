@@ -178,6 +178,12 @@ The **Turn off all screens** and **Next input (screen under the mouse)** hotkeys
 
 After Lumenix turns a screen off, the next mouse move or key press sends DPM on (`0xD6` = `01`) back to exactly the screens it turned off. The click or hotkey that turned them off does not count, and a screen that was already woken some other way simply gets a harmless **on**. This only happens on screens whose capabilities list the power mode control.
 
+### Auto-detect
+
+Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast and colour preset are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power and display mode (`0x60`, `0xD6`, `0xDC`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully.
+
+The result is cached per monitor model in `%APPDATA%\Lumenix\config.toml` under `[probe.<model>]`, with the working codes, the probe date and the probe version, so later starts don't probe that model again. Controls that fail the check are hidden.
+
 ### Monitor quirks
 
 Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). The monitor cards start using the database in a later update.
