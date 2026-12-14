@@ -25,7 +25,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
 - **Idle dimming** *(next version)*: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
 - **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
-- **Input & power** *(next version)*: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys.
+- **Input & power** *(next version)*: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
 - **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -176,6 +176,8 @@ skip_power_confirm = false
 ```
 
 The **Turn off all screens** and **Next input (screen under the mouse)** hotkeys do not ask, because you set them up on purpose. **Next input** uses the screen that contains the mouse pointer. Both use the same DDC/CI checks as the buttons: only values the monitor lists are written, and factory reset is never sent.
+
+After Lumenix turns a screen off, the next mouse move or key press sends DPM on (`0xD6` = `01`) back to exactly the screens it turned off. The click or hotkey that turned them off does not count, and a screen that was already woken some other way simply gets a harmless **on**. This only happens on screens whose capabilities list the power mode control.
 
 ### Feature switches
 

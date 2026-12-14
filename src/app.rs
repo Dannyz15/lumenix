@@ -27,7 +27,7 @@ use crate::controls::{self, Card};
 use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
-use crate::input_power::{self, ConfirmKind};
+use crate::input_power::{self, ConfirmKind, WakeOnInput};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::osd::{self, Osd, OsdSource};
@@ -324,8 +324,10 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let osd = Rc::clone(&osd);
         let system_events = Rc::clone(&system_events);
         let restore = Rc::clone(&restore);
+        let flyout_state = Rc::clone(&state);
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings, &restore, &osd);
+            poll_wake(&flyout_state.wake, &cards, &worker);
             poll_system_events(&system_events, &restore, &settings, &worker);
             settings.borrow_mut().save_when_due();
             poll_idle(&worker, &model, &cards, &settings, &auto, &idle);
@@ -556,7 +558,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         &auto,
                     );
                 }
-                apply_hotkey(
+                let turned_off = apply_hotkey(
                     action,
                     &ApplyContext {
                         window: &window,
@@ -569,6 +571,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         osd: &osd,
                     },
                 );
+                remember_turned_off(&state.wake, turned_off);
             }
 
             // A scroll over the tray icon is a manual change, like a hotkey.
@@ -653,6 +656,8 @@ struct FlyoutState {
     native: Cell<Option<isize>>,
     /// An input switch or power off waiting for the one-time confirm.
     pending_input_power: RefCell<Option<PendingInputPower>>,
+    /// Monitors turned off by Lumenix, waiting for input to wake them.
+    wake: RefCell<WakeOnInput>,
 }
 
 /// An input switch or power off the flyout is about to make.
@@ -4037,7 +4042,12 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
             pending.kind().remember(&mut settings.config.input_power);
             settings.save_now();
         }
-        perform_input_power(&pending, &confirm_cards, &confirm_worker);
+        perform_input_power(
+            &pending,
+            &confirm_cards,
+            &confirm_worker,
+            &confirm_state.wake,
+        );
     });
 
     let confirm_state = Rc::clone(flyout_state);
@@ -4603,7 +4613,7 @@ fn request_input_power(
 ) {
     let kind = pending.kind();
     if !kind.needs_confirm(&settings.borrow().config.input_power) {
-        perform_input_power(&pending, cards, worker);
+        perform_input_power(&pending, cards, worker, &state.wake);
         return;
     }
 
@@ -4623,18 +4633,58 @@ fn request_input_power(
 }
 
 /// Send the queued input switch or power off to the worker.
-fn perform_input_power(pending: &PendingInputPower, cards: &RefCell<Cards>, worker: &WorkerHandle) {
+fn perform_input_power(
+    pending: &PendingInputPower,
+    cards: &RefCell<Cards>,
+    worker: &WorkerHandle,
+    wake: &RefCell<WakeOnInput>,
+) {
     let result = {
         let cards = cards.borrow();
         match pending {
             PendingInputPower::Input { id, value } => {
-                input_power::set_input(worker, &cards.states, id, *value)
+                input_power::set_input(worker, &cards.states, id, *value).map(|()| Vec::new())
             }
-            PendingInputPower::Power { id } => input_power::power_off(worker, &cards.states, id),
+            PendingInputPower::Power { id } => {
+                input_power::power_off(worker, &cards.states, id).map(|id| vec![id])
+            }
         }
     };
-    if let Err(error) = result {
-        eprintln!("lumenix: cannot change the monitor's input or power: {error}");
+    match result {
+        Ok(turned_off) => remember_turned_off(wake, turned_off),
+        Err(error) => eprintln!("lumenix: cannot change the monitor's input or power: {error}"),
+    }
+}
+
+/// Remember monitors just turned off, so input can wake them.
+fn remember_turned_off(wake: &RefCell<WakeOnInput>, monitors: Vec<MonitorId>) {
+    if monitors.is_empty() {
+        return;
+    }
+    let Some((_, now)) = idle::input_ticks() else {
+        return;
+    };
+    wake.borrow_mut().remember(monitors, now);
+}
+
+/// Send DPM on to the screens turned off, once the user comes back.
+fn poll_wake(wake: &RefCell<WakeOnInput>, cards: &RefCell<Cards>, worker: &WorkerHandle) {
+    if wake.borrow().is_empty() {
+        return;
+    }
+    let Some((last_input, now)) = idle::input_ticks() else {
+        return;
+    };
+    let monitors = wake.borrow_mut().due(last_input, now);
+    if monitors.is_empty() {
+        return;
+    }
+
+    let cards = cards.borrow();
+    for id in monitors {
+        if let Err(error) = input_power::wake(worker, &cards.states, &id) {
+            eprintln!("lumenix: cannot wake the monitor: {error}");
+        }
     }
 }
 
@@ -5387,7 +5437,10 @@ fn poll_system_events(
 }
 
 /// Run one global hotkey action, whether the flyout is shown or hidden.
-fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
+///
+/// Returns the monitors it turned off, so the caller can remember them for
+/// waking on the next input.
+fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) -> Vec<MonitorId> {
     match action {
         HotkeyAction::BrightnessUp => {
             let changes = step_all_brightness(
@@ -5400,6 +5453,7 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
             );
             show_osd(context.osd, OsdSource::Hotkey, &changes);
             mark_profile_custom(context.window, context.settings);
+            Vec::new()
         }
         HotkeyAction::BrightnessDown => {
             let changes = step_all_brightness(
@@ -5412,6 +5466,7 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
             );
             show_osd(context.osd, OsdSource::Hotkey, &changes);
             mark_profile_custom(context.window, context.settings);
+            Vec::new()
         }
         HotkeyAction::NextProfile => {
             let next = {
@@ -5425,25 +5480,30 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
             if let Some(profile) = next {
                 apply_profile_value(&profile, context);
             }
+            Vec::new()
         }
         HotkeyAction::PowerOffAll => {
             if !features::is_enabled(&context.settings.borrow().config, Feature::InputPower) {
-                return;
+                return Vec::new();
             }
             let result = {
                 let cards = context.cards.borrow();
                 input_power::power_off_all(context.worker, &cards.states)
             };
-            if let Err(error) = result {
-                eprintln!("lumenix: cannot turn off the screens: {error}");
+            match result {
+                Ok(turned_off) => turned_off,
+                Err(error) => {
+                    eprintln!("lumenix: cannot turn off the screens: {error}");
+                    Vec::new()
+                }
             }
         }
         HotkeyAction::NextInput => {
             if !features::is_enabled(&context.settings.borrow().config, Feature::InputPower) {
-                return;
+                return Vec::new();
             }
             let Some(id) = osd::monitor_at_cursor_id() else {
-                return;
+                return Vec::new();
             };
             let result = {
                 let cards = context.cards.borrow();
@@ -5452,6 +5512,7 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) {
             if let Err(error) = result {
                 eprintln!("lumenix: cannot switch the input under the mouse: {error}");
             }
+            Vec::new()
         }
     }
 }
