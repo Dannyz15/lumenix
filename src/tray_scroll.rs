@@ -381,6 +381,7 @@ mod tests {
                 MonitorState {
                     info,
                     brightness,
+                    caps_text: None,
                     caps: None,
                     values: BTreeMap::new(),
                 }

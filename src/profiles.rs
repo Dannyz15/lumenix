@@ -360,6 +360,7 @@ mod tests {
         MonitorState {
             info: FakeMonitor::msi_mp251().info,
             brightness: Some(value(50, 100)),
+            caps_text: Some(crate::monitors::fake::MSI_MP251_CAPS.into()),
             caps: Some(msi_caps()),
             values: BTreeMap::from([
                 (vcp::CONTRAST, value(70, 100)),
@@ -375,6 +376,7 @@ mod tests {
         MonitorState {
             info: FakeMonitor::laptop_panel().info,
             brightness: Some(value(80, 100)),
+            caps_text: None,
             caps: None,
             values: BTreeMap::new(),
         }

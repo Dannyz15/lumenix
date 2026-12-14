@@ -655,6 +655,7 @@ mod tests {
         Ok(MonitorState {
             info,
             brightness,
+            caps_text: None,
             caps,
             values,
         })
@@ -891,6 +892,7 @@ mod tests {
         let state = MonitorState {
             info: FakeMonitor::msi_mp251().info,
             brightness: None,
+            caps_text: None,
             caps: Some(msi_caps()),
             values: BTreeMap::new(),
         };

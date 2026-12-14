@@ -366,6 +366,7 @@ mod tests {
         MonitorState {
             info: FakeMonitor::msi_mp251().info,
             brightness: None,
+            caps_text: None,
             caps,
             values,
         }
@@ -379,6 +380,7 @@ mod tests {
         MonitorState {
             info: FakeMonitor::laptop_panel().info,
             brightness: Some(value(80, 100)),
+            caps_text: None,
             caps: None,
             values: BTreeMap::new(),
         }

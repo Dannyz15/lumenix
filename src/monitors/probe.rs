@@ -374,6 +374,15 @@ pub fn model_key(id: &MonitorId, caps: Option<&str>) -> String {
     id.0.trim().to_owned()
 }
 
+/// EDID manufacturer and product code from a monitor ID, when the ID carries
+/// them (for example `DISPLAY\CND60D2\...` gives `CND` and `0x60D2`).
+pub fn edid_from_id(id: &MonitorId) -> Option<super::quirks::EdidId> {
+    let key = edid_key(&id.0)?;
+    let manufacturer = key.get(..3)?;
+    let product = u16::from_str_radix(key.get(3..)?, 16).ok()?;
+    Some(super::quirks::EdidId::new(manufacturer, product))
+}
+
 fn edid_key(id: &str) -> Option<String> {
     let parts: Vec<&str> = id
         .split(['\\', '#', '/'])

@@ -41,8 +41,9 @@ cargo-packager-updater = { version = "0.2.3", default-features = false, features
 # per-monitor DPI query and placement for the on-screen popup, the per-user
 # registry for the tray theme and "Start with Windows", the Windows location
 # API used by sunrise/sunset mode, the foreground watcher for per-app profiles
-# (SetWinEventHook), and `GetLastInputInfo` for idle dimming (a timestamp
-# only, never the input itself).
+# (SetWinEventHook), `GetLastInputInfo` for idle dimming (a timestamp only,
+# never the input itself), and the clipboard memory for "Copy" on monitor
+# reports.
 # Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -65,7 +66,9 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Display",
     "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

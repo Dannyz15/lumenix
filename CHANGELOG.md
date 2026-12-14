@@ -9,6 +9,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
 - **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards start using it in a later update.
 - **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits or a previous run crashed.
+- **Monitors page and monitor reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** pre-fills a GitHub issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
 
 ### Improved
 

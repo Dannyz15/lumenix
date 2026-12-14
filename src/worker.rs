@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use crate::monitors::{
     Backend, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
     caps::{self, Capabilities},
+    probe::{self, ProbeResult},
     vcp,
 };
 
@@ -43,6 +44,8 @@ pub enum Command {
     },
     /// Set the brightness (also on backends without VCP, such as laptop panels).
     SetBrightness { id: MonitorId, value: u16 },
+    /// Probe one monitor again, always talking to it, and report the result.
+    Probe { id: MonitorId },
     /// Write whatever is still queued, then exit the worker thread.
     Shutdown,
 }
@@ -64,6 +67,14 @@ pub enum Event {
         code: VcpCode,
         error: Error,
     },
+    /// Answer to [`Command::Probe`]: the fresh probe result and raw caps.
+    Probed {
+        id: MonitorId,
+        result: ProbeResult,
+        caps: Option<String>,
+    },
+    /// A [`Command::Probe`] failed before a result could be made.
+    ProbeError { id: MonitorId, error: Error },
 }
 
 /// A monitor as listed in [`Event::Monitors`].
@@ -72,6 +83,8 @@ pub struct MonitorState {
     pub info: MonitorInfo,
     /// The brightness, when the monitor reports one.
     pub brightness: Option<VcpValue>,
+    /// The raw capabilities string as the monitor reported it, when any.
+    pub caps_text: Option<String>,
     /// The monitor's parsed capabilities, when it reports any.
     pub caps: Option<Capabilities>,
     /// Current values of the card controls the capabilities list:
@@ -239,6 +252,7 @@ impl Worker {
                     value,
                 },
             ),
+            Command::Probe { id } => self.probe(&id),
             Command::Shutdown => self.running = false,
         }
     }
@@ -258,11 +272,13 @@ impl Worker {
                     slot.insert(index);
                     let brightness =
                         call_with_retry(backend.as_mut(), |b| b.get_brightness(&info.id)).ok();
-                    let caps = read_caps(backend.as_mut(), &info.id);
+                    let caps_text = read_caps_text(backend.as_mut(), &info.id);
+                    let caps = caps_text.as_deref().and_then(|text| caps::parse(text).ok());
                     let values = read_card_values(backend.as_mut(), &info.id, caps.as_ref());
                     monitors.push(MonitorState {
                         info,
                         brightness,
+                        caps_text,
                         caps,
                         values,
                     });
@@ -304,6 +320,26 @@ impl Worker {
             WriteKind::Vcp => self.with_backend(&id, |backend| backend.get_vcp(&id, code)),
         });
         self.report(id, code, read_back);
+    }
+
+    /// Probe one monitor again on the worker thread and report the result.
+    fn probe(&mut self, id: &MonitorId) {
+        let outcome = self.with_backend(id, |backend| {
+            let caps = backend.capabilities(id).ok().flatten();
+            let result = probe::probe(backend, id, caps.as_deref());
+            Ok((result, caps))
+        });
+        match outcome {
+            Ok((result, caps)) => self.emit(Event::Probed {
+                id: id.clone(),
+                result,
+                caps,
+            }),
+            Err(error) => self.emit(Event::ProbeError {
+                id: id.clone(),
+                error,
+            }),
+        }
     }
 
     /// Run `call` on the backend that controls monitor `id`, retrying once when
@@ -350,13 +386,12 @@ fn call_with_retry<T>(
     }
 }
 
-/// Read and parse a monitor's capabilities. A backend without them (a laptop
-/// panel) or a string that doesn't parse both mean no capabilities.
-fn read_caps(backend: &mut dyn Backend, id: &MonitorId) -> Option<Capabilities> {
-    let text = call_with_retry(backend, |b| b.capabilities(id))
+/// Read a monitor's raw capabilities string. A backend without them (a laptop
+/// panel) or one that can't be read has no capabilities string.
+fn read_caps_text(backend: &mut dyn Backend, id: &MonitorId) -> Option<String> {
+    call_with_retry(backend, |b| b.capabilities(id))
         .ok()
-        .flatten()?;
-    caps::parse(&text).ok()
+        .flatten()
 }
 
 /// Read the card controls the monitor's capabilities list. A failed read is
@@ -652,6 +687,7 @@ mod tests {
         MonitorState {
             info: msi(),
             brightness: Some(brightness(50)),
+            caps_text: Some(crate::monitors::fake::MSI_MP251_CAPS.into()),
             caps: Some(msi_caps()),
             values: msi_values(),
         }
@@ -661,6 +697,7 @@ mod tests {
         MonitorState {
             info: laptop(),
             brightness: Some(brightness(80)),
+            caps_text: None,
             caps: None,
             values: BTreeMap::new(),
         }
@@ -1174,6 +1211,51 @@ mod tests {
                 (msi_id(), vcp::BRIGHTNESS, 20)
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn probe_command_reports_a_fresh_result_and_caps() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let id = msi_id();
+
+        handle.send(Command::Probe { id: id.clone() })?;
+
+        let event = next_event(&handle)?;
+        let Event::Probed {
+            id: event_id,
+            result,
+            caps,
+        } = event
+        else {
+            return Err(format!("expected a probe result, got {event:?}").into());
+        };
+        assert_eq!(event_id, id);
+        assert_eq!(caps.as_deref(), Some(crate::monitors::fake::MSI_MP251_CAPS));
+        assert!(result.supports(vcp::BRIGHTNESS));
+        assert!(result.supports(vcp::CONTRAST));
+        assert!(!fake.lock()?.writes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn probe_command_reports_an_unknown_monitor() -> TestResult {
+        let (handle, _fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        let id = MonitorId(r"DISPLAY\GONE\FAKE".into());
+
+        handle.send(Command::Probe { id: id.clone() })?;
+
+        match next_event(&handle)? {
+            Event::ProbeError {
+                id: event_id,
+                error,
+            } => {
+                assert_eq!(event_id, id);
+                assert_eq!(error, Error::NotFound(id));
+            }
+            other => return Err(format!("expected a probe error, got {other:?}").into()),
+        }
         Ok(())
     }
 
