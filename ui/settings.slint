@@ -167,6 +167,9 @@ export component SettingsWindow inherits Window {
     in-out property <int> tray-scroll-target: 0;
     // 0 = 5 %, 1 = 10 % per wheel notch.
     in-out property <int> tray-scroll-step: 0;
+    // Idle dimming: the wait of 1-60 minutes and the level of 0-100 %.
+    in-out property <int> idle-minutes: 5;
+    in-out property <int> idle-level: 10;
 
     // 0 = General, 1 = Hotkeys, 2 = Profiles, 3 = Auto brightness,
     // 4 = Features, 5 = About.
@@ -212,6 +215,8 @@ export component SettingsWindow inherits Window {
     callback feature-toggled(key: string, checked: bool);
     callback tray-scroll-target-selected(target: int);
     callback tray-scroll-step-selected(step: int);
+    callback idle-minutes-changed(minutes: int);
+    callback idle-level-changed(level: int);
 
     focus-scope := FocusScope {
         init => { self.focus(); }
@@ -471,6 +476,8 @@ export component SettingsWindow inherits Window {
                             app-features: root.app-features;
                             tray-scroll-target <=> root.tray-scroll-target;
                             tray-scroll-step <=> root.tray-scroll-step;
+                            idle-minutes <=> root.idle-minutes;
+                            idle-level <=> root.idle-level;
 
                             feature-toggled(key, checked) => {
                                 root.feature-toggled(key, checked);
@@ -480,6 +487,12 @@ export component SettingsWindow inherits Window {
                             }
                             tray-scroll-step-selected(step) => {
                                 root.tray-scroll-step-selected(step);
+                            }
+                            idle-minutes-changed(minutes) => {
+                                root.idle-minutes-changed(minutes);
+                            }
+                            idle-level-changed(level) => {
+                                root.idle-level-changed(level);
                             }
                         }
 

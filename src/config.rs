@@ -18,6 +18,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::features::FeatureFlags;
+use crate::idle::IdleConfig;
 use crate::linked::LinkedConfig;
 use crate::monitors::{MonitorId, VcpCode, vcp};
 use crate::profiles::Profile;
@@ -121,6 +122,9 @@ pub struct Config {
     /// Target and step for a scroll over the tray icon.
     #[serde(default)]
     pub tray_scroll: TrayScrollConfig,
+    /// Idle dimming: the wait and the level.
+    #[serde(default)]
+    pub idle: IdleConfig,
 }
 
 fn default_version() -> u32 {
@@ -141,6 +145,7 @@ impl Default for Config {
             linked: LinkedConfig::default(),
             features: FeatureFlags::default(),
             tray_scroll: TrayScrollConfig::default(),
+            idle: IdleConfig::default(),
         }
     }
 }
@@ -720,6 +725,91 @@ step = 7
 
         assert_eq!(config.tray_scroll.target, ScrollTarget::Taskbar);
         assert_eq!(config.tray_scroll.step, ScrollStep::Five);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_defaults_are_five_minutes_and_ten_percent() {
+        let idle = Config::default().idle;
+
+        assert_eq!(idle, IdleConfig::default());
+        assert_eq!(idle.minutes, 5);
+        assert_eq!(idle.level, 10);
+    }
+
+    #[test]
+    fn idle_settings_round_trip_in_their_own_table() -> TestResult {
+        let dir = TempDir::new("idle")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.idle.minutes = 15;
+        config.idle.level = 25;
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[idle]"));
+        assert!(text.contains("minutes = 15"));
+        assert!(text.contains("level = 25"));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_idle_still_loads() -> TestResult {
+        let dir = TempDir::new("old-idle")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.idle, IdleConfig::default());
+        Ok(())
+    }
+
+    #[test]
+    fn idle_values_are_clamped_when_the_file_is_read() -> TestResult {
+        let dir = TempDir::new("idle-clamp")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[idle]
+minutes = 0
+level = 300
+"#,
+        )?;
+
+        let config = load_from(&path);
+        assert_eq!(config.idle.minutes, 1);
+        assert_eq!(config.idle.level, 100);
+
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[idle]
+minutes = 600
+level = 0
+"#,
+        )?;
+
+        let config = load_from(&path);
+        assert_eq!(config.idle.minutes, 60);
+        assert_eq!(config.idle.level, 0);
         Ok(())
     }
 

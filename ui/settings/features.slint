@@ -10,6 +10,7 @@ import {
     SectionHeader,
     SettingsCard,
     SettingsDivider,
+    ThemeSlider,
     ThemeSwitch,
 } from "components.slint";
 
@@ -174,6 +175,110 @@ component TrayScrollOptions inherits VerticalLayout {
     }
 }
 
+// A slider row for an idle dimming option, with its value on the right.
+component IdleOptionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> accessible-name;
+    in property <string> suffix;
+    in property <int> minimum;
+    in property <int> maximum;
+    in-out property <int> value;
+    callback changed(value: int);
+
+    height: max(58px, content.preferred-height);
+    background: transparent;
+
+    content := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 9px;
+
+        VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                color: Palette.foreground;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.description;
+                font-size: 11px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            slider := ThemeSlider {
+                minimum: root.minimum;
+                maximum: root.maximum;
+                step: 1;
+                value: root.value;
+                accessible-label-text: root.accessible-name;
+                changed(value) => { root.changed(round(value)); }
+            }
+
+            Text {
+                text: round(slider.shown-value()) + root.suffix;
+                width: 58px;
+                font-size: 12px;
+                color: Theme.secondary-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// The two choices under the Idle dimming switch.
+component IdleDimmingOptions inherits VerticalLayout {
+    in-out property <int> minutes: 5;
+    in-out property <int> level: 10;
+
+    callback minutes-changed(minutes: int);
+    callback level-changed(level: int);
+
+    IdleOptionRow {
+        title: "Idle dimming wait";
+        description: "Minutes without activity before the screens start to fade.";
+        accessible-name: "Idle dimming wait in minutes";
+        suffix: " min";
+        minimum: 1;
+        maximum: 60;
+        value: root.minutes;
+        changed(value) => {
+            root.minutes = value;
+            root.minutes-changed(value);
+        }
+    }
+
+    SettingsDivider { }
+
+    IdleOptionRow {
+        title: "Idle dimming level";
+        description: "How bright the screens stay while you are away.";
+        accessible-name: "Idle dimming level in percent";
+        suffix: " %";
+        minimum: 0;
+        maximum: 100;
+        value: root.level;
+        changed(value) => {
+            root.level = value;
+            root.level-changed(value);
+        }
+    }
+}
+
 export component FeaturesPage inherits VerticalLayout {
     in property <[FeatureData]> brightness-features: [];
     in property <[FeatureData]> automation-features: [];
@@ -183,10 +288,15 @@ export component FeaturesPage inherits VerticalLayout {
     in-out property <int> tray-scroll-target: 0;
     // 0 = 5 %, 1 = 10 % per wheel notch.
     in-out property <int> tray-scroll-step: 0;
+    // Idle dimming: the wait of 1-60 minutes and the level of 0-100 %.
+    in-out property <int> idle-minutes: 5;
+    in-out property <int> idle-level: 10;
 
     callback feature-toggled(key: string, checked: bool);
     callback tray-scroll-target-selected(target: int);
     callback tray-scroll-step-selected(step: int);
+    callback idle-minutes-changed(minutes: int);
+    callback idle-level-changed(level: int);
 
     vertical-stretch: 0;
     spacing: 18px;
@@ -222,6 +332,21 @@ export component FeaturesPage inherits VerticalLayout {
                 available: feature.available;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
+            }
+
+            // The options only make sense while the feature can be used, and
+            // sit directly under its switch.
+            if (feature.key == "idle_dimming" && feature.available) : SettingsDivider { }
+
+            if (feature.key == "idle_dimming" && feature.available) : IdleDimmingOptions {
+                minutes <=> root.idle-minutes;
+                level <=> root.idle-level;
+                minutes-changed(minutes) => {
+                    root.idle-minutes-changed(minutes);
+                }
+                level-changed(level) => {
+                    root.idle-level-changed(level);
+                }
             }
 
             if (index < root.automation-features.length - 1) : SettingsDivider { }

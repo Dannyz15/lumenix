@@ -39,8 +39,9 @@ cargo-packager-updater = { version = "0.2.3", default-features = false, features
 # Win32 bindings for the DDC/CI backend (dxva2 monitor configuration API and
 # display enumeration), the DWM and shell calls that style the flyout, the
 # per-monitor DPI query and placement for the on-screen popup, the per-user
-# registry for the tray theme and "Start with Windows", and the Windows
-# location API used by sunrise/sunset mode.
+# registry for the tray theme and "Start with Windows", the Windows
+# location API used by sunrise/sunset mode, and `GetLastInputInfo` for idle
+# dimming (a timestamp only, never the input itself).
 # Target-specific: other systems use the stub backend and a no-op window style.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -68,6 +69,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
