@@ -4,13 +4,20 @@
 //! control they don't implement, or don't answer it. The probe checks the safe
 //! controls for real:
 //!
-//! - Brightness `0x10`, contrast `0x12`, colour preset `0x14` and the RGB gains
-//!   `0x16`/`0x18`/`0x1A` are read, written back with the value just read, and
-//!   read again. They count as working only if all three calls succeed and the
-//!   value is unchanged, so the probe never changes anything visible.
+//! - Brightness `0x10`, contrast `0x12` and colour preset `0x14` are read,
+//!   written back with the value just read, and read again. They count as
+//!   working only if all three calls succeed and the value is unchanged, so
+//!   the probe never changes anything visible.
+//! - The RGB gains `0x16`/`0x18`/`0x1A` are only test-written when the current
+//!   colour preset is already Custom (`0x0B`) or the monitor has no `0x14`.
+//!   Writing a gain on many monitors switches the preset to Custom, so
+//!   otherwise the gains are read only and just need a successful read.
 //! - Input `0x60`, power mode `0xD6` and display mode `0xDC` are read only and
 //!   are never test-written.
 //! - Factory reset `0x04` is never read or written.
+//! - At the end a safety net re-reads every write-back code that was read at
+//!   the start and puts back any starting value that changed (colour preset
+//!   last, after gains).
 //!
 //! A monitor with no caps string, or one that doesn't parse, gets the safe
 //! fallback: read the common codes first, write back only the ones that read
@@ -20,19 +27,19 @@
 //! in the settings file (see [`crate::config::Config`]) so later starts don't
 //! probe the same model again. [`probe_again`] is the "Probe again" path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Backend, MonitorId, VcpCode, VcpValue, caps, check_write, vcp};
+use super::{Backend, Error, MonitorId, VcpCode, VcpValue, caps, check_write, vcp};
 use crate::config::Config;
 
 /// Version of the probe logic stored with cached results.
 ///
 /// Bump this when the decisions below change, so old cache entries are probed
 /// again on the next start.
-pub const PROBE_VERSION: u32 = 1;
+pub const PROBE_VERSION: u32 = 2;
 
 /// VCP codes that are checked by reading, writing the same value back, and
 /// reading again.
@@ -141,24 +148,31 @@ pub fn probe(backend: &mut dyn Backend, id: &MonitorId, caps: Option<&str>) -> P
     let plan = plan(caps);
     let mut working = BTreeSet::new();
 
-    if plan.fallback {
-        // Read every candidate before writing anything back, and only test the
-        // codes that answered the first read.
-        let readable: Vec<(VcpCode, VcpValue)> = plan
-            .write_back
-            .iter()
-            .filter_map(|&code| backend.get_vcp(id, code).ok().map(|value| (code, value)))
-            .collect();
-        for (code, before) in readable {
-            if write_back_unchanged(backend, id, code, before) {
-                working.insert(code);
+    // Read every write-back candidate once at the start. These values are
+    // both the baseline for the write-back tests and what the safety net puts
+    // back if anything changes during the probe.
+    let mut starting: Vec<(VcpCode, VcpValue)> = Vec::new();
+    let mut preset_unsupported = false;
+    for &code in &plan.write_back {
+        match backend.get_vcp(id, code) {
+            Ok(value) => starting.push((code, value)),
+            Err(Error::Unsupported(_)) if plan.fallback && code == vcp::COLOR_PRESET => {
+                preset_unsupported = true;
             }
+            Err(_) => {}
         }
-    } else {
-        for &code in &plan.write_back {
-            if write_back_works(backend, id, code) {
-                working.insert(code);
-            }
+    }
+
+    let gains_write_back = gains_can_write_back(&plan, &starting, preset_unsupported);
+    for &(code, before) in &starting {
+        if is_gain(code) && !gains_write_back {
+            // Writing a gain would switch a non-Custom preset to Custom, so
+            // the gains are probed read only and listed when they read.
+            working.insert(code);
+            continue;
+        }
+        if write_back_unchanged(backend, id, code, before) {
+            working.insert(code);
         }
     }
     for &code in &plan.read_only {
@@ -167,6 +181,8 @@ pub fn probe(backend: &mut dyn Backend, id: &MonitorId, caps: Option<&str>) -> P
         }
     }
 
+    restore_changed_values(backend, id, &starting);
+
     ProbeResult {
         working,
         probed_at: now_unix(),
@@ -174,18 +190,26 @@ pub fn probe(backend: &mut dyn Backend, id: &MonitorId, caps: Option<&str>) -> P
     }
 }
 
-/// Read, write the same value back and read again.
-fn write_back_works(backend: &mut dyn Backend, id: &MonitorId, code: VcpCode) -> bool {
-    // Belt and braces: only the documented safe codes are test-written, and
-    // factory reset is never touched.
-    if code == vcp::FACTORY_RESET || !WRITE_BACK_CODES.contains(&code) {
-        return false;
+/// Whether the RGB gains can be test-written without changing the preset.
+///
+/// They may be written back only when the monitor's current colour preset is
+/// already Custom (`0x0B`), or when it has no `0x14` control at all.
+fn gains_can_write_back(
+    plan: &ProbePlan,
+    starting: &[(VcpCode, VcpValue)],
+    preset_unsupported: bool,
+) -> bool {
+    if !plan.write_back.contains(&vcp::COLOR_PRESET) {
+        return true;
     }
+    if let Some((_, preset)) = starting.iter().find(|(code, _)| *code == vcp::COLOR_PRESET) {
+        return preset.current == vcp::PRESET_USER_1;
+    }
+    plan.fallback && preset_unsupported
+}
 
-    let Ok(before) = backend.get_vcp(id, code) else {
-        return false;
-    };
-    write_back_unchanged(backend, id, code, before)
+fn is_gain(code: VcpCode) -> bool {
+    matches!(code, vcp::RED_GAIN | vcp::GREEN_GAIN | vcp::BLUE_GAIN)
 }
 
 /// Write the value just read back, then read again and check it is unchanged.
@@ -222,6 +246,112 @@ fn read_works(backend: &mut dyn Backend, id: &MonitorId, code: VcpCode) -> bool 
         return false;
     }
     backend.get_vcp(id, code).is_ok()
+}
+
+/// Put back any write-back code whose value changed during the probe.
+///
+/// Colour preset is restored last, after the gains, because writing a gain can
+/// switch the monitor to Custom. Input, power, display mode and factory reset
+/// are never written.
+fn restore_changed_values(
+    backend: &mut dyn Backend,
+    id: &MonitorId,
+    starting: &[(VcpCode, VcpValue)],
+) {
+    let mut changed: BTreeMap<VcpCode, u16> = BTreeMap::new();
+    for &(code, start) in starting {
+        if !can_restore(code) {
+            continue;
+        }
+        if let Ok(current) = backend.get_vcp(id, code)
+            && current.current != start.current
+        {
+            changed.insert(code, current.current);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+
+    let mut attempted_restore = false;
+    for &code in WRITE_BACK_CODES
+        .iter()
+        .filter(|&&code| code != vcp::COLOR_PRESET)
+    {
+        if !can_restore(code) {
+            continue;
+        }
+        let Some(current) = changed.get(&code).copied() else {
+            continue;
+        };
+        let Some(start) = start_value(starting, code) else {
+            continue;
+        };
+        attempted_restore = true;
+        restore_value(backend, id, code, start, current);
+    }
+
+    let Some(preset_start) = start_value(starting, vcp::COLOR_PRESET) else {
+        return;
+    };
+    if let Some(&current) = changed.get(&vcp::COLOR_PRESET) {
+        restore_value(backend, id, vcp::COLOR_PRESET, preset_start, current);
+    } else if attempted_restore {
+        // Restoring a gain may have switched the preset, so check it last.
+        if let Ok(current) = backend.get_vcp(id, vcp::COLOR_PRESET)
+            && current.current != preset_start.current
+        {
+            restore_value(
+                backend,
+                id,
+                vcp::COLOR_PRESET,
+                preset_start,
+                current.current,
+            );
+        }
+    }
+}
+
+fn start_value(starting: &[(VcpCode, VcpValue)], code: VcpCode) -> Option<VcpValue> {
+    starting
+        .iter()
+        .find(|(candidate, _)| *candidate == code)
+        .map(|(_, value)| *value)
+}
+
+fn can_restore(code: VcpCode) -> bool {
+    WRITE_BACK_CODES.contains(&code)
+        && code != vcp::FACTORY_RESET
+        && code != vcp::INPUT_SOURCE
+        && code != vcp::POWER_MODE
+}
+
+fn restore_value(
+    backend: &mut dyn Backend,
+    id: &MonitorId,
+    code: VcpCode,
+    start: VcpValue,
+    current: u16,
+) -> bool {
+    if !can_restore(code) {
+        return false;
+    }
+    let value = start.current.min(start.max);
+    if check_write(code, value, start.max).is_err() {
+        return false;
+    }
+    match backend.set_vcp(id, code, value) {
+        Ok(()) => {
+            eprintln!("lumenix: probe restored VCP {code} on {id} from {current} to {value}");
+            true
+        }
+        Err(error) => {
+            eprintln!(
+                "lumenix: probe could not restore VCP {code} on {id} from {current} to {value}: {error}"
+            );
+            false
+        }
+    }
 }
 
 /// The cache key for a monitor model.
@@ -313,7 +443,7 @@ mod tests {
 
     use super::*;
     use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
-    use crate::monitors::{BackendKind, Error, MonitorInfo, Result, VcpValue};
+    use crate::monitors::{BackendKind, MonitorInfo, Result, VcpValue};
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -399,6 +529,8 @@ mod tests {
             caps: caps.map(str::to_owned),
             values: monitor_values(&all_codes),
             lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
         };
         (FakeBackend::new(vec![monitor]), id)
     }
@@ -487,19 +619,127 @@ mod tests {
 
         probe(&mut backend, &id, Some(MSI_MP251_CAPS));
 
+        // The preset is Normal (0x05), so the gains are read only and never
+        // written.
         let expected = [
             (vcp::BRIGHTNESS, 50),
             (vcp::CONTRAST, 50),
             (vcp::COLOR_PRESET, 0x05),
-            (vcp::RED_GAIN, 50),
-            (vcp::GREEN_GAIN, 50),
-            (vcp::BLUE_GAIN, 50),
         ];
         assert_eq!(backend.writes.len(), expected.len());
         for (written, expected) in backend.writes.iter().zip(expected) {
             assert_eq!(written.1, expected.0);
             assert_eq!(written.2, expected.1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn gains_stay_read_only_when_a_gain_write_would_switch_preset() -> TestResult {
+        let mut backend = FakeBackend::user_setup();
+        let id = FakeMonitor::msi_mp251().info.id;
+        backend.gains_switch_preset(&id)?;
+
+        let result = probe(&mut backend, &id, Some(MSI_MP251_CAPS));
+
+        assert_eq!(backend.get_vcp(&id, vcp::COLOR_PRESET)?.current, 0x05);
+        assert!(result.supports(vcp::RED_GAIN));
+        assert!(result.supports(vcp::GREEN_GAIN));
+        assert!(result.supports(vcp::BLUE_GAIN));
+        assert!(
+            backend
+                .writes
+                .iter()
+                .all(|(_, written, _)| !is_gain(*written)),
+            "gains must not be test-written outside the Custom preset"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gains_are_write_back_tested_in_the_custom_preset() -> TestResult {
+        let mut backend = FakeBackend::user_setup();
+        let id = FakeMonitor::msi_mp251().info.id;
+        backend.gains_switch_preset(&id)?;
+        backend.set_vcp(&id, vcp::COLOR_PRESET, vcp::PRESET_USER_1)?;
+        backend.writes.clear();
+
+        let result = probe(&mut backend, &id, Some(MSI_MP251_CAPS));
+
+        assert!(result.supports(vcp::RED_GAIN));
+        assert!(result.supports(vcp::GREEN_GAIN));
+        assert!(result.supports(vcp::BLUE_GAIN));
+        for gain in [vcp::RED_GAIN, vcp::GREEN_GAIN, vcp::BLUE_GAIN] {
+            assert!(
+                backend
+                    .writes
+                    .iter()
+                    .any(|(_, written, value)| *written == gain && *value == 50),
+                "gain {gain} should be write-back tested in the Custom preset"
+            );
+        }
+        assert_eq!(
+            backend.get_vcp(&id, vcp::COLOR_PRESET)?.current,
+            vcp::PRESET_USER_1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gains_are_write_back_tested_when_monitor_has_no_preset() -> TestResult {
+        let caps = Some("vcp(10 16 18 1A)");
+        let (mut backend, id) = backend_with_caps(caps);
+
+        let result = probe(&mut backend, &id, caps);
+
+        for gain in [vcp::RED_GAIN, vcp::GREEN_GAIN, vcp::BLUE_GAIN] {
+            assert!(result.supports(gain));
+            assert!(
+                backend
+                    .writes
+                    .iter()
+                    .any(|(_, written, value)| *written == gain && *value == 50),
+                "gain {gain} should be write-back tested when there is no 0x14"
+            );
+        }
+        assert!(
+            backend
+                .writes
+                .iter()
+                .all(|(_, written, _)| *written != vcp::COLOR_PRESET)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn safety_net_restores_a_value_a_monitor_changed_by_itself() -> TestResult {
+        let mut backend = FakeBackend::user_setup();
+        let id = FakeMonitor::msi_mp251().info.id;
+        backend.gains_switch_preset(&id)?;
+        backend.change_after_read(&id, vcp::RED_GAIN, 30)?;
+
+        let result = probe(&mut backend, &id, Some(MSI_MP251_CAPS));
+
+        assert!(result.supports(vcp::RED_GAIN));
+        assert_eq!(backend.get_vcp(&id, vcp::RED_GAIN)?.current, 50);
+        assert_eq!(backend.get_vcp(&id, vcp::COLOR_PRESET)?.current, 0x05);
+        assert!(
+            backend
+                .writes
+                .iter()
+                .any(|(_, code, value)| *code == vcp::RED_GAIN && *value == 50),
+            "the safety net should put the gain back"
+        );
+        let last = backend.writes.last().ok_or("probe should write")?;
+        assert_eq!(last.1, vcp::COLOR_PRESET);
+        assert_eq!(last.2, 0x05, "colour preset is restored last");
+        assert!(
+            backend
+                .writes
+                .iter()
+                .all(|(_, code, _)| WRITE_BACK_CODES.contains(code)),
+            "the safety net must not write input, power or factory reset"
+        );
         Ok(())
     }
 
@@ -612,6 +852,8 @@ mod tests {
                 ),
             ]),
             lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
         };
         let mut backend = FakeBackend::new(vec![monitor]);
 
@@ -738,7 +980,7 @@ mod tests {
 
         let first = probe_cached(&mut backend, &id, Some(MSI_MP251_CAPS), &mut config);
         assert!(!first.working.is_empty());
-        assert_eq!(backend.writes.len(), 6);
+        assert_eq!(backend.writes.len(), 3);
 
         let writes_after_first = backend.writes.len();
         let second = probe_cached(&mut backend, &id, Some(MSI_MP251_CAPS), &mut config);

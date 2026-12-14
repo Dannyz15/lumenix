@@ -1506,7 +1506,7 @@ autostart = true
         assert!(text.contains("[probe.CND60D2]"));
         assert!(text.contains("working"));
         assert!(text.contains("probed_at = 1700000000"));
-        assert!(text.contains("version = 1"));
+        assert!(text.contains("version = 2"));
         assert_eq!(load_from(&path), config);
         assert!(load_from(&path).cached_probe("CND60D2").is_some());
         Ok(())

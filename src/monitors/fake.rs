@@ -5,7 +5,9 @@
 //! - an MSI PRO MP251-like DDC monitor (with its real capabilities string,
 //!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
-//! - unsupported codes, slow replies and injected failures.
+//! - unsupported codes, slow replies, injected failures, lying controls,
+//!   presets that switch to Custom on gain writes, and values the monitor
+//!   changes by itself.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -28,6 +30,12 @@ pub struct FakeMonitor {
     /// Codes the monitor claims in its caps string but doesn't really support.
     /// Reads fail and writes are ignored without changing the value.
     pub lying: BTreeSet<VcpCode>,
+    /// Writing any RGB gain switches the colour preset to Custom (`0x0B`),
+    /// like the user's MSI PRO MP251.
+    pub gains_switch_preset: bool,
+    /// After the first read of this code the monitor changes it to this value
+    /// by itself.
+    pub self_change: Option<(VcpCode, u16)>,
 }
 
 impl FakeMonitor {
@@ -54,6 +62,8 @@ impl FakeMonitor {
             caps: Some(MSI_MP251_CAPS.into()),
             values,
             lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
         }
     }
 
@@ -76,6 +86,8 @@ impl FakeMonitor {
             caps: None,
             values,
             lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
         }
     }
 }
@@ -137,6 +149,20 @@ impl FakeBackend {
         Ok(())
     }
 
+    /// Emulate a monitor where writing any RGB gain switches colour preset
+    /// `0x14` to Custom (`0x0B`).
+    pub fn gains_switch_preset(&mut self, id: &MonitorId) -> Result<()> {
+        self.monitor_mut(id)?.gains_switch_preset = true;
+        Ok(())
+    }
+
+    /// Make a monitor change one of its values by itself right after that
+    /// code is read.
+    pub fn change_after_read(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
+        self.monitor_mut(id)?.self_change = Some((code, value));
+        Ok(())
+    }
+
     /// Simulate unplugging a monitor.
     pub fn unplug(&mut self, id: &MonitorId) {
         self.monitors.retain(|m| &m.info.id != id);
@@ -189,11 +215,20 @@ impl Backend for FakeBackend {
         if monitor.lying.contains(&code) {
             return Err(Error::Unsupported(code));
         }
-        monitor
+        let value = monitor
             .values
             .get(&code)
             .copied()
-            .ok_or(Error::Unsupported(code))
+            .ok_or(Error::Unsupported(code))?;
+        if let Some((changed_code, changed_value)) = monitor.self_change
+            && changed_code == code
+        {
+            monitor.self_change = None;
+            if let Some(entry) = monitor.values.get_mut(&changed_code) {
+                entry.current = changed_value;
+            }
+        }
+        Ok(value)
     }
 
     fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
@@ -203,12 +238,20 @@ impl Backend for FakeBackend {
             // The monitor says it worked but ignored the write.
             return Ok(());
         }
-        let entry = monitor
-            .values
-            .get_mut(&code)
-            .ok_or(Error::Unsupported(code))?;
-        check_write(code, value, entry.max)?;
-        entry.current = value;
+        {
+            let entry = monitor
+                .values
+                .get_mut(&code)
+                .ok_or(Error::Unsupported(code))?;
+            check_write(code, value, entry.max)?;
+            entry.current = value;
+        }
+        if monitor.gains_switch_preset
+            && matches!(code, vcp::RED_GAIN | vcp::GREEN_GAIN | vcp::BLUE_GAIN)
+            && let Some(preset) = monitor.values.get_mut(&vcp::COLOR_PRESET)
+        {
+            preset.current = vcp::PRESET_USER_1;
+        }
         self.writes.push((id.clone(), code, value));
         Ok(())
     }
@@ -346,6 +389,25 @@ mod tests {
 
         b.slow_replies(Duration::from_millis(1));
         assert!(b.get_brightness(&id).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn gain_writes_can_switch_the_preset_and_values_can_change_by_themselves() -> Result<()> {
+        let mut b = FakeBackend::user_setup();
+        let id = msi_id();
+        assert_eq!(b.get_vcp(&id, vcp::COLOR_PRESET)?.current, 0x05);
+
+        b.gains_switch_preset(&id)?;
+        b.set_vcp(&id, vcp::RED_GAIN, 50)?;
+        assert_eq!(
+            b.get_vcp(&id, vcp::COLOR_PRESET)?.current,
+            vcp::PRESET_USER_1
+        );
+
+        b.change_after_read(&id, vcp::CONTRAST, 20)?;
+        assert_eq!(b.get_vcp(&id, vcp::CONTRAST)?.current, 70);
+        assert_eq!(b.get_vcp(&id, vcp::CONTRAST)?.current, 20);
         Ok(())
     }
 }
