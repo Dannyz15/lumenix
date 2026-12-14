@@ -1,0 +1,4 @@
+# ASUS VG248QE: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "ASUS VG248QE"
+display_name = "ASUS VG248QE"

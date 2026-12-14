@@ -15,6 +15,7 @@
 use lumenix::cli;
 
 fn main() -> Result<(), slint::PlatformError> {
+    lumenix::monitors::quirks::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     match cli::parse_args(&args) {

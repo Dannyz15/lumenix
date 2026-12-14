@@ -1,0 +1,4 @@
+# Samsung Odyssey G7: matched by model name until its EDID product code is confirmed.
+[[quirks]]
+model = "Samsung Odyssey G7"
+display_name = "Samsung Odyssey G7"

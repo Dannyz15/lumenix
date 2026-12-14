@@ -1,0 +1,19 @@
+# MSI PRO MP251 (E14L).
+# Real capabilities string: vcp(04 10 12 14(04 05 08 0B) 16 18 1A
+# 60(01 11) CC(01..32) D6(05)). 0xDC is not listed.
+[[quirks]]
+model = "MSI PRO MP251"
+edid_manufacturer = "CND"
+edid_product = 0x60D2
+display_name = "MSI PRO MP251"
+notes = "Real caps: 0x14 presets 04 Warm, 05 Normal, 08 Cool, 0B Custom; 0x60 inputs 01 VGA and 11 HDMI; 0xD6(05) power off; 0xCC values listed; 0xDC not listed."
+
+[quirks.value_maps."0x14"]
+"0x04" = "Warm"
+"0x05" = "Normal"
+"0x08" = "Cool"
+"0x0B" = "Custom"
+
+[quirks.value_maps."0x60"]
+"0x01" = "VGA"
+"0x11" = "HDMI"

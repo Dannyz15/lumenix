@@ -2,6 +2,12 @@
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
+## [Unreleased]
+
+### New
+
+- **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards start using it in a later update.
+
 ## [0.3.0] - 2026-12-14
 
 ### New
