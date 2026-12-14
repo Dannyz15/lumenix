@@ -34,7 +34,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
 - **Per-app profiles** (for example, switch automatically when a game opens)
-- **Optional extras,** each with its own on/off switch: idle dimming, input switching, monitor power off
+- **Optional extras,** each with its own on/off switch: idle dimming, input switching and monitor power off over DDC/CI (the flyout controls arrive next)
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -157,7 +157,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Linked brightness | `[features] linked_brightness` | off |
 | Idle dimming | `[features] idle_dimming` | off |
 | Per-app profiles | `[features] per_app_profiles` | off |
-| Input switching | `[features] input_power` | off |
+| Input & power | `[features] input_power` | off |
 | Software dimming | `[features] software_dimming` | on |
 | HDR SDR brightness | `[features] hdr_sdr_brightness` | on |
 | USB monitors | `[features] usb_monitors` | on |
