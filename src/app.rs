@@ -26,6 +26,7 @@ use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, Th
 use crate::controls::{self, Card};
 use crate::features::{self, Feature, FeatureGroup};
 use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
+use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::osd::{self, Osd, OsdSource};
@@ -65,6 +66,12 @@ const AUTO_TICK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How often the engine recomputes the level auto brightness should use.
 const AUTO_TARGET_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often the idle dimming state machine is polled.
+///
+/// Windows only reports when the last input happened, so one check a second is
+/// enough for the screens to come back as soon as the user returns.
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How old a stored location may be before Lumenix asks Windows again.
 const LOCATION_REFRESH_SECS: u64 = 7 * 24 * 60 * 60;
@@ -166,6 +173,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     // monitor IDs), so callbacks can send commands by monitor ID.
     let cards = Rc::new(RefCell::new(Cards::default()));
     let auto = Rc::new(RefCell::new(AutoState::default()));
+    let idle = Rc::new(RefCell::new(IdleState::default()));
     let per_app = Rc::new(RefCell::new(PerAppState::default()));
 
     let state = Rc::new(FlyoutState::default());
@@ -307,6 +315,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let updates = Rc::clone(&updates);
         let hotkey_manager = Rc::clone(&hotkey_manager);
         let auto = Rc::clone(&auto);
+        let idle = Rc::clone(&idle);
         let per_app = Rc::clone(&per_app);
         let osd = Rc::clone(&osd);
         let system_events = Rc::clone(&system_events);
@@ -315,6 +324,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             drain_events(&worker, &model, &cards, &settings, &restore, &osd);
             poll_system_events(&system_events, &restore, &settings, &worker);
             settings.borrow_mut().save_when_due();
+            poll_idle(&worker, &model, &cards, &settings, &auto, &idle);
             let (Some(window), Some(settings_window)) = (weak.upgrade(), settings_window.upgrade())
             else {
                 return;
@@ -856,6 +866,8 @@ fn sync_settings_window(
     window.set_accent_choice(config.settings.accent.index());
     window.set_tray_scroll_target(config.tray_scroll.target.index());
     window.set_tray_scroll_step(config.tray_scroll.step.index());
+    window.set_idle_minutes(i32::from(config.idle.minutes));
+    window.set_idle_level(i32::from(config.idle.level));
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
 
@@ -1340,6 +1352,254 @@ fn poll_auto(
         &settings.borrow(),
         &auto.borrow(),
     );
+}
+
+/// Runtime state of idle dimming.
+///
+/// The settings live in [`Settings::config`]; this only keeps the state
+/// machine's saved pre-dim levels and when the next check is due.
+#[derive(Debug, Default)]
+struct IdleState {
+    dimming: IdleDimming,
+    next_poll: Option<Instant>,
+}
+
+impl IdleState {
+    /// Whether the once-a-second check is due.
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_poll.is_none_or(|next| now >= next)
+    }
+
+    /// Wait another [`IDLE_POLL_INTERVAL`] before the next check.
+    fn postpone(&mut self, now: Instant) {
+        self.next_poll = Some(now + IDLE_POLL_INTERVAL);
+    }
+}
+
+/// One idle dimming check: read the time since the last input, step a fade or
+/// put the screens back.
+///
+/// Everything here only queues worker commands, so the UI thread never waits
+/// for a monitor. The state machine is fed the card levels each second; the
+/// app stays the only part that writes.
+fn poll_idle(
+    worker: &WorkerHandle,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    auto: &RefCell<AutoState>,
+    idle: &RefCell<IdleState>,
+) {
+    let now_instant = Instant::now();
+    if !idle.borrow().is_due(now_instant) {
+        return;
+    }
+    idle.borrow_mut().postpone(now_instant);
+
+    let enabled = features::is_enabled(&settings.borrow().config, Feature::IdleDimming);
+    if !enabled {
+        let saved = idle.borrow_mut().dimming.cancel();
+        if !saved.is_empty()
+            && let Some(now) = LocalDateTime::now()
+        {
+            restore_idle_levels(&saved, now, model, cards, settings, worker, auto);
+        }
+        return;
+    }
+
+    let (Some(now), Some(idle_seconds)) = (LocalDateTime::now(), idle::seconds_since_last_input())
+    else {
+        // Without the clock or the input time there is no safe guess: put the
+        // screens back rather than leaving them dimmed.
+        let saved = idle.borrow_mut().dimming.cancel();
+        if !saved.is_empty()
+            && let Some(now) = LocalDateTime::now()
+        {
+            restore_idle_levels(&saved, now, model, cards, settings, worker, auto);
+        }
+        return;
+    };
+
+    let config = settings.borrow().config.idle;
+    let levels = linked_levels(&cards.borrow());
+    let input = IdleInput {
+        idle_seconds,
+        fullscreen: idle::fullscreen_app_in_front(),
+    };
+    let starting = !idle.borrow().dimming.is_active();
+    let action = idle.borrow_mut().dimming.tick(input, &config, &levels);
+    match action {
+        IdleAction::None => {}
+        IdleAction::Dim { level } => {
+            if starting {
+                // A slider, hotkey or profile from before the wait left a
+                // manual claim that has no end while auto brightness is off.
+                // That change is old by now, so it must not stop the fade.
+                auto.borrow_mut().arbiter.release_source(Source::Manual);
+            }
+            let saved = idle.borrow().dimming.saved().clone();
+            dim_idle_screens(
+                IdleFade { level, now },
+                &saved,
+                model,
+                cards,
+                settings,
+                worker,
+                auto,
+            );
+        }
+        IdleAction::Restore(saved) => {
+            restore_idle_levels(&saved, now, model, cards, settings, worker, auto);
+        }
+    }
+}
+
+/// One idle fade step: the level to move towards and the moment to check the
+/// arbiter at.
+#[derive(Debug, Clone, Copy)]
+struct IdleFade {
+    level: u8,
+    now: LocalDateTime,
+}
+
+/// Move every dimmed screen one step towards the idle level.
+///
+/// Only screens saved when the fade started take part. A manual change has a
+/// higher arbiter priority, so those screens are left alone until the fade is
+/// cancelled. The linked master and offsets are never touched: each screen
+/// dims to the level on its own, and a restore puts the exact old level back.
+fn dim_idle_screens(
+    fade: IdleFade,
+    saved: &std::collections::BTreeMap<MonitorId, u8>,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let IdleFade { level, now } = fade;
+    let writes: Vec<(usize, MonitorId, VcpValue)> = {
+        let mut auto = auto.borrow_mut();
+        let mut cards = cards.borrow_mut();
+        let Cards { data, states, .. } = &mut *cards;
+        let mut writes = Vec::new();
+        for (row, card) in data.iter_mut().enumerate() {
+            let id = card.id.clone();
+            if !saved.contains_key(&id) {
+                continue;
+            }
+            let Some(brightness) = &mut card.brightness else {
+                continue;
+            };
+            if brightness.max == 0 {
+                continue;
+            }
+            auto.arbiter.request(id.clone(), Source::Idle, level, None);
+            if auto.arbiter.source_for(&id, now) != Some(Source::Idle) {
+                continue;
+            }
+            let next = next_auto_brightness(brightness.current, level, brightness.max);
+            if next == brightness.current {
+                continue;
+            }
+            brightness.current = next;
+            if let Some(state) = states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = next;
+            }
+            writes.push((
+                row,
+                id,
+                VcpValue {
+                    current: next,
+                    max: brightness.max,
+                },
+            ));
+        }
+        writes
+    };
+
+    for (row, id, value) in writes {
+        settings
+            .borrow_mut()
+            .remember(&id, vcp::BRIGHTNESS, value.current);
+        let _ = worker.send(Command::SetBrightness {
+            id,
+            value: value.current,
+        });
+        let cards = cards.borrow();
+        set_row(model, &cards, row);
+    }
+}
+
+/// Put the levels from before the fade back at once.
+///
+/// The idle claims are released first, so auto brightness (or a per-app
+/// profile) can take over again on its next tick. A screen the user changed
+/// while it was dimmed keeps the manual level, because manual wins over idle.
+fn restore_idle_levels(
+    saved: &[(MonitorId, u8)],
+    now: LocalDateTime,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    auto.borrow_mut().arbiter.release_source(Source::Idle);
+
+    let writes: Vec<(usize, MonitorId, VcpValue)> = {
+        let auto = auto.borrow();
+        let cards = cards.borrow();
+        let mut writes = Vec::new();
+        for (id, level) in saved {
+            if auto.arbiter.source_for(id, now) == Some(Source::Manual) {
+                continue;
+            }
+            let Some(row) = cards.row(id) else {
+                continue;
+            };
+            let Some(brightness) = cards.data.get(row).and_then(|card| card.brightness) else {
+                continue;
+            };
+            if brightness.max == 0 {
+                continue;
+            }
+            let value = VcpValue {
+                current: scale_level(*level, brightness.max),
+                max: brightness.max,
+            };
+            if value.current == brightness.current {
+                continue;
+            }
+            writes.push((row, id.clone(), value));
+        }
+        writes
+    };
+
+    for (row, id, value) in writes {
+        {
+            let mut cards = cards.borrow_mut();
+            if let Some(card) = cards.data.get_mut(row) {
+                card.brightness = Some(value);
+            }
+            if let Some(state) = cards.states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = value.current;
+            }
+        }
+        settings
+            .borrow_mut()
+            .remember(&id, vcp::BRIGHTNESS, value.current);
+        let _ = worker.send(Command::SetBrightness {
+            id,
+            value: value.current,
+        });
+        let cards = cards.borrow();
+        set_row(model, &cards, row);
+    }
 }
 
 /// Move every monitor with a known brightness one step towards `target`.
@@ -2524,6 +2784,23 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         let mut settings = scroll_settings.borrow_mut();
         settings.config.tray_scroll.step = step;
         settings.save_now();
+    });
+
+    let idle_settings = Rc::clone(settings);
+    window.on_idle_minutes_changed(move |minutes| {
+        let mut settings = idle_settings.borrow_mut();
+        settings
+            .config
+            .idle
+            .set_minutes(clamp_integer(minutes, idle::MAX_MINUTES));
+        settings.save.touch(Instant::now());
+    });
+
+    let idle_settings = Rc::clone(settings);
+    window.on_idle_level_changed(move |level| {
+        let mut settings = idle_settings.borrow_mut();
+        settings.config.idle.set_level(level_value(level));
+        settings.save.touch(Instant::now());
     });
 
     let check_now_settings = Rc::clone(settings);
@@ -5916,6 +6193,115 @@ mod tests {
             worker.events().try_recv(),
             Err(TryRecvError::Empty)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn idle_dimming_steps_down_and_restores_the_old_level() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(80, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(false, PausePolicy::OneHour));
+        let auto = RefCell::new(AutoState::default());
+        let saved = BTreeMap::from([(msi_id(), 80)]);
+        let now = local_now()?;
+
+        // One step is about 1 % of the monitor's range.
+        dim_idle_screens(
+            IdleFade { level: 10, now },
+            &saved,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(79, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(79));
+        assert_eq!(
+            auto.borrow().arbiter.source_for(&msi_id(), now),
+            Some(Source::Idle)
+        );
+        wait_for_brightness(&worker, &msi_id(), 79)?;
+
+        // The fade keeps going down to the chosen level.
+        for _ in 0..100 {
+            dim_idle_screens(
+                IdleFade { level: 10, now },
+                &saved,
+                &model,
+                &cards,
+                &settings,
+                &worker,
+                &auto,
+            );
+        }
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(10, 100)));
+        wait_for_brightness(&worker, &msi_id(), 10)?;
+
+        restore_idle_levels(
+            &[(msi_id(), 80)],
+            now,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(80, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(80));
+        assert_eq!(auto.borrow().arbiter.source_for(&msi_id(), now), None);
+        wait_for_brightness(&worker, &msi_id(), 80)?;
+        Ok(())
+    }
+
+    #[test]
+    fn idle_restore_keeps_a_manual_level_changed_while_dimmed() -> TestResult {
+        let worker = running_worker()?;
+        let mut state = msi_state();
+        state.brightness = Some(value(80, 100));
+        let cards = RefCell::new(Cards::from_states(&[state]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let settings = RefCell::new(test_settings(false, PausePolicy::OneHour));
+        let auto = RefCell::new(AutoState::default());
+        let saved = BTreeMap::from([(msi_id(), 80)]);
+        let now = local_now()?;
+
+        dim_idle_screens(
+            IdleFade { level: 10, now },
+            &saved,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+        apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        wait_for_brightness(&worker, &msi_id(), 40)?;
+
+        restore_idle_levels(
+            &[(msi_id(), 80)],
+            now,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+        );
+
+        // Manual wins over idle, so the level the user just chose stays.
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(40));
+        assert_eq!(
+            auto.borrow().arbiter.source_for(&msi_id(), now),
+            Some(Source::Manual)
+        );
         Ok(())
     }
 

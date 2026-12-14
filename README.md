@@ -23,6 +23,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
 - **On-screen popup** *(next version)*: a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
 - **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
+- **Idle dimming** *(next version)*: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
 - **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave
 - **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
@@ -34,7 +35,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
-- **Optional extras,** each with its own on/off switch: idle dimming, input switching and monitor power off over DDC/CI (the flyout controls arrive next)
+- **Optional extras,** each with its own on/off switch: input switching and monitor power off over DDC/CI (the flyout controls arrive next)
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
@@ -144,6 +145,22 @@ Turn on **Auto brightness** with the switch under the flyout header. The line un
 
 Lumenix moves each monitor about 1 % every two seconds, so a change is a smooth ramp rather than a jump. The card sliders and the remembered values follow along. Auto brightness settings are stored in `config.toml` and survive a restart; a pause is only for the current run.
 
+### Idle dimming
+
+When the PC is left alone, Lumenix fades the screens down and brings them back the moment you move the mouse or press a key. Turn it on with the **Idle dimming** switch under **Settings → Features**. The default is 10 % after 5 minutes without input; the two sliders under the switch choose a wait of 1-60 minutes and a level of 0-100 %.
+
+The fade reuses the same smooth ramp as auto brightness. Any input restores the exact levels from before the fade at once, with no slow fade back. While a full-screen app such as a video or a game is in front, Lumenix does not dim; a maximised window is not treated as full-screen. A manual slider, hotkey or profile change counts as activity too, and leaves your new level in place.
+
+The settings live in `%APPDATA%\Lumenix\config.toml`:
+
+```toml
+[idle]
+minutes = 5
+level = 10
+```
+
+Linked brightness keeps its master and gaps: each screen dims to the level on its own, and the old levels come back exactly. When more than one thing wants to set brightness, idle dimming wins over per-app profiles and auto brightness but loses to a manual change.
+
 ### Feature switches
 
 Every optional feature has its own switch on **Settings → Features**, grouped under *Brightness & display*, *Automation*, *Monitors* and *App*. The flags are stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
@@ -164,7 +181,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 
@@ -182,7 +199,7 @@ Turn the feature on with the **Per-app profiles** switch or `per_app_profiles = 
 
 Three switches keep their existing setting instead of being duplicated in `[features]`: auto brightness is `[auto] enabled`, the update check is `[updates] check_automatically`, and Start with Windows is `[settings] autostart` (plus the Run key that the tray menu changes).
 
-When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**. Idle dimming arrives in a later version.
+When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**.
 
 ## Updates
 
