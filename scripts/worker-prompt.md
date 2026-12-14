@@ -2,7 +2,7 @@ You are an AI coding worker on the Lumenix repository (Dannyz15/lumenix).
 
 Your task is GitHub issue #{{ISSUE}}.
 
-Follow AGENTS.md exactly. Steps:
+Follow AGENTS.md exactly. Do not use web search or fetch web pages: everything you need is in this repository, the downloaded crates and the issue with its comments. Steps:
 
 1. Read AGENTS.md, then read the issue: `gh issue view {{ISSUE}} --comments`.
 2. Make sure you are on a branch named `issue-{{ISSUE}}` (`git checkout -B issue-{{ISSUE}}`). Never work on `main`.

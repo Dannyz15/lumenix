@@ -62,6 +62,7 @@ if ($Resume) {
     $Prompt = @"
 You were interrupted (usage limit) while working on GitHub issue #$Issue. Your partial work is still here, uncommitted, in this directory (branch issue-$Issue).
 Continue from where you stopped: re-read AGENTS.md and the issue if needed, run the quality gates, fix every remaining error, then commit, push branch issue-$Issue and open the PR exactly as originally instructed (body contains "Closes #$Issue"). Do NOT merge. Print the PR URL as the last line.
+Do not use web search or fetch web pages: everything you need is in this repository, the downloaded crates and the issue with its comments.
 $Extra
 "@
     $Log = Join-Path $LogDir "$Stamp issue-$Issue $Worker resume.jsonl"
