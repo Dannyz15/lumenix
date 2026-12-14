@@ -13,7 +13,8 @@
 //! is pure: it turns parsed [`Capabilities`] plus a quirk into
 //! [`EffectiveControls`] without talking to a monitor.
 //!
-//! The database is loaded at startup and not wired into monitor cards yet.
+//! The database is loaded at startup. The worker looks up each monitor's
+//! quirk when it builds the card on refresh.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -57,6 +58,27 @@ impl EdidId {
             manufacturer: manufacturer.into().trim().to_ascii_uppercase(),
             product,
         }
+    }
+
+    /// Read the EDID id from a Windows monitor path such as
+    /// `DISPLAY\CND60D2\...` or `\\?\DISPLAY#CND60D2#...`.
+    pub fn from_monitor_id(id: &super::MonitorId) -> Option<Self> {
+        let key = super::probe::edid_key(&id.0)?;
+        Self::from_key(&key)
+    }
+
+    /// Parse a seven-character model key, three letters plus four hex digits.
+    pub fn from_key(key: &str) -> Option<Self> {
+        let key = key.trim();
+        let bytes = key.as_bytes();
+        if bytes.len() != 7
+            || !bytes[..3].iter().all(u8::is_ascii_alphabetic)
+            || !bytes[3..].iter().all(u8::is_ascii_hexdigit)
+        {
+            return None;
+        }
+        let product = u16::from_str_radix(&key[3..], 16).ok()?;
+        Some(Self::new(&key[..3], product))
     }
 }
 
@@ -358,6 +380,13 @@ fn database() -> &'static QuirkDb {
 /// name (case-insensitive, trimmed).
 pub fn lookup(edid: Option<EdidId>, model: &str) -> Option<&'static Quirk> {
     database().lookup(edid, model)
+}
+
+/// A copy of the loaded quirk database (built-ins plus user overrides).
+///
+/// The worker keeps its own copy so refreshes never touch the file system.
+pub fn loaded_db() -> QuirkDb {
+    database().clone()
 }
 
 #[derive(Debug, Deserialize)]
@@ -867,5 +896,25 @@ notes = "Needs a pause between writes."
     fn free_lookup_uses_the_loaded_database() {
         init();
         assert!(lookup(Some(EdidId::new("CND", 0x60D2)), "MSI PRO MP251").is_some());
+    }
+
+    #[test]
+    fn edid_ids_parse_from_windows_monitor_paths() {
+        let windows = crate::monitors::MonitorId(r"DISPLAY\CND60D2\5&249ec5&0&UID4352".into());
+        let interface =
+            crate::monitors::MonitorId(r"\\?\DISPLAY#DELA0F1#5&249ec5&0&UID4352#{e6f07b5f}".into());
+
+        assert_eq!(
+            EdidId::from_monitor_id(&windows),
+            Some(EdidId::new("CND", 0x60D2))
+        );
+        assert_eq!(
+            EdidId::from_monitor_id(&interface),
+            Some(EdidId::new("DEL", 0xA0F1))
+        );
+        assert_eq!(
+            EdidId::from_monitor_id(&crate::monitors::MonitorId("MON-1".into())),
+            None
+        );
     }
 }

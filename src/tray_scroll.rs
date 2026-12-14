@@ -383,6 +383,8 @@ mod tests {
                     brightness,
                     caps: None,
                     values: BTreeMap::new(),
+                    value_maps: BTreeMap::new(),
+                    note: String::new(),
                 }
             })
             .collect()

@@ -368,6 +368,8 @@ mod tests {
             brightness: None,
             caps,
             values,
+            value_maps: BTreeMap::new(),
+            note: String::new(),
         }
     }
 
@@ -381,6 +383,8 @@ mod tests {
             brightness: Some(value(80, 100)),
             caps: None,
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
         }
     }
 

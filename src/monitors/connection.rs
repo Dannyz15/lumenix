@@ -228,6 +228,20 @@ pub struct ConnectionInfo {
     pub explanation: Option<&'static str>,
 }
 
+impl ConnectionInfo {
+    /// A direct connection with no note.
+    ///
+    /// Used when connection detection isn't wired in, such as the worker's
+    /// default test options.
+    pub const fn direct() -> Self {
+        Self {
+            connection: Connection::Direct,
+            label: "Direct",
+            explanation: None,
+        }
+    }
+}
+
 /// Decide how a monitor is connected from the strings Windows gathered.
 ///
 /// The checks go from the most specific and reliable to the least:

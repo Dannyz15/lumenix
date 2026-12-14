@@ -113,22 +113,31 @@ pub struct ProbePlan {
 /// work. A missing, empty or unparseable string selects the safe fallback.
 pub fn plan(caps: Option<&str>) -> ProbePlan {
     match caps.and_then(parse_caps) {
-        Some(parsed) => ProbePlan {
-            write_back: WRITE_BACK_CODES
-                .into_iter()
-                .filter(|&code| parsed.supports(code))
-                .collect(),
-            read_only: CAPS_READ_ONLY_CODES
-                .into_iter()
-                .filter(|&code| parsed.supports(code))
-                .collect(),
-            fallback: false,
-        },
+        Some(parsed) => plan_for_controls(&parsed),
         None => ProbePlan {
             write_back: WRITE_BACK_CODES.to_vec(),
             read_only: FALLBACK_READ_ONLY_CODES.to_vec(),
             fallback: true,
         },
+    }
+}
+
+/// Decide which codes to probe from effective controls (capabilities after
+/// the monitor's quirks were applied).
+///
+/// Quirk additions are probed like listed controls and quirk hides are never
+/// touched.
+pub fn plan_for_controls(controls: &caps::Capabilities) -> ProbePlan {
+    ProbePlan {
+        write_back: WRITE_BACK_CODES
+            .into_iter()
+            .filter(|&code| controls.supports(code))
+            .collect(),
+        read_only: CAPS_READ_ONLY_CODES
+            .into_iter()
+            .filter(|&code| controls.supports(code))
+            .collect(),
+        fallback: false,
     }
 }
 
@@ -145,7 +154,14 @@ fn parse_caps(text: &str) -> Option<caps::Capabilities> {
 /// This always talks to the monitor. Use [`probe_cached`] to skip a model that
 /// was already probed, or [`probe_again`] to replace a cached result.
 pub fn probe(backend: &mut dyn Backend, id: &MonitorId, caps: Option<&str>) -> ProbeResult {
-    let plan = plan(caps);
+    probe_with_plan(backend, id, &plan(caps))
+}
+
+/// Probe one monitor with an explicit plan.
+///
+/// The app builds the plan from the monitor's effective controls, so codes a
+/// quirk added are tested and codes it hid are left alone.
+pub fn probe_with_plan(backend: &mut dyn Backend, id: &MonitorId, plan: &ProbePlan) -> ProbeResult {
     let mut working = BTreeSet::new();
 
     // Read every write-back candidate once at the start. These values are
@@ -163,7 +179,7 @@ pub fn probe(backend: &mut dyn Backend, id: &MonitorId, caps: Option<&str>) -> P
         }
     }
 
-    let gains_write_back = gains_can_write_back(&plan, &starting, preset_unsupported);
+    let gains_write_back = gains_can_write_back(plan, &starting, preset_unsupported);
     for &(code, before) in &starting {
         if is_gain(code) && !gains_write_back {
             // Writing a gain would switch a non-Custom preset to Custom, so
@@ -374,7 +390,7 @@ pub fn model_key(id: &MonitorId, caps: Option<&str>) -> String {
     id.0.trim().to_owned()
 }
 
-fn edid_key(id: &str) -> Option<String> {
+pub(crate) fn edid_key(id: &str) -> Option<String> {
     let parts: Vec<&str> = id
         .split(['\\', '#', '/'])
         .filter(|part| !part.is_empty())
