@@ -193,7 +193,7 @@ exe = "game.exe"
 profile = "Gaming"
 ```
 
-Add, change and remove the rules under **Settings → Profiles → Per-app profiles**. Pick an app from the list of running apps, or type its file name: typed names must end in `.exe`, have no folders and be unique. Changes save as soon as you make them; if the **Per-app profiles** switch is off, the page says so and the rules stay editable until you turn it on.
+Add, change and remove the rules under **Settings → Profiles → Per-app profiles**. Pick an app from the list of running apps, or type its file name: typed names must end in `.exe`, have no folders and be unique. Changes save as soon as you make them; if the **Per-app profiles** switch is off, the page says so and the rules stay editable until you turn it on. Renaming a profile updates every rule that uses it, so the rules keep working.
 
 Turn the feature on with the **Per-app profiles** switch or `per_app_profiles = true` in `[features]`.
 

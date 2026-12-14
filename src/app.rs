@@ -202,6 +202,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             auto: &auto,
             hotkeys: &hotkey_manager,
             osd: &osd,
+            per_app: &per_app,
             settings_window: settings_window.as_weak(),
         },
     );
@@ -2837,6 +2838,7 @@ struct CallbackContext<'a> {
     auto: &'a Rc<RefCell<AutoState>>,
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
     osd: &'a Rc<Osd>,
+    per_app: &'a Rc<RefCell<PerAppState>>,
     settings_window: slint::Weak<SettingsWindow>,
 }
 
@@ -3174,6 +3176,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let rename_settings = Rc::clone(settings);
     let rename_tray = Rc::clone(tray);
     let rename_state = Rc::clone(state);
+    let rename_per_app = Rc::clone(per_app);
     window.on_profile_rename(move |index, name| {
         let Some(flyout) = rename_flyout.upgrade() else {
             return;
@@ -3187,7 +3190,11 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         };
 
         match result {
-            Ok(()) => {
+            Ok((old_name, new_name)) => {
+                rename_per_app
+                    .borrow_mut()
+                    .rules
+                    .rename_profile(&old_name, &new_name);
                 rename_settings.borrow_mut().save_now();
                 *rename_state.profile_error.borrow_mut() = None;
                 rename_state.profile_save_confirm.set(false);
@@ -3668,12 +3675,16 @@ fn change_hotkey(
     Ok(())
 }
 
-/// Rename the profile at `index` and keep the active name in step.
+/// Rename the profile at `index` and keep the active name and per-app rules in
+/// step.
+///
+/// Returns the old and new names so the running rule's restore point can
+/// follow a rename too.
 fn rename_profile_index(
     config: &mut Config,
     index: usize,
     new_name: &str,
-) -> Result<(), NameError> {
+) -> Result<(String, String), NameError> {
     let old_name = config
         .profiles
         .get(index)
@@ -3691,9 +3702,10 @@ fn rename_profile_index(
         .as_deref()
         .is_some_and(|active| same_profile_name(active, &old_name))
     {
-        config.settings.active_profile = Some(new_name);
+        config.settings.active_profile = Some(new_name.clone());
     }
-    Ok(())
+    app_watch::rename_rule_profiles(config, &old_name, &new_name);
+    Ok((old_name, new_name))
 }
 
 /// Delete the profile at `index`, clearing it as active when it was.
@@ -3730,6 +3742,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         auto,
         hotkeys,
         osd,
+        per_app,
         settings_window,
     } = context;
     let handle = Rc::clone(worker);
@@ -3923,10 +3936,17 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
 
     let profile_settings = Rc::clone(settings);
     let profile_tray = Rc::clone(tray);
+    let profile_per_app = Rc::clone(per_app);
     let weak = window.as_weak();
     window.on_rename_profile(move |name| {
-        if let Some(window) = weak.upgrade() {
-            rename_profile_action(&window, name.as_str(), &profile_settings, &profile_tray);
+        if let Some(window) = weak.upgrade()
+            && let Some((old_name, new_name)) =
+                rename_profile_action(&window, name.as_str(), &profile_settings, &profile_tray)
+        {
+            profile_per_app
+                .borrow_mut()
+                .rules
+                .rename_profile(&old_name, &new_name);
         }
     });
 
@@ -4312,33 +4332,51 @@ fn save_profile_action(
 }
 
 /// Rename the active profile, keeping its place in the list.
-fn rename_active_profile(config: &mut Config, new_name: &str) -> Result<(), NameError> {
-    let active = config
+///
+/// Returns the old and new names so the running rule's restore point can
+/// follow a rename too.
+fn rename_active_profile(
+    config: &mut Config,
+    new_name: &str,
+) -> Result<(String, String), NameError> {
+    let old_name = config
         .settings
         .active_profile
         .clone()
         .ok_or(NameError::NotFound)?;
-    profiles::rename(&mut config.profiles, &active, new_name)?;
-    config.settings.active_profile = Some(new_name.trim().to_owned());
-    Ok(())
+    profiles::rename(&mut config.profiles, &old_name, new_name)?;
+    let new_name = new_name.trim().to_owned();
+    config.settings.active_profile = Some(new_name.clone());
+    app_watch::rename_rule_profiles(config, &old_name, &new_name);
+    Ok((old_name, new_name))
 }
 
 /// The flyout's Rename callback.
-fn rename_profile_action(window: &Flyout, name: &str, settings: &RefCell<Settings>, tray: &Tray) {
+///
+/// Returns the old and new names on success, so the per-app restore point can
+/// follow the rename.
+fn rename_profile_action(
+    window: &Flyout,
+    name: &str,
+    settings: &RefCell<Settings>,
+    tray: &Tray,
+) -> Option<(String, String)> {
     let result = {
         let mut settings = settings.borrow_mut();
         rename_active_profile(&mut settings.config, name)
     };
 
     match result {
-        Ok(()) => {
+        Ok((old_name, new_name)) => {
             settings.borrow_mut().save_now();
             window.set_profile_error("".into());
             window.set_profile_panel(0);
             sync_profiles(window, settings, tray);
+            Some((old_name, new_name))
         }
         Err(error) => {
             window.set_profile_error(name_error_text(error));
+            None
         }
     }
 }
@@ -5721,6 +5759,10 @@ mod tests {
         let mut config = Config::default();
         assert!(save_profile(&mut config, &[msi_state()], "Day", false, false).is_ok());
         assert!(save_profile(&mut config, &[msi_state()], "Night", false, false).is_ok());
+        config.per_app.rules.push(app_watch::Rule {
+            exe: "game.exe".into(),
+            profile: "Night".into(),
+        });
 
         assert!(rename_active_profile(&mut config, "  Evening ").is_ok());
         assert_eq!(
@@ -5732,7 +5774,10 @@ mod tests {
             ["Day", "Evening"]
         );
         assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
+        assert_eq!(config.per_app.rules[0].profile, "Evening");
 
+        // Deleting the profile leaves the rule in place so it can be shown in
+        // red and the user can point it at another profile.
         assert!(delete_active_profile(&mut config));
         assert_eq!(
             config
@@ -5743,6 +5788,7 @@ mod tests {
             ["Day"]
         );
         assert_eq!(config.settings.active_profile, None);
+        assert_eq!(config.per_app.rules[0].profile, "Evening");
         assert!(!delete_active_profile(&mut config));
     }
 
@@ -5757,16 +5803,33 @@ mod tests {
             ..Config::default()
         };
         config.settings.active_profile = Some("night".into());
+        config.per_app.rules = vec![
+            app_watch::Rule {
+                exe: "game.exe".into(),
+                profile: "movie".into(),
+            },
+            app_watch::Rule {
+                exe: "work.exe".into(),
+                profile: "night".into(),
+            },
+        ];
 
         // Renaming another profile leaves the active name alone.
         assert!(rename_profile_index(&mut config, 0, "Morning").is_ok());
         assert_eq!(config.settings.active_profile.as_deref(), Some("night"));
         assert_eq!(config.profiles[0].name, "Morning");
+        assert_eq!(config.per_app.rules[0].profile, "movie");
+        assert_eq!(config.per_app.rules[1].profile, "night");
 
-        // Renaming the active profile (ignoring case) updates it.
+        // Renaming the active profile (ignoring case) updates it and its rule.
         assert!(rename_profile_index(&mut config, 1, "Evening").is_ok());
         assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
         assert_eq!(config.profiles[1].name, "Evening");
+        assert_eq!(config.per_app.rules[1].profile, "Evening");
+
+        // Renaming a rule's profile updates the rule too.
+        assert!(rename_profile_index(&mut config, 2, "Cinema").is_ok());
+        assert_eq!(config.per_app.rules[0].profile, "Cinema");
 
         assert_eq!(
             rename_profile_index(&mut config, 2, "morning"),
@@ -5776,7 +5839,8 @@ mod tests {
             rename_profile_index(&mut config, 9, "Missing"),
             Err(NameError::NotFound)
         );
-        assert_eq!(config.profiles[2].name, "Movie");
+        assert_eq!(config.profiles[2].name, "Cinema");
+        assert_eq!(config.per_app.rules[0].profile, "Cinema");
     }
 
     #[test]

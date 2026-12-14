@@ -432,8 +432,10 @@ component DropdownButton inherits Rectangle {
                         text: option;
                         selected: index == root.current-index;
                         clicked => {
-                            popup.close();
+                            // Choose before closing: closing removes the
+                            // popup component, including this handler.
                             root.chosen(index);
+                            popup.close();
                         }
                     }
                 }
@@ -611,6 +613,11 @@ export component ProfilesPage inherits VerticalLayout {
     in-out property <int> running-app-index: -1;
     in-out property <int> running-profile-index: -1;
     in-out property <int> typed-profile-index: -1;
+    // The names behind the indices. A list refresh keeps a choice only while
+    // the same app or profile is still at that index.
+    in-out property <string> running-app-choice: "";
+    in-out property <string> running-profile-choice: "";
+    in-out property <string> typed-profile-choice: "";
 
     callback panel-opened;
     callback panel-closed;
@@ -629,16 +636,56 @@ export component ProfilesPage inherits VerticalLayout {
     // Opening the page asks for a fresh list of running apps.
     init => { root.per-app-refresh-apps(); }
 
+    // A refreshed list can move or remove the chosen entry. Reset the picker
+    // rather than leaving the index pointing at another app or profile.
+    changed running-apps => {
+        if (root.running-app-index < 0
+            || root.running-app-index >= root.running-apps.length) {
+            root.running-app-index = -1;
+            root.running-app-choice = "";
+        } else if (root.running-apps[root.running-app-index] != root.running-app-choice) {
+            root.running-app-index = -1;
+            root.running-app-choice = "";
+        }
+    }
+
+    changed per-app-profiles => {
+        if (root.running-profile-index < 0
+            || root.running-profile-index >= root.per-app-profiles.length) {
+            root.running-profile-index = -1;
+            root.running-profile-choice = "";
+        } else if (root.per-app-profiles[root.running-profile-index]
+            != root.running-profile-choice) {
+            root.running-profile-index = -1;
+            root.running-profile-choice = "";
+        }
+
+        if (root.typed-profile-index < 0
+            || root.typed-profile-index >= root.per-app-profiles.length) {
+            root.typed-profile-index = -1;
+            root.typed-profile-choice = "";
+        } else if (root.per-app-profiles[root.typed-profile-index]
+            != root.typed-profile-choice) {
+            root.typed-profile-index = -1;
+            root.typed-profile-choice = "";
+        }
+    }
+
     function can-add-running() -> bool {
         return root.running-app-index >= 0
             && root.running-app-index < root.running-apps.length
+            && root.running-apps[root.running-app-index] == root.running-app-choice
             && root.running-profile-index >= 0
-            && root.running-profile-index < root.per-app-profiles.length;
+            && root.running-profile-index < root.per-app-profiles.length
+            && root.per-app-profiles[root.running-profile-index]
+                == root.running-profile-choice;
     }
 
     function can-add-typed() -> bool {
         return root.typed-profile-index >= 0
-            && root.typed-profile-index < root.per-app-profiles.length;
+            && root.typed-profile-index < root.per-app-profiles.length
+            && root.per-app-profiles[root.typed-profile-index]
+                == root.typed-profile-choice;
     }
 
     function add-from-running() {
@@ -1011,7 +1058,12 @@ export component ProfilesPage inherits VerticalLayout {
                         options: root.running-apps;
                         current-index: root.running-app-index;
                         enabled: root.running-apps.length > 0;
-                        chosen(index) => { root.running-app-index = index; }
+                        chosen(index) => {
+                            if (index >= 0 && index < root.running-apps.length) {
+                                root.running-app-index = index;
+                                root.running-app-choice = root.running-apps[index];
+                            }
+                        }
                     }
 
                     DropdownButton {
@@ -1020,7 +1072,12 @@ export component ProfilesPage inherits VerticalLayout {
                         options: root.per-app-profiles;
                         current-index: root.running-profile-index;
                         enabled: root.per-app-profiles.length > 0;
-                        chosen(index) => { root.running-profile-index = index; }
+                        chosen(index) => {
+                            if (index >= 0 && index < root.per-app-profiles.length) {
+                                root.running-profile-index = index;
+                                root.running-profile-choice = root.per-app-profiles[index];
+                            }
+                        }
                     }
 
                     ThemeButton {
@@ -1104,7 +1161,12 @@ export component ProfilesPage inherits VerticalLayout {
                         options: root.per-app-profiles;
                         current-index: root.typed-profile-index;
                         enabled: root.per-app-profiles.length > 0;
-                        chosen(index) => { root.typed-profile-index = index; }
+                        chosen(index) => {
+                            if (index >= 0 && index < root.per-app-profiles.length) {
+                                root.typed-profile-index = index;
+                                root.typed-profile-choice = root.per-app-profiles[index];
+                            }
+                        }
                     }
 
                     ThemeButton {

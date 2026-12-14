@@ -192,6 +192,21 @@ pub fn remove_rule(config: &mut Config, exe: &str) -> bool {
     true
 }
 
+/// Point every rule that uses `old_name` at `new_name`.
+///
+/// Profile names are compared ignoring case and surrounding spaces, like the
+/// rest of the profile list. Returns how many rules changed.
+pub fn rename_rule_profiles(config: &mut Config, old_name: &str, new_name: &str) -> usize {
+    let mut renamed = 0;
+    for rule in &mut config.per_app.rules {
+        if same_profile_name(&rule.profile, old_name) {
+            rule.profile = new_name.to_owned();
+            renamed += 1;
+        }
+    }
+    renamed
+}
+
 /// The saved rules, in the order they were added.
 pub fn list_rules(config: &Config) -> &[Rule] {
     &config.per_app.rules
@@ -288,15 +303,36 @@ impl RuleState {
     pub fn active_rule(&self) -> Option<&Rule> {
         self.active.as_ref().map(|active| &active.rule)
     }
+
+    /// Keep the active rule and its restore point pointing at a renamed
+    /// profile.
+    ///
+    /// A profile can be renamed while a rule is in front. The restore point
+    /// captured before the rule started must follow the new name too, or
+    /// leaving the app would fail to put the previous profile back.
+    pub fn rename_profile(&mut self, old_name: &str, new_name: &str) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if same_profile_name(&active.rule.profile, old_name) {
+            active.rule.profile = new_name.to_owned();
+        }
+        if let RestorePoint::Profile(name) = &mut active.restore
+            && same_profile_name(name, old_name)
+        {
+            *name = new_name.to_owned();
+        }
+    }
 }
 
 /// Whether two rules name the same app and profile, ignoring case and folders.
 fn same_rule(left: &Rule, right: &Rule) -> bool {
-    same_exe(&left.exe, &right.exe)
-        && left
-            .profile
-            .trim()
-            .eq_ignore_ascii_case(right.profile.trim())
+    same_exe(&left.exe, &right.exe) && same_profile_name(&left.profile, &right.profile)
+}
+
+/// Whether two profile names are the same, ignoring case and surrounding space.
+fn same_profile_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 /// Whether two executable values name the same file, ignoring case and folders.
@@ -829,6 +865,70 @@ mod tests {
         let empty: Config = toml::from_str(&text)?;
         assert!(list_rules(&empty).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn renaming_a_profile_updates_every_rule_that_uses_it() {
+        let mut config = Config {
+            per_app: PerAppConfig {
+                rules: vec![
+                    rule("game.exe", "Gaming"),
+                    rule("launcher.exe", "gaming"),
+                    rule("work.exe", "Work"),
+                ],
+            },
+            ..Config::default()
+        };
+
+        assert_eq!(rename_rule_profiles(&mut config, "GAMING", "Play"), 2);
+        assert_eq!(
+            list_rules(&config),
+            [
+                rule("game.exe", "Play"),
+                rule("launcher.exe", "Play"),
+                rule("work.exe", "Work"),
+            ]
+        );
+
+        assert_eq!(rename_rule_profiles(&mut config, "Missing", "Nope"), 0);
+        assert_eq!(list_rules(&config).len(), 3);
+    }
+
+    #[test]
+    fn renaming_a_profile_updates_the_active_rule_and_restore_point() {
+        let rules = vec![rule("game.exe", "Gaming")];
+        let profiles = vec![profile("Gaming"), profile("Day")];
+        let mut state = RuleState::default();
+        state.on_foreground(
+            "game.exe",
+            &rules,
+            &profiles,
+            RestorePoint::Profile("Day".into()),
+        );
+
+        state.rename_profile("gaming", "Play");
+        state.rename_profile("DAY", "Home");
+
+        assert_eq!(
+            state.active_rule().map(|rule| rule.profile.as_str()),
+            Some("Play")
+        );
+        match state.active.as_ref().map(|active| &active.restore) {
+            Some(RestorePoint::Profile(name)) => assert_eq!(name, "Home"),
+            other => panic!("expected a profile restore point, got {other:?}"),
+        }
+
+        // Other names, including a brightness restore point, stay untouched.
+        state.rename_profile("Other", "Nope");
+        assert_eq!(
+            state.active_rule().map(|rule| rule.profile.as_str()),
+            Some("Play")
+        );
+
+        let mut state = RuleState::default();
+        state.on_foreground("game.exe", &rules, &profiles, levels(40));
+        state.rename_profile("Gaming", "Play");
+        assert_eq!(state.leave(), Some(RuleAction::Restore(levels(40))));
     }
 
     #[test]
