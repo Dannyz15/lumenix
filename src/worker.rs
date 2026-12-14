@@ -230,6 +230,9 @@ pub struct Worker {
     /// brightness only (a `software_brightness` quirk) while other controls
     /// still use its base backend.
     software: BTreeMap<MonitorId, SoftwareDimBackend>,
+    /// Monitors whose brightness must use a software backend, with the name
+    /// used to recreate it if it is ever missing.
+    software_brightness: BTreeMap<MonitorId, String>,
     /// Monitors that didn't answer DDC/CI on the last refresh. Each refresh
     /// re-checks them with a single brightness read and never caches them.
     silent: HashSet<MonitorId>,
@@ -280,6 +283,7 @@ impl Worker {
             backends,
             owners: HashMap::new(),
             software: BTreeMap::new(),
+            software_brightness: BTreeMap::new(),
             silent: HashSet::new(),
             options,
             queue: WriteQueue::new(write_interval),
@@ -413,6 +417,7 @@ impl Worker {
         for id in stale {
             self.remove_software(&id);
         }
+        self.software_brightness.retain(|id, _| listed.contains(id));
         self.silent.retain(|id| listed.contains(id));
 
         self.emit(Event::Monitors(monitors));
@@ -498,6 +503,7 @@ impl Worker {
                 return Some(self.software_state(info, &connection, no_caps_answer));
             }
             self.remove_software(&id);
+            self.software_brightness.remove(&id);
             self.owners.insert(id, Owner::Base(base_index));
             return Some(MonitorState {
                 info,
@@ -561,6 +567,8 @@ impl Worker {
         // the rest of the card stays on the monitor's DDC/CI controls.
         let brightness_via_software = software_brightness && self.options.software_dimming;
         let brightness = if brightness_via_software {
+            self.software_brightness
+                .insert(id.clone(), info.name.clone());
             if !self.software.contains_key(&id) {
                 let backend = self.new_software_backend(&id, &info.name);
                 self.software.insert(id.clone(), backend);
@@ -570,6 +578,7 @@ impl Worker {
                 .and_then(|backend| backend.get_brightness(&id).ok())
         } else {
             self.remove_software(&id);
+            self.software_brightness.remove(&id);
             let known_controls = parsed_caps.is_some() || self.options.auto_detect;
             base_brightness
                 .filter(|_| !known_controls || controls.supports(vcp::BRIGHTNESS))
@@ -614,6 +623,8 @@ impl Worker {
         no_caps_answer: bool,
     ) -> MonitorState {
         let id = info.id.clone();
+        self.software_brightness
+            .insert(id.clone(), info.name.clone());
         if !self.software.contains_key(&id) {
             let backend = self.new_software_backend(&id, &info.name);
             self.software.insert(id.clone(), backend);
@@ -641,6 +652,7 @@ impl Worker {
                 eprintln!("lumenix: cannot restore software dimming on {id}: {error}");
             }
         }
+        self.software_brightness.clear();
         self.owners
             .retain(|_, owner| !matches!(owner, Owner::Software));
     }
@@ -716,6 +728,13 @@ impl Worker {
     ) -> Result<T> {
         if let Some(backend) = self.software.get_mut(id) {
             return call_with_retry(backend, call);
+        }
+        if let Some(name) = self.software_brightness.get(id).cloned() {
+            let backend = self.new_software_backend(id, &name);
+            self.software.insert(id.clone(), backend);
+            if let Some(backend) = self.software.get_mut(id) {
+                return call_with_retry(backend, call);
+            }
         }
         self.with_backend(id, call)
     }
@@ -2299,14 +2318,16 @@ software_brightness = true
 
         // Brightness writes go to the software backend, not the fake DDC one.
         fake.lock()?.writes.clear();
-        handle.send(Command::SetBrightness {
-            id: state.info.id.clone(),
-            value: 40,
-        })?;
-        assert_eq!(
-            next_value(&handle)?,
-            (state.info.id.clone(), vcp::BRIGHTNESS, brightness(40))
-        );
+        for level in [50, 100, 30] {
+            handle.send(Command::SetBrightness {
+                id: state.info.id.clone(),
+                value: level,
+            })?;
+            assert_eq!(
+                next_value(&handle)?,
+                (state.info.id.clone(), vcp::BRIGHTNESS, brightness(level))
+            );
+        }
         assert!(
             fake.lock()?.writes.is_empty(),
             "brightness must not be written over DDC/CI"
@@ -2344,6 +2365,81 @@ software_brightness = true
             .first()
             .ok_or("the monitor is missing after off")?;
         assert_eq!(off_state.brightness, Some(brightness(50)));
+        Ok(())
+    }
+
+    #[test]
+    fn software_brightness_still_works_on_the_cached_probe_path() -> TestResult {
+        let path = std::env::temp_dir().join(format!(
+            "lumenix-worker-cached-quirk-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"
+[[quirks]]
+model = "MSI PRO MP251"
+edid_manufacturer = "CND"
+edid_product = 0x60D2
+software_brightness = true
+"#,
+        )?;
+        let quirk_db = QuirkDb::with_user_file(&path);
+        let _ = std::fs::remove_file(&path);
+
+        // First start: no cache yet, so the model is probed.
+        let first_fake = shared_fake(FakeBackend::new(vec![FakeMonitor::msi_mp251()]));
+        let mut options = configured_options();
+        options.quirk_db = quirk_db.clone();
+        let first = Worker::spawn_configured(vec![Box::new(first_fake)], options);
+        let outcome = refresh_collect(&first)?;
+        assert_eq!(outcome.probes.len(), 1);
+        drop(first);
+
+        // Save the probe result the way the app saves it to config.toml.
+        let mut config = Config::default();
+        for (key, result) in outcome.probes {
+            config.store_probe(key, result);
+        }
+        config.remember(&outcome.monitors[0].info.id, vcp::BRIGHTNESS, 60);
+
+        // Second start: cached probe, remembered brightness, same user quirk.
+        let fake = shared_fake(FakeBackend::new(vec![FakeMonitor::msi_mp251()]));
+        let mut options = WorkerOptions::from_config(&config, true);
+        options.quirk_db = quirk_db;
+        options.detect_connection = Box::new(|_| ConnectionInfo::direct());
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], options);
+        let outcome = refresh_collect(&handle)?;
+        assert!(outcome.probes.is_empty(), "the cached probe should be used");
+        let state = outcome
+            .monitors
+            .first()
+            .ok_or("the MSI monitor is missing")?;
+
+        assert_eq!(state.info.kind, BackendKind::Fake);
+        assert_eq!(state.brightness, Some(brightness(100)));
+        assert!(
+            state
+                .caps
+                .as_ref()
+                .is_some_and(|caps| caps.supports(vcp::CONTRAST))
+        );
+
+        fake.lock()?.writes.clear();
+        for level in [30, 70, 100, 40, 60] {
+            handle.send(Command::SetBrightness {
+                id: state.info.id.clone(),
+                value: level,
+            })?;
+            assert_eq!(
+                next_value(&handle)?,
+                (state.info.id.clone(), vcp::BRIGHTNESS, brightness(level))
+            );
+        }
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "brightness must go to the software backend on the cached path"
+        );
         Ok(())
     }
 

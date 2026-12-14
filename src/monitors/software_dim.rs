@@ -277,6 +277,7 @@ struct FakeDisplay {
     current: GammaRamp,
     overlay: Option<u8>,
     refuse_gamma: bool,
+    ignore_gamma_below: Option<u16>,
 }
 
 impl FakePlatform {
@@ -294,6 +295,7 @@ impl FakePlatform {
                 current: original,
                 overlay: None,
                 refuse_gamma: false,
+                ignore_gamma_below: None,
             },
         );
         Self {
@@ -314,6 +316,14 @@ impl FakePlatform {
     fn refuse_gamma(&self, id: &MonitorId, refuse: bool) {
         if let Some(display) = self.lock().displays.get_mut(&id.0) {
             display.refuse_gamma = refuse;
+        }
+    }
+
+    /// Mimic Windows: accept a ramp below `floor` without applying it.
+    #[cfg(test)]
+    fn ignore_gamma_below(&self, id: &MonitorId, floor: Option<u16>) {
+        if let Some(display) = self.lock().displays.get_mut(&id.0) {
+            display.ignore_gamma_below = floor;
         }
     }
 
@@ -366,6 +376,12 @@ impl Platform for FakePlatform {
             .ok_or_else(|| Error::NotFound(id.clone()))?;
         if display.refuse_gamma {
             return Err(Error::Os("injected gamma refusal".into()));
+        }
+        if display
+            .ignore_gamma_below
+            .is_some_and(|floor| ramp[0][255] < floor)
+        {
+            return Ok(());
         }
         display.current = *ramp;
         Ok(())
@@ -489,8 +505,19 @@ impl<P: Platform> Inner<P> {
         }
         match self.platform.write_gamma(&self.id, ramp) {
             Ok(()) => {
-                self.gamma_written = true;
-                Ok(())
+                // Windows can return TRUE while silently ignoring a ramp it
+                // considers unreadable (for example, a very dark one). Verify
+                // the ramp actually took effect; otherwise use the overlay.
+                match self.platform.read_gamma(&self.id) {
+                    Ok(applied) if applied == *ramp => {
+                        self.gamma_written = true;
+                        Ok(())
+                    }
+                    _ => {
+                        let was_written = self.gamma_written;
+                        self.fallback_to_overlay(was_written)
+                    }
+                }
             }
             Err(_) => {
                 let was_written = self.gamma_written;
@@ -528,7 +555,9 @@ impl<P: Platform> Inner<P> {
             return Ok(());
         };
         self.platform.write_gamma(&self.id, &original)?;
-        self.original_gamma = None;
+        // Keep the original ramp cached for later dimming sessions, so
+        // returning to 100 % and dimming again does not depend on re-reading
+        // the display's current ramp.
         self.gamma_written = false;
         self.clear_gamma_flag();
         Ok(())
@@ -1603,6 +1632,57 @@ mod tests {
     }
 
     #[test]
+    fn gamma_dims_again_after_returning_to_100_percent() -> TestResult {
+        let original = sample_ramp();
+        let fake = FakePlatform::with_original(&id(), original);
+        let mut backend = backend_with(&fake);
+
+        backend.set_brightness(&id(), 50)?;
+        assert_eq!(fake.current_gamma(&id()), Some(gamma_ramp(50)));
+
+        backend.set_brightness(&id(), 100)?;
+        assert_eq!(fake.current_gamma(&id()), Some(original));
+        assert!(!fake.is_flagged(&id()));
+
+        backend.set_brightness(&id(), 30)?;
+        assert_eq!(fake.current_gamma(&id()), Some(gamma_ramp(30)));
+        assert_eq!(backend.get_brightness(&id())?.current, 30);
+        assert!(fake.is_flagged(&id()));
+
+        backend.set_brightness(&id(), 100)?;
+        assert_eq!(fake.current_gamma(&id()), Some(original));
+        Ok(())
+    }
+
+    #[test]
+    fn a_silently_ignored_gamma_ramp_falls_back_to_the_overlay() -> TestResult {
+        let original = sample_ramp();
+        let fake = FakePlatform::with_original(&id(), original);
+        fake.ignore_gamma_below(&id(), Some(32_768));
+        let mut backend = backend_with(&fake);
+
+        backend.set_brightness(&id(), 50)?;
+        assert_eq!(fake.current_gamma(&id()), Some(gamma_ramp(50)));
+        assert_eq!(fake.overlay(&id()), None);
+
+        backend.set_brightness(&id(), 100)?;
+        assert_eq!(fake.current_gamma(&id()), Some(original));
+
+        // Windows returns TRUE but ignores this dark ramp; the backend detects
+        // that and dims with the overlay instead.
+        backend.set_brightness(&id(), 30)?;
+        assert_eq!(fake.current_gamma(&id()), Some(original));
+        assert_eq!(fake.overlay(&id()), Some(overlay_alpha(30)));
+        assert_eq!(backend.get_brightness(&id())?.current, 30);
+        assert!(!fake.is_flagged(&id()));
+
+        backend.set_brightness(&id(), 100)?;
+        assert_eq!(fake.overlay(&id()), None);
+        assert_eq!(fake.current_gamma(&id()), Some(original));
+        Ok(())
+    }
+
+    #[test]
     fn brightness_below_the_floor_is_clamped() -> TestResult {
         let fake = FakePlatform::new(&id());
         let mut backend = backend_with(&fake);
@@ -1741,6 +1821,11 @@ mod tests {
         write_flag_file(&path, &BTreeSet::new())?;
         assert!(!path.exists());
         assert!(read_flag_file(&path).is_empty());
+
+        // The flag can be recreated after a restore to 100 %.
+        write_flag_file(&path, &ids)?;
+        assert_eq!(read_flag_file(&path), ids);
+        let _ = fs::remove_file(&path);
         Ok(())
     }
 
