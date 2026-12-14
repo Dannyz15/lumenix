@@ -22,7 +22,7 @@ use crate::schedule::{LocalDateTime, Pause, PausePolicy, PauseState};
 pub enum Source {
     /// Auto brightness.
     Auto,
-    /// A per-app profile (planned for M8).
+    /// A per-app profile.
     PerApp,
     /// Idle dimming (planned for M8).
     Idle,

@@ -9,6 +9,7 @@
 //! it; "Quit" in the tray menu is the way out.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ use slint::{
     ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::app_watch::{self, AppWatch, RestorePoint, RuleAction, RuleState};
 use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
 use crate::cli;
@@ -164,6 +166,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     // monitor IDs), so callbacks can send commands by monitor ID.
     let cards = Rc::new(RefCell::new(Cards::default()));
     let auto = Rc::new(RefCell::new(AutoState::default()));
+    let per_app = Rc::new(RefCell::new(PerAppState::default()));
 
     let state = Rc::new(FlyoutState::default());
     let settings_state = Rc::new(SettingsState::default());
@@ -207,6 +210,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         model: &model,
         cards: &cards,
         worker: &worker,
+        per_app: &per_app,
     });
     sync_settings_window(
         &settings_window,
@@ -224,6 +228,23 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &auto.borrow(),
     );
     sync_linked(&window, &settings.borrow());
+
+    if features::is_enabled(&settings.borrow().config, Feature::PerAppProfiles) {
+        set_per_app_enabled(
+            true,
+            &per_app,
+            &ApplyContext {
+                window: &window,
+                model: &model,
+                cards: &cards,
+                settings: &settings,
+                worker: &worker,
+                tray: &tray,
+                auto: &auto,
+                osd: &osd,
+            },
+        );
+    }
 
     // Esc, the window's close button and clicking elsewhere all hide the
     // flyout; only "Quit" in the tray menu ends the app.
@@ -286,6 +307,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let updates = Rc::clone(&updates);
         let hotkey_manager = Rc::clone(&hotkey_manager);
         let auto = Rc::clone(&auto);
+        let per_app = Rc::clone(&per_app);
         let osd = Rc::clone(&osd);
         let system_events = Rc::clone(&system_events);
         let restore = Rc::clone(&restore);
@@ -297,6 +319,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             else {
                 return;
             };
+            poll_per_app(
+                &per_app,
+                &ApplyContext {
+                    window: &window,
+                    model: &model,
+                    cards: &cards,
+                    settings: &settings,
+                    worker: &worker,
+                    tray: &tray,
+                    auto: &auto,
+                    osd: &osd,
+                },
+            );
             let mut settings = settings.borrow_mut();
             let theme_changed = {
                 let mut theme_state = theme_state.borrow_mut();
@@ -1038,6 +1073,218 @@ impl AutoState {
 /// Whether a stored location is old enough to refresh.
 fn location_is_stale(updated: u64, now: u64) -> bool {
     now.saturating_sub(updated) >= LOCATION_REFRESH_SECS
+}
+
+/// The foreground watch and the active rule, while per-app profiles are on.
+#[derive(Debug, Default)]
+struct PerAppState {
+    /// `None` while the feature is off or the watch could not start.
+    watch: Option<AppWatch>,
+    rules: RuleState,
+    /// The app in front when the watch started still needs its first check.
+    check_foreground: bool,
+}
+
+impl PerAppState {
+    /// Start the watch unless it is already running.
+    fn start(&mut self) -> Result<(), String> {
+        if self.watch.is_some() {
+            return Ok(());
+        }
+        self.watch = Some(AppWatch::start()?);
+        self.check_foreground = true;
+        Ok(())
+    }
+
+    /// Stop the watch and return what the active rule must put back.
+    fn stop(&mut self) -> Option<RestorePoint> {
+        self.watch = None;
+        self.check_foreground = false;
+        match self.rules.leave() {
+            Some(RuleAction::Restore(restore)) => Some(restore),
+            _ => None,
+        }
+    }
+}
+
+/// Turn the per-app watch on or off.
+///
+/// Turning it off restores what was active before the first rule applied and
+/// unhooks the foreground listener. Turning it on also checks the app in front
+/// on the next tick, because the hook only reports later changes.
+fn set_per_app_enabled(enabled: bool, state: &RefCell<PerAppState>, context: &ApplyContext<'_>) {
+    if enabled {
+        if let Err(error) = state.borrow_mut().start() {
+            eprintln!("lumenix: cannot watch the app in front: {error}");
+        }
+    } else {
+        let restore = state.borrow_mut().stop();
+        if let Some(restore) = restore {
+            restore_per_app(&restore, context);
+        }
+    }
+}
+
+/// Collect every foreground change the watcher reported.
+fn poll_per_app(state: &RefCell<PerAppState>, context: &ApplyContext<'_>) {
+    // Wait until the worker has listed the monitors, so the first profile can
+    // write to them. The flag stays set while the list is still empty.
+    let ready = {
+        let state = state.borrow();
+        state.check_foreground && !context.cards.borrow().states.is_empty()
+    };
+    if ready {
+        state.borrow_mut().check_foreground = false;
+        if let Some(exe) = app_watch::foreground_exe() {
+            per_app_foreground(&exe, state, context);
+        }
+    }
+
+    loop {
+        let exe = {
+            let state = state.borrow();
+            let Some(watch) = state.watch.as_ref() else {
+                return;
+            };
+            watch.poll()
+        };
+        let Some(exe) = exe else {
+            break;
+        };
+        per_app_foreground(&exe, state, context);
+    }
+}
+
+/// Match one app in front and apply or restore its profile.
+fn per_app_foreground(exe: &str, state: &RefCell<PerAppState>, context: &ApplyContext<'_>) {
+    let (action, missing_profile) = {
+        let settings = context.settings.borrow();
+        let rules = &settings.config.per_app.rules;
+        let profiles = &settings.config.profiles;
+        let missing_profile = app_watch::rule_for(rules, exe)
+            .is_some_and(|rule| profiles::find(profiles, &rule.profile).is_none());
+        let restore = restore_point(&settings, &context.cards.borrow());
+        let action = state
+            .borrow_mut()
+            .rules
+            .on_foreground(exe, rules, profiles, restore);
+        (action, missing_profile)
+    };
+
+    if missing_profile {
+        eprintln!("lumenix: the per-app rule for {exe} names a profile that no longer exists");
+    }
+
+    match action {
+        Some(RuleAction::Apply { profile, .. }) => apply_rule_profile(&profile, context),
+        Some(RuleAction::Restore(restore)) => restore_per_app(&restore, context),
+        None => {}
+    }
+}
+
+/// What to put back when the rule ends: the active profile, or the current
+/// brightness values when no profile was active.
+fn restore_point(settings: &Settings, cards: &Cards) -> RestorePoint {
+    if let Some(name) = settings.active_profile() {
+        return RestorePoint::Profile(name.to_owned());
+    }
+    RestorePoint::Brightness(
+        cards
+            .states
+            .iter()
+            .filter_map(|state| {
+                let brightness = state.brightness?;
+                Some((state.info.id.0.clone(), brightness.current))
+            })
+            .collect(),
+    )
+}
+
+/// Apply a rule's profile through the normal profile write path.
+fn apply_rule_profile(name: &str, context: &ApplyContext<'_>) {
+    let profile = {
+        let settings = context.settings.borrow();
+        profiles::find(&settings.config.profiles, name).cloned()
+    };
+    let Some(profile) = profile else {
+        eprintln!("lumenix: cannot apply the per-app profile {name:?}: it no longer exists");
+        return;
+    };
+    apply_profile_value_with(&profile, context, ProfileApply::PerApp);
+}
+
+/// Put the state from before the first rule back.
+fn restore_per_app(restore: &RestorePoint, context: &ApplyContext<'_>) {
+    // The rule's claims, and any manual change made while it was active, must
+    // not keep beating the state we are putting back.
+    {
+        let mut auto = context.auto.borrow_mut();
+        auto.arbiter.release_source(Source::PerApp);
+        auto.arbiter.release_source(Source::Manual);
+    }
+    match restore {
+        RestorePoint::Profile(name) => {
+            let profile = {
+                let settings = context.settings.borrow();
+                profiles::find(&settings.config.profiles, name).cloned()
+            };
+            match profile {
+                Some(profile) => apply_profile_value_with(&profile, context, ProfileApply::Manual),
+                None => {
+                    eprintln!("lumenix: cannot restore the profile {name:?}: it no longer exists");
+                    context.settings.borrow_mut().set_active_profile(None);
+                    context.settings.borrow_mut().save_now();
+                    sync_profiles(context.window, context.settings, context.tray);
+                }
+            }
+        }
+        RestorePoint::Brightness(levels) => restore_brightness(levels, context),
+    }
+}
+
+/// Put back the brightness values captured before a rule applied.
+///
+/// This is a one-off write, not a new manual claim, so auto brightness can
+/// carry on afterwards.
+fn restore_brightness(levels: &BTreeMap<String, u16>, context: &ApplyContext<'_>) {
+    let mut commands = Vec::new();
+    let mut changes = Vec::new();
+    {
+        let cards = context.cards.borrow();
+        for (id, value) in levels {
+            let Some(state) = cards.states.iter().find(|state| &state.info.id.0 == id) else {
+                continue;
+            };
+            let Some(brightness) = state.brightness else {
+                continue;
+            };
+            let value = (*value).min(brightness.max);
+            let id = MonitorId(id.clone());
+            changes.push((id.clone(), level_from_value(value, brightness.max)));
+            commands.push(Command::SetBrightness { id, value });
+        }
+    }
+
+    if !commands.is_empty() {
+        for command in &commands {
+            let _ = context.worker.send(command.clone());
+        }
+        {
+            let mut cards = context.cards.borrow_mut();
+            cards.apply_commands(&commands);
+            set_all_rows(context.model, &cards);
+        }
+        show_osd(context.osd, OsdSource::Profile, &changes);
+        if features::is_enabled(&context.settings.borrow().config, Feature::LinkedBrightness) {
+            let levels = linked_levels(&context.cards.borrow());
+            let mut settings = context.settings.borrow_mut();
+            settings.config.linked.capture(levels);
+            settings.save.touch(Instant::now());
+        }
+    }
+    context.settings.borrow_mut().set_active_profile(None);
+    context.settings.borrow_mut().save_now();
+    sync_profiles(context.window, context.settings, context.tray);
 }
 
 /// One auto brightness tick: collect a location, resume a due pause, move each
@@ -2165,6 +2412,7 @@ struct SettingsContext<'a> {
     model: &'a Rc<VecModel<CardData>>,
     cards: &'a Rc<RefCell<Cards>>,
     worker: &'a Rc<WorkerHandle>,
+    per_app: &'a Rc<RefCell<PerAppState>>,
 }
 
 /// Everything the flyout callbacks need.
@@ -2195,6 +2443,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         model,
         cards,
         worker,
+        per_app,
     } = context;
     let weak = window.as_weak();
     let flyout_window = flyout.as_weak();
@@ -2596,6 +2845,9 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let feature_state = Rc::clone(state);
     let feature_flyout = flyout_window.clone();
     let feature_osd = Rc::clone(osd);
+    let feature_per_app = Rc::clone(per_app);
+    let feature_model = Rc::clone(model);
+    let feature_worker = Rc::clone(worker);
     let weak = window.as_weak();
     window.on_feature_toggled(move |key, checked| {
         let Some(feature) = feature_from_key(key.as_str()) else {
@@ -2620,6 +2872,25 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         }
         if let Some(window) = weak.upgrade() {
             let flyout = feature_flyout.upgrade();
+            if feature == Feature::PerAppProfiles
+                && changed
+                && let Some(flyout) = flyout.as_ref()
+            {
+                set_per_app_enabled(
+                    checked,
+                    &feature_per_app,
+                    &ApplyContext {
+                        window: flyout,
+                        model: &feature_model,
+                        cards: &feature_cards,
+                        settings: &feature_settings,
+                        worker: &feature_worker,
+                        tray: &feature_tray,
+                        auto: &feature_auto,
+                        osd: &feature_osd,
+                    },
+                );
+            }
             sync_feature_switches(&window, &feature_settings.borrow(), &feature_state);
             sync_auto_windows(
                 flyout.as_ref(),
@@ -3353,9 +3624,21 @@ fn apply_profile(index: usize, context: &ApplyContext<'_>) {
     }
 }
 
-/// Queue a profile's writes, replace its Manual claims and show the values.
+/// Which kind of change asked for a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileApply {
+    /// The user chose the profile, from the flyout, Settings, the tray or a key.
+    Manual,
+    /// A per-app rule chose it.
+    PerApp,
+}
+
+/// Queue a profile's writes, replace its claims and show the values.
 ///
-/// Returns the brightness changes, in 0-100 levels, for the on-screen popup.
+/// A manual profile takes Manual claims, as before. A per-app profile takes
+/// PerApp claims instead, so idle dimming and a later manual change still win;
+/// it also drops the old Manual claims so entering an app can change the
+/// screen. Returns the brightness changes, in 0-100 levels, for the popup.
 fn apply_profile_writes(
     commands: &[Command],
     model: &VecModel<CardData>,
@@ -3363,22 +3646,50 @@ fn apply_profile_writes(
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
     auto: &RefCell<AutoState>,
+    apply: ProfileApply,
 ) -> Vec<(MonitorId, u8)> {
     let claims = {
         let cards = cards.borrow();
         profile_claims(&cards, commands)
     };
 
-    for (id, level) in &claims {
-        claim_manual(auto, settings, id.clone(), *level);
+    if apply == ProfileApply::Manual {
+        for (id, level) in &claims {
+            claim_manual(auto, settings, id.clone(), *level);
+        }
+    } else if !claims.is_empty() {
+        let mut auto = auto.borrow_mut();
+        auto.arbiter.release_source(Source::Manual);
+        auto.arbiter.release_source(Source::PerApp);
+        for (id, level) in &claims {
+            auto.arbiter
+                .request(id.clone(), Source::PerApp, *level, None);
+        }
     }
+    let levels = claims.iter().cloned().collect::<BTreeMap<_, _>>();
+    let now = LocalDateTime::now();
 
+    let mut sent = Vec::new();
+    let mut changes = Vec::new();
     for command in commands {
+        if let Command::SetBrightness { id, .. } = command
+            && apply == ProfileApply::PerApp
+            && let Some(now) = now
+            && auto.borrow().arbiter.source_for(id, now) != Some(Source::PerApp)
+        {
+            continue;
+        }
+        if let Command::SetBrightness { id, .. } = command
+            && let Some(level) = levels.get(id)
+        {
+            changes.push((id.clone(), *level));
+        }
         let _ = worker.send(command.clone());
+        sent.push(command.clone());
     }
 
     let mut cards = cards.borrow_mut();
-    cards.apply_commands(commands);
+    cards.apply_commands(&sent);
     set_all_rows(model, &cards);
 
     // A profile writes its own per-screen values, so the gaps are now the
@@ -3389,11 +3700,16 @@ fn apply_profile_writes(
         settings.config.linked.capture(levels);
         settings.save.touch(Instant::now());
     }
-    claims
+    changes
 }
 
 /// Apply a profile to the monitors connected now and make it active.
 fn apply_profile_value(profile: &Profile, context: &ApplyContext<'_>) {
+    apply_profile_value_with(profile, context, ProfileApply::Manual);
+}
+
+/// Apply a profile, recording how it was chosen.
+fn apply_profile_value_with(profile: &Profile, context: &ApplyContext<'_>, apply: ProfileApply) {
     let commands = {
         let cards = context.cards.borrow();
         profiles::commands(profile, &cards.states)
@@ -3406,6 +3722,7 @@ fn apply_profile_value(profile: &Profile, context: &ApplyContext<'_>) {
         context.settings,
         context.worker,
         context.auto,
+        apply,
     );
     show_osd(context.osd, OsdSource::Profile, &changes);
 
@@ -5552,7 +5869,15 @@ mod tests {
             let cards = cards.borrow();
             profiles::commands(&evening, &cards.states)
         };
-        apply_profile_writes(&commands, &model, &cards, &settings, &worker, &auto);
+        apply_profile_writes(
+            &commands,
+            &model,
+            &cards,
+            &settings,
+            &worker,
+            &auto,
+            ProfileApply::Manual,
+        );
 
         assert_eq!(cards.borrow().data[0].brightness, Some(value(70, 100)));
         assert_eq!(model_brightness(&model, 0), Some(70));
@@ -5739,6 +6064,49 @@ mod tests {
             update.release_url().as_deref(),
             Some("https://github.com/Dannyz15/lumenix/releases/tag/v0.2.0-rc2")
         );
+    }
+
+    #[test]
+    fn per_app_restore_point_uses_the_active_profile_or_brightness() {
+        let cards = Cards::from_states(&[msi_state()]);
+        let mut settings = test_settings(false, PausePolicy::OneHour);
+
+        assert_eq!(
+            restore_point(&settings, &cards),
+            RestorePoint::Brightness(BTreeMap::from([(msi_id().0, 50)]))
+        );
+
+        settings
+            .config
+            .profiles
+            .push(profile("Day", false, MonitorValues::default()));
+        settings.set_active_profile(Some("Day".into()));
+        assert_eq!(
+            restore_point(&settings, &cards),
+            RestorePoint::Profile("Day".into())
+        );
+    }
+
+    #[test]
+    fn turning_per_app_off_restores_and_stops_the_watch() {
+        let rules = vec![app_watch::Rule {
+            exe: "game.exe".into(),
+            profile: "Gaming".into(),
+        }];
+        let profiles = vec![profile("Gaming", false, MonitorValues::default())];
+        let restore = RestorePoint::Brightness(BTreeMap::from([(msi_id().0, 40)]));
+        let mut state = PerAppState::default();
+
+        assert!(matches!(
+            state
+                .rules
+                .on_foreground("game.exe", &rules, &profiles, restore.clone()),
+            Some(RuleAction::Apply { .. })
+        ));
+
+        assert_eq!(state.stop(), Some(restore));
+        assert!(state.watch.is_none());
+        assert!(state.rules.active_rule().is_none());
     }
 
     #[cfg(windows)]

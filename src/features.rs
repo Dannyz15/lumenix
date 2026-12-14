@@ -206,6 +206,7 @@ impl Feature {
                 | Self::RestoreOnWake
                 | Self::LinkedBrightness
                 | Self::TrayScroll
+                | Self::PerAppProfiles
         )
     }
 
@@ -431,6 +432,7 @@ mod tests {
                     | Feature::RestoreOnWake
                     | Feature::LinkedBrightness
                     | Feature::TrayScroll
+                    | Feature::PerAppProfiles
             );
             assert_eq!(
                 feature.available(),

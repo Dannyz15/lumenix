@@ -23,6 +23,7 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
 - **On-screen popup** *(next version)*: a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
 - **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
+- **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave
 - **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -33,7 +34,6 @@ The latest release is **v0.2.0**. Items marked *(next version)* are already in t
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
-- **Per-app profiles** (for example, switch automatically when a game opens)
 - **Optional extras,** each with its own on/off switch: idle dimming, input switching, monitor power off
 - **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
@@ -164,15 +164,25 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
+
+**Per-app profiles** applies the profile you chose for an app while that app is in front. When you leave it, Lumenix puts back the profile that was active before, or the brightness levels if no profile was active. Switching straight from one rule app to another applies the second app's profile and still returns to the original state afterwards. Matching uses the executable file name only, ignoring case and any folder path, and a rule whose profile was deleted is ignored. The foreground watch runs only while the switch is on. Rules live in `config.toml`:
+
+```toml
+[[per_app.rules]]
+exe = "game.exe"
+profile = "Gaming"
+```
+
+Turn the feature on with the **Per-app profiles** switch or `per_app_profiles = true` in `[features]`.
 
 **Restore after sleep** puts each monitor's last brightness, contrast, colour preset and RGB gains back after the PC wakes from sleep or hibernate, the display layout changes, or a monitor is plugged back in. It waits about two seconds for the burst of Windows messages to settle and retries a few times while DDC/CI wakes up. Values that already match are not written, monitors with no remembered values are left alone, and auto brightness takes over again afterwards.
 
 Three switches keep their existing setting instead of being duplicated in `[features]`: auto brightness is `[auto] enabled`, the update check is `[updates] check_automatically`, and Start with Windows is `[settings] autostart` (plus the Run key that the tray menu changes).
 
-When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**. Idle dimming and per-app profiles arrive in a later version.
+When more than one thing wants to set brightness, one arbiter decides per monitor: **manual** changes (a slider, hotkey or profile) win over **idle dimming**, which wins over **per-app profiles**, which win over **auto brightness**. Idle dimming arrives in a later version.
 
 ## Updates
 
@@ -211,6 +221,8 @@ To switch it off, use the **Check for updates automatically** switch in **Settin
 An update is only installed when you ask for it, and every download is signature-checked with the key built into Lumenix: a tampered or unsigned download is refused, never installed.
 
 Lumenix asks Windows for an approximate location only for sunrise/sunset mode, rounds it to about 1 km and keeps it on the PC.
+
+While **Per-app profiles** is on, Lumenix reads the file name of the app in front so it can match your rules. The name is used for that match only: it is never saved to the settings file and never sent anywhere. The watch stops as soon as the switch is turned off.
 
 ## Contributing
 
