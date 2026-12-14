@@ -658,6 +658,12 @@ mod tests {
             caps_text: None,
             caps,
             values,
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         })
     }
 
@@ -895,6 +901,12 @@ mod tests {
             caps_text: None,
             caps: Some(msi_caps()),
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         };
         let config = config_with(&[(
             msi_id(),

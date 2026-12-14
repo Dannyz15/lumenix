@@ -209,6 +209,8 @@ impl Feature {
                 | Self::IdleDimming
                 | Self::PerAppProfiles
                 | Self::InputPower
+                | Self::SoftwareDimming
+                | Self::AutoDetect
         )
     }
 
@@ -437,6 +439,8 @@ mod tests {
                     | Feature::IdleDimming
                     | Feature::PerAppProfiles
                     | Feature::InputPower
+                    | Feature::SoftwareDimming
+                    | Feature::AutoDetect
             );
             assert_eq!(
                 feature.available(),

@@ -369,6 +369,12 @@ mod tests {
             caps_text: None,
             caps,
             values,
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         }
     }
 
@@ -383,6 +389,12 @@ mod tests {
             caps_text: None,
             caps: None,
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         }
     }
 

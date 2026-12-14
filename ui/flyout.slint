@@ -31,6 +31,8 @@ export struct CardData {
     input-name: string,
     // Whether the monitor lists DPM off, so the card shows a power button.
     has-power: bool,
+    // Connection limitation or DDC/CI tip shown under the controls.
+    note: string,
     error: string,
     // Whether the card should show the "Report this monitor" link.
     report-problem: bool,
@@ -1334,7 +1336,7 @@ component MonitorCard inherits VerticalLayout {
                 }
             }
 
-            SliderRow {
+            if (root.card.brightness-max > 0) : SliderRow {
                 use-icon: true;
                 icon: @image-url("icons/sun.svg");
                 value: root.card.brightness;
@@ -1363,7 +1365,7 @@ component MonitorCard inherits VerticalLayout {
                 padding-top: 2px;
                 spacing: 8px;
 
-                SliderRow {
+                if (root.card.contrast-max > 0) : SliderRow {
                     label: "Contrast";
                     value: root.card.contrast;
                     maximum: root.card.contrast-max;
@@ -1398,35 +1400,47 @@ component MonitorCard inherits VerticalLayout {
                     }
                 }
 
-                SliderRow {
-                    label: "Red";
-                    value: root.card.red;
-                    maximum: root.card.gain-max;
-                    tint: Theme.red;
-                    enabled: root.card.gains-enabled;
-                    accessible-label-text: "Red gain, " + root.card.name;
-                    changed(value) => { root.gain-changed(0, value); }
-                }
+                if (root.card.gain-max > 0) : VerticalLayout {
+                    spacing: 8px;
 
-                SliderRow {
-                    label: "Green";
-                    value: root.card.green;
-                    maximum: root.card.gain-max;
-                    tint: Theme.green;
-                    enabled: root.card.gains-enabled;
-                    accessible-label-text: "Green gain, " + root.card.name;
-                    changed(value) => { root.gain-changed(1, value); }
-                }
+                    SliderRow {
+                        label: "Red";
+                        value: root.card.red;
+                        maximum: root.card.gain-max;
+                        tint: Theme.red;
+                        enabled: root.card.gains-enabled;
+                        accessible-label-text: "Red gain, " + root.card.name;
+                        changed(value) => { root.gain-changed(0, value); }
+                    }
 
-                SliderRow {
-                    label: "Blue";
-                    value: root.card.blue;
-                    maximum: root.card.gain-max;
-                    tint: Theme.blue;
-                    enabled: root.card.gains-enabled;
-                    accessible-label-text: "Blue gain, " + root.card.name;
-                    changed(value) => { root.gain-changed(2, value); }
+                    SliderRow {
+                        label: "Green";
+                        value: root.card.green;
+                        maximum: root.card.gain-max;
+                        tint: Theme.green;
+                        enabled: root.card.gains-enabled;
+                        accessible-label-text: "Green gain, " + root.card.name;
+                        changed(value) => { root.gain-changed(1, value); }
+                    }
+
+                    SliderRow {
+                        label: "Blue";
+                        value: root.card.blue;
+                        maximum: root.card.gain-max;
+                        tint: Theme.blue;
+                        enabled: root.card.gains-enabled;
+                        accessible-label-text: "Blue gain, " + root.card.name;
+                        changed(value) => { root.gain-changed(2, value); }
+                    }
                 }
+            }
+
+            if (root.card.note != "") : Text {
+                text: root.card.note;
+                font-size: 11px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: text;
             }
         }
     }
@@ -1581,6 +1595,7 @@ export component Flyout inherits Window {
             input-index: 1,
             input-name: "HDMI-1",
             has-power: true,
+            note: "",
             error: "",
             report-problem: false,
         },
@@ -1605,6 +1620,7 @@ export component Flyout inherits Window {
             input-index: -1,
             input-name: "",
             has-power: false,
+            note: "",
             error: "",
             report-problem: false,
         },

@@ -6,14 +6,15 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **Multi-brand monitor cards:** each card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, quirks add friendly names and per-model fixes, screens without DDC/CI use a **Software** brightness slider when Software dimming is on, and USB-C, dock, hub or DisplayLink limits are explained right on the card.
 - **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
-- **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards start using it in a later update.
-- **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits or a previous run crashed.
+- **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards use it to hide, add and rename controls.
+- **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits, the feature is turned off or a previous run crashed. A screen without DDC/CI gets a tip to turn it on in its menu.
 - **Monitors page and monitor reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** pre-fills a GitHub issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
 
 ### Improved
 
-- **Auto-detect:** Lumenix checks which brightness, colour, input and power controls each monitor model really supports, without changing anything on screen, and remembers the result so later starts skip the check. Controls that don't answer are hidden.
+- **Auto-detect:** Lumenix checks which brightness, colour, input and power controls each monitor model really supports, without changing anything on screen, and remembers the result so later starts skip the check. Controls that don't answer are hidden. Turn **Auto-detect** off in Settings → Features to trust the monitor's capabilities string and quirks only.
 
 ## [0.3.0] - 2026-12-14
 

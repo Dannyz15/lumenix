@@ -1,36 +1,23 @@
 //! The Settings → Monitors page state and what each screen reports.
 //!
-//! This is pure presentation logic: it turns the worker's monitor states plus
-//! the cached probe, quirks lookup and connection result into one row per
-//! monitor. The app gathers those inputs from the same data the monitor cards
-//! use, so the page and the cards never disagree.
+//! This is pure presentation logic: it turns the worker's monitor states into
+//! one row per monitor. The worker already applies the probe, quirks,
+//! connection detection and software routing, so the page and the report read
+//! the same data as the monitor cards.
 
 use std::collections::BTreeSet;
 
 use crate::monitor_report::{self, ReportData};
-use crate::monitors::connection::{Connection, ConnectionInfo};
-use crate::monitors::probe::{self, ProbeResult};
-use crate::monitors::quirks::{self, Quirk};
+use crate::monitors::probe;
+use crate::monitors::quirks::Quirk;
 use crate::monitors::{BackendKind, MonitorId, VcpCode, caps, vcp};
 use crate::worker::MonitorState;
-
-/// The inputs for one row of the Monitors page.
-pub struct MonitorPageSource<'a> {
-    /// The monitor as the worker reported it.
-    pub state: &'a MonitorState,
-    /// The cached probe result for its model, when one exists.
-    pub probe: Option<&'a ProbeResult>,
-    /// The quirks entry that matched it, when any.
-    pub quirk: Option<&'a Quirk>,
-    /// How Windows says the monitor is connected, when detection finished.
-    pub connection: Option<&'a ConnectionInfo>,
-}
 
 /// Everything the Monitors page shows for one monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorPageRow {
     pub id: MonitorId,
-    /// Friendly name (including a quirk display name when one is set).
+    /// Friendly name (the worker already applied a quirk display name).
     pub name: String,
     /// Connection label, e.g. `Direct (HDMI)` or `Unknown`.
     pub connection_label: String,
@@ -58,33 +45,40 @@ pub struct MonitorsPage {
 
 /// Build the Monitors page state from the worker's monitors.
 pub fn build_page(
-    sources: &[MonitorPageSource<'_>],
+    states: &[MonitorState],
     lumenix_version: &str,
     windows_version: &str,
 ) -> MonitorsPage {
-    let rows = sources
+    let rows = states
         .iter()
-        .map(|source| page_row(source, lumenix_version, windows_version))
+        .map(|state| page_row(state, lumenix_version, windows_version))
         .collect();
     MonitorsPage { rows }
 }
 
-fn page_row(
-    source: &MonitorPageSource<'_>,
-    lumenix_version: &str,
-    windows_version: &str,
-) -> MonitorPageRow {
-    let state = source.state;
-    let working = working_controls(state, source.probe, source.quirk);
-    let reasons = problem_reasons(state, source.probe, &working);
+fn page_row(state: &MonitorState, lumenix_version: &str, windows_version: &str) -> MonitorPageRow {
+    let working = working_controls(state);
+    let reasons = problem_reasons(state, &working);
     let has_problem = !reasons.is_empty();
-    let quirk_entry = quirk_entry_label(source.quirk);
-    let model = model_name(state, source.quirk);
-    let edid = probe::edid_from_id(&state.info.id);
+    let quirk_entry = quirk_entry_label(state.quirk.as_ref());
+    let model = model_name(state);
+    let edid = probe::edid_from_id(&state.info.id).or_else(|| {
+        state.quirk.as_ref().and_then(|quirk| {
+            match (&quirk.edid_manufacturer, quirk.edid_product) {
+                (Some(manufacturer), Some(product)) => {
+                    Some(crate::monitors::quirks::EdidId::new(manufacturer, product))
+                }
+                _ => None,
+            }
+        })
+    });
 
-    let (connection, connection_label) = match source.connection {
-        Some(info) => (info.connection, info.label.to_owned()),
-        None => (Connection::Unknown, "Unknown".to_owned()),
+    let connection = state.connection.connection;
+    let connection_label = state.connection.label.to_owned();
+    let backend_kind = if state.info.kind == BackendKind::Software || state.software_brightness {
+        BackendKind::Software
+    } else {
+        state.info.kind
     };
 
     let controls_text = if working.is_empty() {
@@ -99,16 +93,15 @@ fn page_row(
     let problem_text = reasons.join(", ");
     let works = works_summary(&working, &reasons);
 
-    let card_badge = state.info.kind;
     let report = ReportData {
         model: model.clone(),
         edid,
         caps: state.caps_text.clone(),
         working_controls: working.clone(),
-        probe: source.probe.cloned(),
+        probe: state.probe.clone(),
         connection,
         connection_label: connection_label.clone(),
-        backend: card_badge,
+        backend: backend_kind,
         quirk_entry: quirk_entry.clone(),
         works,
         lumenix_version: lumenix_version.to_owned(),
@@ -119,7 +112,7 @@ fn page_row(
         id: state.info.id.clone(),
         name: model,
         connection_label,
-        backend: monitor_report::backend_label(state.info.kind).to_owned(),
+        backend: monitor_report::backend_label(backend_kind).to_owned(),
         working_controls: working,
         controls_text,
         quirk_entry,
@@ -129,22 +122,21 @@ fn page_row(
     }
 }
 
-fn model_name(state: &MonitorState, quirk: Option<&Quirk>) -> String {
-    let raw = quirk
-        .and_then(|entry| entry.display_name.as_deref())
-        .or_else(|| {
-            let name = state.info.name.trim();
-            (!name.is_empty()).then_some(name)
-        })
-        .or_else(|| {
+fn model_name(state: &MonitorState) -> String {
+    let raw = {
+        let name = state.info.name.trim();
+        if !name.is_empty() {
+            name
+        } else {
             state
                 .caps
                 .as_ref()
                 .and_then(|caps| caps.model.as_deref())
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
-        })
-        .unwrap_or("Unknown monitor");
+                .unwrap_or("Unknown monitor")
+        }
+    };
     let cleaned = monitor_report::strip_serials(raw);
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
@@ -188,28 +180,17 @@ fn works_summary(working: &BTreeSet<VcpCode>, reasons: &[&str]) -> String {
     summary
 }
 
-/// Controls that work for a monitor.
+/// Controls that work for a monitor, from the worker's effective controls.
 ///
-/// Quirk hides and additions are applied to the parsed capabilities, and a
-/// cached probe result narrows the list to what really answered. A laptop
-/// panel has no capabilities string but still works for brightness.
-pub fn working_controls(
-    state: &MonitorState,
-    probe: Option<&ProbeResult>,
-    quirk: Option<&Quirk>,
-) -> BTreeSet<VcpCode> {
+/// A laptop panel or software-only screen has no capabilities string but still
+/// works for brightness.
+pub fn working_controls(state: &MonitorState) -> BTreeSet<VcpCode> {
     let mut working = BTreeSet::new();
     if let Some(caps) = &state.caps {
-        let capabilities = match quirk {
-            Some(quirk) => quirks::apply(caps, quirk).capabilities,
-            None => caps.clone(),
-        };
-        working.extend(capabilities.vcp.keys().copied());
-    } else if state.brightness.is_some() {
-        working.insert(vcp::BRIGHTNESS);
+        working.extend(caps.vcp.keys().copied());
     }
-    if let Some(probe) = probe {
-        working.retain(|code| probe.supports(*code));
+    if state.brightness.is_some() {
+        working.insert(vcp::BRIGHTNESS);
     }
     working.remove(&vcp::FACTORY_RESET);
     working
@@ -218,39 +199,30 @@ pub fn working_controls(
 /// Whether a monitor card should offer "Report this monitor".
 ///
 /// A problem is no working controls, a Software fallback, or a failed probe.
-pub fn has_problem(state: &MonitorState, probe: Option<&ProbeResult>) -> bool {
-    has_problem_with_quirk(state, probe, None)
+pub fn has_problem(state: &MonitorState) -> bool {
+    let working = working_controls(state);
+    !problem_reasons(state, &working).is_empty()
 }
 
-/// Whether a monitor has a problem, taking a quirks entry into account.
-pub fn has_problem_with_quirk(
-    state: &MonitorState,
-    probe: Option<&ProbeResult>,
-    quirk: Option<&Quirk>,
-) -> bool {
-    let working = working_controls(state, probe, quirk);
-    !problem_reasons(state, probe, &working).is_empty()
-}
-
-fn problem_reasons(
-    state: &MonitorState,
-    probe: Option<&ProbeResult>,
-    working: &BTreeSet<VcpCode>,
-) -> Vec<&'static str> {
+fn problem_reasons(state: &MonitorState, working: &BTreeSet<VcpCode>) -> Vec<&'static str> {
     let mut reasons = Vec::new();
     let invalid_caps = state.caps_text.as_deref().is_some_and(|text| {
         let trimmed = text.trim();
         !trimmed.is_empty() && caps::parse(trimmed).is_err()
     });
     let no_controls = working.is_empty();
-    let failed_probe = probe.is_some_and(|result| result.working.is_empty()) || invalid_caps;
+    let failed_probe = state
+        .probe
+        .as_ref()
+        .is_some_and(|result| result.working.is_empty())
+        || invalid_caps;
     if no_controls {
         reasons.push("No controls found");
     }
     if failed_probe {
         reasons.push("Probe failed");
     }
-    if state.info.kind == BackendKind::Software {
+    if state.info.kind == BackendKind::Software || state.software_brightness {
         reasons.push("Software fallback");
     }
     reasons
@@ -289,10 +261,10 @@ mod tests {
     use std::error::Error as StdError;
 
     use super::*;
-    use crate::monitors::connection::{ConnectionHints, OutputTechnology, describe};
+    use crate::monitors::connection::{self, ConnectionHints, OutputTechnology};
     use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
-    use crate::monitors::probe::PROBE_VERSION;
-    use crate::monitors::{Backend, BackendKind, MonitorInfo, VcpValue};
+    use crate::monitors::probe::{PROBE_VERSION, ProbeResult};
+    use crate::monitors::{Backend, MonitorInfo, VcpValue};
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn StdError>>;
 
@@ -309,12 +281,23 @@ mod tests {
         let brightness = backend.get_brightness(id).ok();
         let caps_text = backend.capabilities(id)?;
         let caps = caps_text.as_deref().and_then(|text| caps::parse(text).ok());
+        let quirk = crate::monitors::quirks::lookup(
+            crate::monitors::quirks::EdidId::from_monitor_id(id),
+            &info.name,
+        )
+        .cloned();
         Ok(MonitorState {
             info,
             brightness,
             caps_text,
             caps,
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk,
+            probe: None,
+            software_brightness: false,
         })
     }
 
@@ -330,8 +313,8 @@ mod tests {
         read_state(&mut backend, &id)
     }
 
-    fn direct_hdmi() -> ConnectionInfo {
-        describe(&ConnectionHints {
+    fn direct_hdmi() -> connection::ConnectionInfo {
+        connection::describe(&ConnectionHints {
             adapter_name: "NVIDIA GeForce RTX 4070".to_owned(),
             adapter_path: r"PCI\VEN_10DE&DEV_2786".to_owned(),
             device_path: r"\\?\DISPLAY#CND60D2#5&1&0&UID4352".to_owned(),
@@ -342,32 +325,16 @@ mod tests {
 
     #[test]
     fn page_lists_the_fake_monitor_set_with_connection_backend_and_quirk() -> TestResult {
-        let msi = msi_state()?;
+        let mut msi = msi_state()?;
+        msi.connection = direct_hdmi();
         let mut laptop = laptop_state()?;
         laptop.info.kind = BackendKind::Laptop;
-        let internal = describe(&ConnectionHints {
+        laptop.connection = connection::describe(&ConnectionHints {
             output_technology: OutputTechnology::Internal,
             ..ConnectionHints::default()
         });
-        let hdmi = direct_hdmi();
-        let msi_quirk = quirks::lookup(probe::edid_from_id(&msi.info.id), &msi.info.name);
-        let laptop_quirk = quirks::lookup(probe::edid_from_id(&laptop.info.id), &laptop.info.name);
 
-        let sources = [
-            MonitorPageSource {
-                state: &msi,
-                probe: None,
-                quirk: msi_quirk,
-                connection: Some(&hdmi),
-            },
-            MonitorPageSource {
-                state: &laptop,
-                probe: None,
-                quirk: laptop_quirk,
-                connection: Some(&internal),
-            },
-        ];
-        let page = build_page(&sources, "0.3.0", "Windows 11 10.0.26100");
+        let page = build_page(&[msi, laptop], "0.3.0", "Windows 11 10.0.26100");
 
         assert_eq!(page.rows.len(), 2);
         let msi_row = &page.rows[0];
@@ -399,7 +366,7 @@ mod tests {
             msi_row.report.edid.as_ref().map(|edid| edid.product),
             Some(0x60D2)
         );
-        assert_eq!(msi_row.report.connection, Connection::Direct);
+        assert_eq!(msi_row.report.connection, connection::Connection::Direct);
         assert_eq!(msi_row.report.backend, BackendKind::Fake);
 
         let laptop_row = &page.rows[1];
@@ -417,22 +384,17 @@ mod tests {
     }
 
     #[test]
-    fn cached_probe_result_narrows_the_working_controls() -> TestResult {
-        let msi = msi_state()?;
+    fn page_reads_the_probe_result_from_the_worker_state() -> TestResult {
+        let mut msi = msi_state()?;
         let probe = ProbeResult {
             working: BTreeSet::from([vcp::BRIGHTNESS, vcp::INPUT_SOURCE]),
             probed_at: 123,
             version: PROBE_VERSION,
         };
-        let quirk = quirks::lookup(probe::edid_from_id(&msi.info.id), &msi.info.name);
-        let sources = [MonitorPageSource {
-            state: &msi,
-            probe: Some(&probe),
-            quirk,
-            connection: None,
-        }];
+        msi.caps = Some(caps::parse("vcp(10 60)")?);
+        msi.probe = Some(probe.clone());
 
-        let page = build_page(&sources, "0.3.0", "Windows 11");
+        let page = build_page(&[msi], "0.3.0", "Windows 11");
 
         let row = &page.rows[0];
         assert_eq!(
@@ -440,12 +402,8 @@ mod tests {
             BTreeSet::from([vcp::BRIGHTNESS, vcp::INPUT_SOURCE])
         );
         assert_eq!(row.controls_text, "0x10 Brightness, 0x60 Input");
-        assert_eq!(row.connection_label, "Unknown");
-        assert_eq!(row.report.connection, Connection::Unknown);
-        assert_eq!(
-            row.report.probe.as_ref().map(|probe| probe.version),
-            Some(PROBE_VERSION)
-        );
+        assert_eq!(row.report.probe.as_ref(), Some(&probe));
+        assert!(row.report.works.contains("Brightness"));
         Ok(())
     }
 
@@ -461,47 +419,51 @@ mod tests {
             caps_text: None,
             caps: None,
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         };
-        assert!(has_problem(&state, None));
+        assert!(has_problem(&state));
 
         state.info.kind = BackendKind::Software;
         state.brightness = Some(value(50, 100));
-        assert!(has_problem(&state, None), "software fallback is a problem");
+        state.software_brightness = true;
+        assert!(has_problem(&state), "software fallback is a problem");
 
         state.info.kind = BackendKind::Ddc;
+        state.software_brightness = false;
         state.caps_text = Some("not a capabilities string".into());
-        assert!(has_problem(&state, None), "broken caps is a failed probe");
+        assert!(has_problem(&state), "broken caps is a failed probe");
 
         state.caps_text = Some(MSI_MP251_CAPS.into());
         state.caps = caps::parse(MSI_MP251_CAPS).ok();
-        assert!(!has_problem(&state, None));
+        state.brightness = None;
+        assert!(!has_problem(&state));
 
         let empty_probe = ProbeResult {
             working: BTreeSet::new(),
             probed_at: 123,
             version: PROBE_VERSION,
         };
-        assert!(has_problem(&state, Some(&empty_probe)));
+        state.probe = Some(empty_probe);
+        assert!(has_problem(&state));
     }
 
     #[test]
-    fn working_controls_apply_quirk_hides_and_additions() -> TestResult {
-        let state = msi_state()?;
-        let quirk = quirks::parse_file(
-            r#"
-[[quirks]]
-model = "Test"
-add_codes = ["0xDC"]
-hide_codes = ["0x12"]
-"#,
-        )?
-        .into_iter()
-        .next()
-        .ok_or("quirk should parse")?;
-        let working = working_controls(&state, None, Some(&quirk));
-        assert!(working.contains(&vcp::DISPLAY_MODE));
-        assert!(!working.contains(&vcp::CONTRAST));
-        assert!(!working.contains(&vcp::FACTORY_RESET));
+    fn software_brightness_shows_the_software_backend_and_reports_it() -> TestResult {
+        let mut msi = msi_state()?;
+        msi.software_brightness = true;
+
+        let page = build_page(&[msi], "0.3.0", "Windows 11");
+
+        let row = &page.rows[0];
+        assert_eq!(row.backend, "Software");
+        assert_eq!(row.report.backend, BackendKind::Software);
+        assert!(row.has_problem);
+        assert_eq!(row.problem_text, "Software fallback");
         Ok(())
     }
 }

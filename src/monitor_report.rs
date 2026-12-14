@@ -90,6 +90,7 @@ pub fn control_name(code: VcpCode) -> Option<&'static str> {
         vcp::INPUT_SOURCE => Some("Input"),
         vcp::POWER_MODE => Some("Power mode"),
         vcp::DISPLAY_MODE => Some("Display mode"),
+        VcpCode(0xCC) => Some("OSD language"),
         _ => None,
     }
 }
@@ -775,7 +776,7 @@ mod tests {
     #[test]
     fn control_and_backend_labels_are_friendly() {
         assert_eq!(control_text(vcp::BRIGHTNESS), "0x10 Brightness");
-        assert_eq!(control_text(VcpCode(0xCC)), "0xCC");
+        assert_eq!(control_text(VcpCode(0xCC)), "0xCC OSD language");
         assert_eq!(backend_label(BackendKind::Ddc), "DDC/CI");
         assert_eq!(backend_label(BackendKind::Laptop), "Laptop");
         assert_eq!(backend_label(BackendKind::Software), "Software");

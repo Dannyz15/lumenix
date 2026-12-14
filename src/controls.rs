@@ -50,6 +50,8 @@ pub struct Card {
     pub input: Option<u16>,
     /// Whether the monitor lists DPM off, so it can be turned off.
     pub can_power_off: bool,
+    /// Short note shown under the controls: a connection limitation or tip.
+    pub note: String,
     /// Whether the card should offer the "Report this monitor" link.
     pub report_problem: bool,
 }
@@ -65,7 +67,10 @@ pub fn card(state: &MonitorState) -> Card {
                 .iter()
                 .map(|&value| Preset {
                     value,
-                    label: preset_label(value),
+                    label: state
+                        .value_name(vcp::COLOR_PRESET, value)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| preset_label(value)),
                     detail: preset_detail(value),
                 })
                 .collect()
@@ -87,7 +92,10 @@ pub fn card(state: &MonitorState) -> Card {
         .iter()
         .map(|&value| InputSource {
             value,
-            name: inputs::name(value),
+            name: state
+                .value_name(vcp::INPUT_SOURCE, value)
+                .map(str::to_owned)
+                .unwrap_or_else(|| inputs::name(value)),
         })
         .collect();
     let input = state
@@ -108,7 +116,8 @@ pub fn card(state: &MonitorState) -> Card {
         inputs: sources,
         input,
         can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
-        report_problem: crate::monitors_page::has_problem(state, None),
+        note: state.note.clone(),
+        report_problem: crate::monitors_page::has_problem(state),
     }
 }
 
@@ -245,6 +254,12 @@ mod tests {
             caps_text,
             caps,
             values,
+            value_maps: BTreeMap::new(),
+            note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         })
     }
 

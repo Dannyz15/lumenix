@@ -12,6 +12,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
+- **Any brand:** each monitor card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, the quirks database adds friendly names and per-model fixes, screens without DDC/CI get a **Software** brightness slider with a tip to turn DDC/CI on, and limited connections such as DisplayLink docks, hubs or USB-C are explained on the card. Your own quirks live in `%APPDATA%\Lumenix\quirks.toml`
 - **Tray app:** a matching tray icon, runs as a single instance, optional **Start with Windows**
 - **Settings window**: General, Hotkeys, Profiles, Monitors, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
 - **Remembers** each monitor's last values in a small settings file
@@ -34,11 +35,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
-- **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and a built-in quirks database adds per-model fixes and friendly names (with your own overrides in `%APPDATA%\Lumenix\quirks.toml`)
-- **Connection awareness:** see how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink dock) and when hardware control isn't possible
-- **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs): dims with the display's gamma ramp first and falls back to a dark click-through overlay when Windows refuses it, never below 20 % so the screen stays readable, and always restores the original gamma ramp when Lumenix exits
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
-- **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
 
 ## Download
 
@@ -182,13 +179,13 @@ After Lumenix turns a screen off, the next mouse move or key press sends DPM on 
 
 ### Auto-detect
 
-Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast and colour preset are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power and display mode (`0x60`, `0xD6`, `0xDC`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully.
+Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast and colour preset are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power and display mode (`0x60`, `0xD6`, `0xDC`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully. Quirk additions are checked too, and quirk hides are never touched.
 
-The result is cached per monitor model in `%APPDATA%\Lumenix\config.toml` under `[probe.<model>]`, with the working codes, the probe date and the probe version, so later starts don't probe that model again. Controls that fail the check are hidden.
+The result is cached per monitor model in `%APPDATA%\Lumenix\config.toml` under `[probe.<model>]`, with the working codes, the probe date and the probe version, so later starts don't probe that model again. Controls that fail the check are hidden, and each monitor card only shows the controls that passed. Turn **Auto-detect** off under **Settings → Features** to trust the capabilities string and quirks only, with no probing.
 
 ### Monitor quirks
 
-Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). The monitor cards start using the database in a later update.
+Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). Each refresh applies the matching quirk to that monitor's card: hidden codes are removed, added codes are probed, and friendly preset and input names replace the MCCS defaults.
 
 To override a built-in entry or add your own model, create `%APPDATA%\Lumenix\quirks.toml`. It uses the same schema as the built-in `quirks/*.toml` files, is loaded at startup, and wins over a built-in entry for the same model or EDID. A missing or invalid file is ignored (a bad file is logged) and never stops Lumenix starting. Example:
 
@@ -219,6 +216,12 @@ All fields are optional, but an entry needs a model name or both EDID fields. Co
 
 **Report my monitor** builds a plain-text report with the model name, EDID manufacturer and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. The report is shown in a read-only preview first. **Copy** puts it on the clipboard, and **Open GitHub issue** opens the monitor report form in your browser with the fields pre-filled. If the link would be too long (about 8000 characters), the report is left out of the link, copied to the clipboard automatically and you're asked to paste it into the **Report data** box. Serial fields from the capabilities string are removed and the report never includes a device path, user folder or user name. Lumenix itself never uploads the report. Cards with a problem (no working controls, Software fallback or a failed probe) also show a small **Report this monitor** link that opens the preview.
 
+### Software dimming
+
+Screens that can't change brightness in hardware (no DDC/CI answers, or a monitor on a DisplayLink dock) get a **Software** brightness slider when **Software dimming** is on (the default). Dimming scales the display's gamma ramp first; when Windows refuses the ramp it uses a dark click-through overlay instead. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when the brightness returns to 100 %, when the feature is turned off or when Lumenix exits (and after a crash, on the next start). Brightness-only controls, profiles, linked brightness, idle dimming, auto brightness, per-app profiles, restore after sleep and the on-screen popup all work the same way as on hardware-controlled screens.
+
+Cards for screens without DDC/CI show a tip to turn DDC/CI on in the monitor menu, while DisplayLink, MST hub, USB-C and Thunderbolt cards show the connection explanation. A `software_brightness` quirk sends only brightness through software while the rest of the card keeps its DDC/CI controls. Turn **Software dimming** off under **Settings → Features** to stop using software backends and restore any dimmed screen at once.
+
 ### Feature switches
 
 Every optional feature has its own switch on **Settings → Features**, grouped under *Brightness & display*, *Automation*, *Monitors* and *App*. The flags are stored in `%APPDATA%\Lumenix\config.toml`, and the built features take effect at once:
@@ -239,7 +242,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, and turning **Input & power** off hides the input picker and power button on every card. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, turning **Input & power** off hides the input picker and power button on every card, turning **Software dimming** off restores software-dimmed screens and removes their Software controls, and turning **Auto-detect** off refreshes the cards from the capabilities string and quirks without probing. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 
