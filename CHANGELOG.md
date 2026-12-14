@@ -2,23 +2,35 @@
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-14
 
 ### New
 
-- **Settings window:** open it with the ⚙ button. Pages for General, Hotkeys, Profiles, Auto brightness, Features and About. The flyout stays small: auto brightness keeps its switch and status there, and its setup moved to Settings.
+- **Settings window:** open it with the ⚙ button in the flyout. Pages for General, Hotkeys, Profiles, Auto brightness, Features and About.
 - **Theme:** follow Windows, or always light or dark, with Lumenix violet or your Windows accent colour.
 - **Change your hotkeys:** click a shortcut in **Settings → Hotkeys** and press the keys you want; **Reset** brings back the default.
 - **Manage profiles:** apply, rename, delete and reorder them in **Settings → Profiles**.
-- **Feature switches:** every optional feature has an on/off switch in **Settings → Features**. Features that are not built yet are shown as *Coming soon*.
-- **Restore after sleep:** when the PC wakes up or a monitor is plugged back in, each screen gets its last brightness and colour back. Turn it off with the **Restore after sleep** switch.
-- **Linked brightness:** an **All screens** master slider moves every screen together while keeping the gaps between them. Move one screen's own slider to change only that gap; hotkeys and auto brightness move the master too. Turn it on with the **Linked brightness** switch.
-- **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar. It shows the on-screen popup and pauses auto brightness like a slider.
-- **Idle dimming:** after a few minutes without activity the screens fade to 10 %, and come back as soon as you move the mouse or press a key. Choose a wait of 1-60 minutes and a level of 0-100 % under **Settings → Features**, and turn it on with the **Idle dimming** switch. Full-screen video and games are never dimmed.
-- **On-screen popup:** brightness hotkeys and profile changes show a small pill on every changed screen, with the monitor name and the new percentage. It never takes focus, sits above the taskbar and fades out after about 1.5 seconds. Turn it off with the **On-screen popup** switch.
-- **Per-app profiles:** give an app a profile and Lumenix applies it while that app is in front, then puts the previous profile or brightness back when you leave. It is off by default, and the foreground watch only runs while the switch is on.
-- **Per-app rules in Settings:** add, change and remove app-to-profile rules in **Settings → Profiles**. Pick an app that is running or type its file name; every change saves at once and takes effect live.
-- **Input & power:** switch a monitor's input or turn it off from its card, using only the inputs and DPM off mode the monitor lists. The first switch and first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys start with no keys set. Screens Lumenix turned off wake again on the next mouse or keyboard input.
+- **Per-app profiles:** give an app a profile in **Settings → Profiles** (pick a running app or type its file name). Lumenix applies it while that app is in front and puts the previous profile or brightness back when you leave.
+- **Idle dimming:** after a few minutes without activity the screens fade to 10 %, and come back as soon as you move the mouse or press a key. Choose the wait (1–60 minutes) and the level. Full-screen video and games are never dimmed.
+- **Linked brightness:** an **All screens** slider moves every screen together and keeps the gaps between them.
+- **Tray scroll:** scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar.
+- **On-screen popup:** hotkeys, tray scroll and profile changes show a small pill with the new brightness on each changed screen. It never takes focus.
+- **Restore after sleep:** when the PC wakes up or a monitor is plugged back in, each screen gets its last brightness and colour back.
+- **Input & power:** switch a monitor's input or turn it off from its card, using only what the monitor supports. Lumenix asks once before the first switch or turn-off, and wakes screens it turned off on your next mouse or key input. Optional hotkeys: **Turn off all screens** and **Next input**.
+- **Feature switches:** every optional feature can be turned on or off in **Settings → Features**. Features that aren't built yet are shown as *Coming soon*.
+
+### Improved
+
+- The flyout stays small: auto brightness keeps its switch and status there, and its setup moved to **Settings → Auto brightness**.
+
+### Good to know
+
+- Per-app profiles, idle dimming, linked brightness and input & power are **off** until you turn them on in **Settings → Features**.
+- Coming from 0.2.0? Lumenix offers this update by itself; click **Install**. Coming from 0.1.0? Install 0.3.0 once by hand.
+
+### Download
+
+Get **`lumenix_0.3.0_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
 
 ## [0.2.0] - 2026-12-13
 

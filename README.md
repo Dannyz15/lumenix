@@ -8,25 +8,23 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 > **Early version (0.x).** `v0.2.0` adds profiles, hotkeys, auto brightness and signed in-app updates. More features arrive milestone by milestone until `v1.0.0`.
 
-## What works now
-
-The latest release is **v0.2.0**. Items marked *(next version)* are already in the code here and arrive with **v0.3.0**.
+## What works now (v0.3.0)
 
 - **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Tray app:** a matching tray icon, runs as a single instance, optional **Start with Windows**
-- **Settings window** *(next version)*: General, Hotkeys, Profiles, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
+- **Settings window**: General, Hotkeys, Profiles, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
 - **Remembers** each monitor's last values in a small settings file
 - **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
-- **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile; the keys can be changed in Settings *(next version)*
-- **Tray scroll** *(next version)*: scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar
+- **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile; the keys can be changed in Settings
+- **Tray scroll**: scroll the mouse wheel over the tray icon to change brightness, by 5 % or 10 % per notch, on every screen or only the one with the taskbar
 - **Auto brightness:** follow sunrise and sunset (approximate Windows location) or your own time schedule, with smooth fades and a pause when you change brightness yourself
-- **On-screen popup** *(next version)*: a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
-- **Linked brightness** *(next version)*: one **All screens** slider moves every screen together and keeps the gaps between them
-- **Idle dimming** *(next version)*: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
-- **Per-app profiles** *(next version)*: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
-- **Input & power** *(next version)*: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
-- **Restore after sleep** *(next version)*: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
+- **On-screen popup**: a small pill on each changed screen shows the new brightness when a hotkey or profile changes it, then fades away
+- **Linked brightness**: one **All screens** slider moves every screen together and keeps the gaps between them
+- **Idle dimming**: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
+- **Per-app profiles**: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
+- **Input & power**: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
+- **Restore after sleep**: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
 - **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
