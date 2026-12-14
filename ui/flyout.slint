@@ -435,8 +435,6 @@ component InputChoice inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.text;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
 
