@@ -14,7 +14,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Any brand:** each monitor card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, the quirks database adds friendly names and per-model fixes, screens without DDC/CI get a **Software** brightness slider with a tip to turn DDC/CI on, and limited connections such as DisplayLink docks, hubs or USB-C are explained on the card. Your own quirks live in `%APPDATA%\Lumenix\quirks.toml`
 - **Tray app:** a matching tray icon, runs as a single instance, optional **Start with Windows**
-- **Settings window**: General, Hotkeys, Profiles, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
+- **Settings window**: General, Hotkeys, Profiles, Monitors, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
 - **Remembers** each monitor's last values in a small settings file
 - **Profiles:** save the current brightness (and optionally colour) under a name, switch from the flyout, the tray menu or a hotkey
 - **Global hotkeys:** Ctrl+Alt+↑/↓ change brightness on all screens, Ctrl+Alt+P switches to the next profile; the keys can be changed in Settings
@@ -25,6 +25,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Idle dimming**: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
 - **Per-app profiles**: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
 - **Input & power**: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
+- **Monitors page and reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** opens a pre-filled issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
 - **Restore after sleep**: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -87,6 +88,7 @@ Open **Settings** from the ⚙ button in the flyout header, or with **Settings�
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
 - **Hotkeys:** change the keys for brightness, profiles, input and power, turn them off or reset them, and switch all global hotkeys on or off.
 - **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one. The **Per-app profiles** section below the list adds, changes and removes the app rules.
+- **Monitors:** what Lumenix knows about each screen: its connection, backend, working controls and quirks entry, with **Probe again** and **Report my monitor**.
 - **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
 - **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
@@ -208,11 +210,17 @@ notes = "Optional note"
 
 All fields are optional, but an entry needs a model name or both EDID fields. Codes and value-map keys are hexadecimal strings, and value-map keys must be 0-255.
 
+### Monitors and reports
+
+**Settings → Monitors** lists every screen with its name, connection label (such as **Direct (HDMI)**, **USB-C** or **Built-in**), backend (**DDC/CI**, **Laptop**, **Software** or **USB**), the controls that work and the quirks entry used, if any. **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result; it only writes back the value it just read and never sends factory reset.
+
+**Report my monitor** builds a plain-text report with the model name, EDID manufacturer and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. The report is shown in a read-only preview first. **Copy** puts it on the clipboard, and **Open GitHub issue** opens the monitor report form in your browser with the fields pre-filled. If the link would be too long (about 8000 characters), the report is left out of the link, copied to the clipboard automatically and you're asked to paste it into the **Report data** box. Serial fields from the capabilities string are removed and the report never includes a device path, user folder or user name. Lumenix itself never uploads the report. Cards with a problem (no working controls, Software fallback or a failed probe) also show a small **Report this monitor** link that opens the preview.
+
 ### Software dimming
 
 Screens that can't change brightness in hardware (no DDC/CI answers, or a monitor on a DisplayLink dock) get a **Software** brightness slider when **Software dimming** is on (the default). Dimming scales the display's gamma ramp first; when Windows refuses the ramp it uses a dark click-through overlay instead. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when the brightness returns to 100 %, when the feature is turned off or when Lumenix exits (and after a crash, on the next start). Brightness-only controls, profiles, linked brightness, idle dimming, auto brightness, per-app profiles, restore after sleep and the on-screen popup all work the same way as on hardware-controlled screens.
 
-Cards for screens without DDC/CI show a tip to turn DDC/CI on in the monitor menu, while DisplayLink, MST hub, USB-C and Thunderbolt cards show the connection explanation. Turn **Software dimming** off under **Settings → Features** to stop using software backends and restore any dimmed screen at once.
+Cards for screens without DDC/CI show a tip to turn DDC/CI on in the monitor menu, while DisplayLink, MST hub, USB-C and Thunderbolt cards show the connection explanation. A `software_brightness` quirk sends only brightness through software while the rest of the card keeps its DDC/CI controls. Turn **Software dimming** off under **Settings → Features** to stop using software backends and restore any dimmed screen at once.
 
 ### Feature switches
 
@@ -294,11 +302,13 @@ An update is only installed when you ask for it, and every download is signature
 
 Lumenix asks Windows for an approximate location only for sunrise/sunset mode, rounds it to about 1 km and keeps it on the PC.
 
+A monitor report is built on your PC and shown to you first. Lumenix never uploads it: **Copy** puts it on the clipboard, and **Open GitHub issue** opens your browser with the report pre-filled only when you click it. Serial fields are stripped and the report has no device path, user folder or user name.
+
 While **Per-app profiles** is on, Lumenix reads the file name of the app in front so it can match your rules. The name is used for that match only: it is never saved to the settings file and never sent anywhere. The watch stops as soon as the switch is turned off.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the planned **Report my monitor** button (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). If Lumenix doesn't work well with your monitor, the **Report my monitor** button in **Settings → Monitors** (or a [monitor report issue](https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml)) helps us add support for it.
 
 ## Licence
 

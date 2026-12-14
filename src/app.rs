@@ -29,7 +29,9 @@ use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
 use crate::input_power::{self, ConfirmKind, WakeOnInput};
 use crate::location::{self, Coordinates, LocationError};
+use crate::monitor_report::{self, ReportData};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
+use crate::monitors_page;
 use crate::osd::{self, Osd, OsdSource};
 use crate::profiles::{self, NameError, Profile};
 use crate::schedule::{
@@ -52,8 +54,8 @@ pub(crate) mod ui {
 }
 
 use ui::{
-    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, Palette as UiPalette,
-    PerAppRuleData, ProfileRowData, SettingsWindow, Theme as UiTheme,
+    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
+    Palette as UiPalette, PerAppRuleData, ProfileRowData, SettingsWindow, Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -216,6 +218,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             hotkeys: &hotkey_manager,
             osd: &osd,
             per_app: &per_app,
+            settings_state: &settings_state,
             settings_window: settings_window.as_weak(),
             state: &state,
         },
@@ -241,6 +244,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &hotkey_manager,
         &updates.borrow(),
         &settings_state,
+        &cards,
     );
     sync_profiles(&window, &settings, &tray);
     sync_auto_points(&settings_window, &settings.borrow().config.auto.points);
@@ -308,7 +312,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             let (Some(flyout), Some(settings)) = (flyout.upgrade(), settings.upgrade()) else {
                 return;
             };
-            settings.set_page(3);
+            settings.set_page(4);
             if let Err(error) =
                 show_settings_window(&settings, &settings_state, &flyout, &flyout_state)
             {
@@ -376,6 +380,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 &hotkey_manager,
                 &updates.borrow(),
                 &settings_state,
+                &cards,
             );
             sync_auto_windows(
                 Some(&window),
@@ -715,6 +720,13 @@ impl PendingInputPower {
     }
 }
 
+/// A short line under the report preview, such as "Report copied".
+#[derive(Debug, Clone, Default)]
+struct ReportStatus {
+    message: String,
+    error: bool,
+}
+
 /// Whether the Settings window is open, and which title-bar theme it has.
 #[derive(Debug)]
 struct SettingsState {
@@ -723,6 +735,18 @@ struct SettingsState {
     styled: Cell<Option<bool>>,
     /// The native handle, once Slint has created the window.
     native: Cell<Option<isize>>,
+    /// The row model last sent to the Monitors page.
+    monitor_rows: RefCell<String>,
+    /// Monitor IDs in the order of the Monitors page rows.
+    monitor_ids: RefCell<Vec<MonitorId>>,
+    /// The monitor whose report preview is open.
+    report_monitor: RefCell<Option<MonitorId>>,
+    /// The report text currently shown and used by Copy.
+    report_text: RefCell<String>,
+    /// The report data used to build the GitHub link.
+    report_data: RefCell<Option<ReportData>>,
+    /// Copy/open-issue feedback under the preview.
+    report_status: RefCell<ReportStatus>,
     /// The hotkey row waiting for keys, if any. While this is set, the global
     /// keys are unregistered so a combination already in use can be pressed.
     hotkey_capture: Cell<Option<HotkeyAction>>,
@@ -754,6 +778,12 @@ impl Default for SettingsState {
             visible: Cell::new(false),
             styled: Cell::new(None),
             native: Cell::new(None),
+            monitor_rows: RefCell::new(String::new()),
+            monitor_ids: RefCell::new(Vec::new()),
+            report_monitor: RefCell::new(None),
+            report_text: RefCell::new(String::new()),
+            report_data: RefCell::new(None),
+            report_status: RefCell::new(ReportStatus::default()),
             hotkey_capture: Cell::new(None),
             hotkey_errors: RefCell::new(std::array::from_fn(|_| None)),
             profile_error: RefCell::new(None),
@@ -940,6 +970,7 @@ fn sync_settings_window(
     hotkeys: &RefCell<Hotkeys>,
     updates: &UpdateCheck,
     state: &SettingsState,
+    cards: &RefCell<Cards>,
 ) {
     let config = &settings.config;
     let dark = window.get_dark();
@@ -987,6 +1018,7 @@ fn sync_settings_window(
     );
 
     sync_feature_switches(window, settings, state);
+    sync_monitors_page(window, cards, state);
 
     // A capture unregisters the keys. If the page or the window went away, or
     // another app took the foreground, put them back rather than leaving them
@@ -999,6 +1031,101 @@ fn sync_settings_window(
         && (!state.visible.get() || window.get_page() != 1 || capture_focus_lost)
     {
         resume_hotkeys(config, hotkeys, state);
+    }
+}
+
+/// Build and send the Monitors page rows and report preview.
+fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &SettingsState) {
+    if !state.visible.get() || window.get_page() != 3 {
+        return;
+    }
+
+    let cards = cards.borrow();
+    let page = monitors_page::build_page(
+        &cards.states,
+        env!("CARGO_PKG_VERSION"),
+        &monitor_report::windows_version(),
+    );
+
+    let rows = page
+        .rows
+        .iter()
+        .map(|row| MonitorRowData {
+            name: row.name.as_str().into(),
+            connection: row.connection_label.as_str().into(),
+            backend: row.backend.as_str().into(),
+            controls: row.controls_text.as_str().into(),
+            quirk: row.quirk_entry.as_deref().unwrap_or("").into(),
+            issue: row.problem_text.as_str().into(),
+        })
+        .collect::<Vec<_>>();
+    let signature = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
+                row.name, row.connection, row.backend, row.controls, row.quirk, row.issue
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    {
+        let mut cached = state.monitor_rows.borrow_mut();
+        if *cached != signature {
+            window.set_monitor_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+            *cached = signature;
+        }
+    }
+    *state.monitor_ids.borrow_mut() = page.rows.iter().map(|row| row.id.clone()).collect();
+
+    let active_id = state.report_monitor.borrow().clone();
+    let active_row = active_id
+        .as_ref()
+        .and_then(|id| page.rows.iter().find(|row| &row.id == id));
+    if let Some(row) = active_row {
+        let index = page
+            .rows
+            .iter()
+            .position(|candidate| candidate.id == row.id)
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1);
+        let text = monitor_report::format_report(&row.report);
+        if *state.report_text.borrow() != text {
+            window.set_monitor_report_preview(text.as_str().into());
+            *state.report_text.borrow_mut() = text;
+        }
+        *state.report_data.borrow_mut() = Some(row.report.clone());
+        window.set_monitor_report_index(index);
+    } else if active_id.is_some() {
+        // The monitor was unplugged while its report was open.
+        *state.report_monitor.borrow_mut() = None;
+        state.report_text.borrow_mut().clear();
+        state.report_data.borrow_mut().take();
+        window.set_monitor_report_index(-1);
+        window.set_monitor_report_preview("".into());
+    } else {
+        window.set_monitor_report_index(-1);
+        window.set_monitor_report_preview("".into());
+    }
+    let status = state.report_status.borrow();
+    window.set_monitor_report_status(status.message.as_str().into());
+    window.set_monitor_report_status_error(status.error);
+}
+
+/// Show a short status line under the report preview.
+fn set_report_status(
+    window: Option<&SettingsWindow>,
+    state: &SettingsState,
+    message: String,
+    error: bool,
+) {
+    *state.report_status.borrow_mut() = ReportStatus {
+        message: message.clone(),
+        error,
+    };
+    if let Some(window) = window {
+        window.set_monitor_report_status(message.into());
+        window.set_monitor_report_status_error(error);
     }
 }
 
@@ -2911,6 +3038,7 @@ struct CallbackContext<'a> {
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
     osd: &'a Rc<Osd>,
     per_app: &'a Rc<RefCell<PerAppState>>,
+    settings_state: &'a Rc<SettingsState>,
     settings_window: slint::Weak<SettingsWindow>,
     state: &'a Rc<FlyoutState>,
 }
@@ -3714,6 +3842,115 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             );
         }
     });
+
+    let probe_state = Rc::clone(state);
+    let probe_worker = Rc::clone(worker);
+    window.on_monitor_probe_again(move |index| {
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let id = probe_state.monitor_ids.borrow().get(index).cloned();
+        if let Some(id) = id {
+            let _ = probe_worker.send(Command::Probe { id });
+        }
+    });
+
+    let report_state = Rc::clone(state);
+    let report_window = window.as_weak();
+    window.on_monitor_report_requested(move |index| {
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let id = report_state.monitor_ids.borrow().get(index).cloned();
+        if let Some(id) = id {
+            *report_state.report_monitor.borrow_mut() = Some(id);
+            set_report_status(
+                report_window.upgrade().as_ref(),
+                &report_state,
+                String::new(),
+                false,
+            );
+        }
+    });
+
+    let report_state = Rc::clone(state);
+    let report_window = window.as_weak();
+    window.on_monitor_report_closed(move || {
+        *report_state.report_monitor.borrow_mut() = None;
+        report_state.report_text.borrow_mut().clear();
+        report_state.report_data.borrow_mut().take();
+        set_report_status(
+            report_window.upgrade().as_ref(),
+            &report_state,
+            String::new(),
+            false,
+        );
+        if let Some(window) = report_window.upgrade() {
+            window.set_monitor_report_index(-1);
+            window.set_monitor_report_preview("".into());
+        }
+    });
+
+    let report_state = Rc::clone(state);
+    let report_window = window.as_weak();
+    window.on_monitor_report_copy(move || {
+        let text = report_state.report_text.borrow().clone();
+        if text.is_empty() {
+            return;
+        }
+        let (message, error) = match monitor_report::copy_text(&text) {
+            Ok(()) => ("Report copied to the clipboard.".to_owned(), false),
+            Err(error) => (format!("Couldn't copy the report: {error}"), true),
+        };
+        set_report_status(
+            report_window.upgrade().as_ref(),
+            &report_state,
+            message,
+            error,
+        );
+    });
+
+    let report_state = Rc::clone(state);
+    let report_window = window.as_weak();
+    window.on_monitor_report_open_issue(move || {
+        let Some(data) = report_state.report_data.borrow().clone() else {
+            return;
+        };
+        let text = report_state.report_text.borrow().clone();
+        if text.is_empty() {
+            return;
+        }
+        let link = monitor_report::issue_url(&data, &text);
+        if !link.report_in_url {
+            let (message, error) = match monitor_report::copy_text(&text) {
+                Ok(()) => (
+                    "The report is too long for a GitHub link, so it was copied to the clipboard. Paste it into the Report data box on GitHub."
+                        .to_owned(),
+                    false,
+                ),
+                Err(error) => (
+                    format!(
+                        "The report is too long for a GitHub link and couldn't be copied to the clipboard: {error}"
+                    ),
+                    true,
+                ),
+            };
+            set_report_status(
+                report_window.upgrade().as_ref(),
+                &report_state,
+                message,
+                error,
+            );
+        } else {
+            set_report_status(
+                report_window.upgrade().as_ref(),
+                &report_state,
+                String::new(),
+                false,
+            );
+        }
+        open_in_browser(&link.url);
+    });
 }
 /// The default key for an action, parsed.
 fn default_chord(action: HotkeyAction) -> Option<KeyChord> {
@@ -3840,6 +4077,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         hotkeys,
         osd,
         per_app,
+        settings_state,
         settings_window,
         state: flyout_state,
     } = context;
@@ -4244,6 +4482,39 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     window.on_open_release_notes(move || {
         if let Some(url) = update_state.borrow().release_url() {
             open_in_browser(&url);
+        }
+    });
+
+    let report_flyout = window.as_weak();
+    let report_window = settings_window_weak.clone();
+    let report_state = Rc::clone(flyout_state);
+    let report_settings_state = Rc::clone(settings_state);
+    let report_cards = Rc::clone(cards);
+    window.on_report_monitor(move |index| {
+        let Some(flyout) = report_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let id = report_cards
+            .borrow()
+            .data
+            .get(index)
+            .map(|card| card.id.clone());
+        let Some(id) = id else {
+            return;
+        };
+        let Some(settings) = report_window.upgrade() else {
+            return;
+        };
+        *report_settings_state.report_monitor.borrow_mut() = Some(id);
+        set_report_status(None, &report_settings_state, String::new(), false);
+        settings.set_page(3);
+        if let Err(error) =
+            show_settings_window(&settings, &report_settings_state, &flyout, &report_state)
+        {
+            eprintln!("lumenix: cannot show the Settings window: {error}");
         }
     });
 }
@@ -5429,6 +5700,9 @@ fn drain_events(
                 settings.config.store_probe(key, result);
                 settings.save.touch(Instant::now());
             }
+            Event::ProbeError { id, error } => {
+                eprintln!("lumenix: probe failed for {id}: {error}");
+            }
         }
     }
 
@@ -5790,6 +6064,7 @@ fn card_data(card: &Card, error: &str) -> CardData {
         has_power: card.can_power_off,
         note: card.note.as_str().into(),
         error: error.into(),
+        report_problem: card.report_problem,
     }
 }
 
@@ -5873,6 +6148,7 @@ mod tests {
             input: Some(0x11),
             can_power_off: true,
             note: String::new(),
+            report_problem: false,
         }
     }
 
@@ -5891,6 +6167,7 @@ mod tests {
             input: None,
             can_power_off: false,
             note: String::new(),
+            report_problem: false,
         }
     }
 
@@ -5909,6 +6186,7 @@ mod tests {
         MonitorState {
             info: FakeMonitor::msi_mp251().info,
             brightness: Some(value(50, 100)),
+            caps_text: Some(MSI_MP251_CAPS.into()),
             caps: Some(msi_caps()),
             values: BTreeMap::from([
                 (vcp::CONTRAST, value(70, 100)),
@@ -5920,6 +6198,10 @@ mod tests {
             ]),
             value_maps: BTreeMap::new(),
             note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         }
     }
 
@@ -6128,6 +6410,7 @@ mod tests {
             input: None,
             can_power_off: false,
             note: crate::worker::DDC_TIP.into(),
+            report_problem: true,
         };
 
         let data = card_data(&card, "");

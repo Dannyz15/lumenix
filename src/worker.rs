@@ -52,6 +52,8 @@ pub enum Command {
     },
     /// Set the brightness (also on backends without VCP, such as laptop panels).
     SetBrightness { id: MonitorId, value: u16 },
+    /// Probe one monitor again, always talking to it, and refresh its card.
+    Probe { id: MonitorId },
     /// Update the monitor feature switches and refresh the cards if needed.
     Configure {
         auto_detect: bool,
@@ -80,6 +82,8 @@ pub enum Event {
     },
     /// A fresh probe result to store in the per-model cache.
     Probe { key: String, result: ProbeResult },
+    /// A [`Command::Probe`] failed before a result could be made.
+    ProbeError { id: MonitorId, error: Error },
 }
 
 /// A monitor as listed in [`Event::Monitors`].
@@ -88,6 +92,8 @@ pub struct MonitorState {
     pub info: MonitorInfo,
     /// The brightness, when the monitor reports one.
     pub brightness: Option<VcpValue>,
+    /// The raw capabilities string as the monitor reported it, when any.
+    pub caps_text: Option<String>,
     /// The monitor's effective capabilities after probe and quirks, when it
     /// reports any.
     pub caps: Option<Capabilities>,
@@ -99,6 +105,14 @@ pub struct MonitorState {
     pub value_maps: BTreeMap<VcpCode, BTreeMap<u16, String>>,
     /// Short card note: a connection limitation or the DDC/CI tip.
     pub note: String,
+    /// How Windows says the monitor is connected.
+    pub connection: ConnectionInfo,
+    /// The quirk entry that matched this monitor, when any.
+    pub quirk: Option<Quirk>,
+    /// The cached probe result for this monitor's model, when any.
+    pub probe: Option<ProbeResult>,
+    /// Whether brightness is currently handled by a software backend.
+    pub software_brightness: bool,
 }
 
 impl MonitorState {
@@ -361,6 +375,7 @@ impl Worker {
                     value,
                 },
             ),
+            Command::Probe { id } => self.probe(&id),
             Command::Configure {
                 auto_detect,
                 software_dimming,
@@ -493,14 +508,29 @@ impl Worker {
         let effective = quirks::apply(&base_controls, quirk.as_ref().unwrap_or(&no_quirk));
         let value_maps = effective.value_maps.clone();
         let max_overrides = effective.max_overrides.clone();
-        let software_brightness = effective.software_brightness;
+        let software_brightness_quirk = effective.software_brightness;
         if let Some(name) = effective.display_name.clone() {
             info.name = name;
         }
 
+        let probe_key = probe::model_key(&id, raw_caps.as_deref());
+        let cached_probe = self
+            .options
+            .probe_cache
+            .get(&probe_key)
+            .filter(|result| result.version == PROBE_VERSION)
+            .cloned();
+
         if !hardware_possible || no_caps_answer {
             if self.options.software_dimming {
-                return Some(self.software_state(info, &connection, no_caps_answer));
+                return Some(self.software_state(
+                    info,
+                    &connection,
+                    no_caps_answer,
+                    quirk,
+                    cached_probe,
+                    raw_caps,
+                ));
             }
             self.remove_software(&id);
             self.software_brightness.remove(&id);
@@ -508,10 +538,15 @@ impl Worker {
             return Some(MonitorState {
                 info,
                 brightness: None,
+                caps_text: raw_caps,
                 caps: None,
                 values: BTreeMap::new(),
                 value_maps: BTreeMap::new(),
                 note: card_note(&connection, no_caps_answer),
+                connection,
+                quirk,
+                probe: cached_probe,
+                software_brightness: false,
             });
         }
 
@@ -519,15 +554,16 @@ impl Worker {
         self.owners.insert(id.clone(), Owner::Base(base_index));
 
         let mut controls = effective.capabilities;
+        let mut probe_result = cached_probe.clone();
         if self.options.auto_detect {
-            let key = probe::model_key(&id, raw_caps.as_deref());
+            let key = probe_key;
             let cached = self
                 .options
                 .probe_cache
                 .get(&key)
                 .filter(|result| result.version == PROBE_VERSION)
                 .cloned();
-            let probe_result = match cached {
+            let result = match cached {
                 Some(result) => result,
                 None => {
                     let plan = if parsed_caps.is_some() {
@@ -551,21 +587,22 @@ impl Worker {
             };
 
             if parsed_caps.is_some() {
-                controls.vcp.retain(|code, _| probe_result.supports(*code));
+                controls.vcp.retain(|code, _| result.supports(*code));
             } else {
                 // Without a caps string the fallback probe is the claim.
                 let mut discovered = Capabilities::default();
-                for &code in &probe_result.working {
+                for &code in &result.working {
                     discovered.vcp.insert(code, Vec::new());
                 }
                 controls =
                     quirks::apply(&discovered, quirk.as_ref().unwrap_or(&no_quirk)).capabilities;
             }
+            probe_result = Some(result);
         }
 
         // A software_brightness quirk sends only brightness through software;
         // the rest of the card stays on the monitor's DDC/CI controls.
-        let brightness_via_software = software_brightness && self.options.software_dimming;
+        let brightness_via_software = software_brightness_quirk && self.options.software_dimming;
         let brightness = if brightness_via_software {
             self.software_brightness
                 .insert(id.clone(), info.name.clone());
@@ -598,10 +635,15 @@ impl Worker {
         Some(MonitorState {
             info,
             brightness,
+            caps_text: raw_caps,
             caps,
             values,
             value_maps,
             note: card_note(&connection, no_caps_answer),
+            connection,
+            quirk,
+            probe: probe_result,
+            software_brightness: brightness_via_software,
         })
     }
 
@@ -616,11 +658,15 @@ impl Worker {
 
     /// Build a card for a screen whose brightness is controlled in software
     /// and whose other controls are unavailable (silent or DisplayLink).
+    #[allow(clippy::too_many_arguments)]
     fn software_state(
         &mut self,
         mut info: MonitorInfo,
         connection: &ConnectionInfo,
         no_caps_answer: bool,
+        quirk: Option<Quirk>,
+        probe: Option<ProbeResult>,
+        caps_text: Option<String>,
     ) -> MonitorState {
         let id = info.id.clone();
         self.software_brightness
@@ -638,10 +684,15 @@ impl Worker {
         MonitorState {
             info,
             brightness,
+            caps_text,
             caps: None,
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
             note: card_note(connection, no_caps_answer),
+            connection: connection.clone(),
+            quirk,
+            probe,
+            software_brightness: true,
         }
     }
 
@@ -701,6 +752,69 @@ impl Worker {
             }
         });
         self.report(id, code, read_back);
+    }
+
+    /// Probe one monitor again on the worker thread and refresh its card.
+    fn probe(&mut self, id: &MonitorId) {
+        if let Err(error) = self.probe_again(id) {
+            self.emit(Event::ProbeError {
+                id: id.clone(),
+                error,
+            });
+            return;
+        }
+        self.refresh();
+    }
+
+    /// Run the probe again for one hardware-controlled monitor and update the
+    /// model cache, using the same effective controls as a normal refresh.
+    fn probe_again(&mut self, id: &MonitorId) -> Result<()> {
+        let base_index = match self.owners.get(id).copied() {
+            Some(Owner::Base(index)) => index,
+            Some(Owner::Software) => {
+                return Err(Error::NotImplemented(
+                    "Probe again needs a hardware-controlled monitor",
+                ));
+            }
+            None => return Err(Error::NotFound(id.clone())),
+        };
+        let raw_caps = {
+            let backend = self
+                .backends
+                .get_mut(base_index)
+                .ok_or_else(|| Error::NotFound(id.clone()))?;
+            call_with_retry(backend.as_mut(), |b| b.capabilities(id))
+                .ok()
+                .flatten()
+        };
+        let parsed_caps = raw_caps.as_deref().and_then(|text| caps::parse(text).ok());
+        let edid = EdidId::from_monitor_id(id);
+        let model = parsed_caps
+            .as_ref()
+            .and_then(|caps| caps.model.as_deref())
+            .unwrap_or("");
+        let quirk = self.options.quirk_db.lookup(edid, model).cloned();
+        let no_quirk = Quirk::default();
+        let base_controls = parsed_caps.clone().unwrap_or_default();
+        let effective = quirks::apply(&base_controls, quirk.as_ref().unwrap_or(&no_quirk));
+        let plan = if parsed_caps.is_some() {
+            probe::plan_for_controls(&effective.capabilities)
+        } else {
+            probe::plan(raw_caps.as_deref())
+        };
+        let result = {
+            let backend = self
+                .backends
+                .get_mut(base_index)
+                .ok_or_else(|| Error::NotFound(id.clone()))?;
+            probe::probe_with_plan(backend.as_mut(), id, &plan)
+        };
+        if !result.working.is_empty() {
+            let key = probe::model_key(id, raw_caps.as_deref());
+            self.options.probe_cache.insert(key.clone(), result.clone());
+            self.emit(Event::Probe { key, result });
+        }
+        Ok(())
     }
 
     /// Run a VCP call on the backend that owns the control. Brightness uses
@@ -1126,10 +1240,15 @@ mod tests {
         MonitorState {
             info: msi(),
             brightness: Some(brightness(50)),
+            caps_text: Some(crate::monitors::fake::MSI_MP251_CAPS.into()),
             caps: Some(msi_caps()),
             values: msi_values(),
             value_maps: msi_value_maps(),
             note: String::new(),
+            connection: ConnectionInfo::direct(),
+            quirk: quirks::lookup(Some(EdidId::new("CND", 0x60D2)), "MSI PRO MP251").cloned(),
+            probe: None,
+            software_brightness: false,
         }
     }
 
@@ -1137,10 +1256,15 @@ mod tests {
         MonitorState {
             info: laptop(),
             brightness: Some(brightness(80)),
+            caps_text: None,
             caps: None,
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
             note: String::new(),
+            connection: ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         }
     }
 
@@ -1782,6 +1906,63 @@ mod tests {
     }
 
     #[test]
+    fn probe_command_reports_a_fresh_result_and_caps() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let id = msi_id();
+
+        handle.send(Command::Probe { id: id.clone() })?;
+
+        let mut probe = None;
+        let states = loop {
+            match next_event(&handle)? {
+                Event::Probe { key, result } => probe = Some((key, result)),
+                Event::Monitors(states) => break states,
+                other => {
+                    return Err(
+                        format!("expected a probe result or monitor list, got {other:?}").into(),
+                    );
+                }
+            }
+        };
+        let (key, result) = probe.ok_or("the probe should report its cached result")?;
+        assert_eq!(key, "CND60D2");
+        assert!(result.supports(vcp::BRIGHTNESS));
+        assert!(result.supports(vcp::CONTRAST));
+        let state = states
+            .iter()
+            .find(|state| state.info.id == id)
+            .ok_or("the MSI monitor is missing after the probe")?;
+        assert_eq!(
+            state.caps_text.as_deref(),
+            Some(crate::monitors::fake::MSI_MP251_CAPS)
+        );
+        assert_eq!(state.probe.as_ref(), Some(&result));
+        assert!(!fake.lock()?.writes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn probe_command_reports_an_unknown_monitor() -> TestResult {
+        let (handle, _fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        let id = MonitorId(r"DISPLAY\GONE\FAKE".into());
+
+        handle.send(Command::Probe { id: id.clone() })?;
+
+        match next_event(&handle)? {
+            Event::ProbeError {
+                id: event_id,
+                error,
+            } => {
+                assert_eq!(event_id, id);
+                assert_eq!(error, Error::NotFound(id));
+            }
+            other => return Err(format!("expected a probe error, got {other:?}").into()),
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dropping_the_handle_stops_the_thread_within_a_second() -> TestResult {
         let dropped = Arc::new(AtomicBool::new(false));
         let handle = Worker::spawn(vec![Box::new(ProbeBackend(Arc::clone(&dropped)))]);
@@ -2158,6 +2339,8 @@ mod tests {
         assert!(state.caps.is_none());
         assert_eq!(state.note, expected_note);
         assert_ne!(state.note, DDC_TIP);
+        assert_eq!(state.connection.label, "DisplayLink dock");
+        assert!(state.software_brightness);
         let card = crate::controls::card(state);
         assert_eq!(card.badge, "Software");
         assert_eq!(card.note, expected_note);
@@ -2198,6 +2381,10 @@ mod tests {
                 .is_some_and(|caps| caps.supports(vcp::CONTRAST))
         );
         assert_eq!(crate::controls::card(on_state).contrast, None);
+        assert!(on_state.probe.is_some(), "the probe result is on the state");
+        assert!(on_state.caps_text.is_some());
+        assert!(on_state.quirk.is_some());
+        assert_eq!(on_state.connection.label, "Direct");
 
         handle.send(Command::Configure {
             auto_detect: false,
@@ -2300,6 +2487,13 @@ software_brightness = true
         // Brightness comes from the software backend (fresh at 100), while
         // the hardware card controls stay available on DDC/CI.
         assert_eq!(state.info.kind, BackendKind::Fake);
+        assert!(state.software_brightness);
+        assert!(
+            state
+                .quirk
+                .as_ref()
+                .is_some_and(|quirk| quirk.software_brightness)
+        );
         assert_eq!(state.brightness, Some(brightness(100)));
         assert!(
             state

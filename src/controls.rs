@@ -52,6 +52,8 @@ pub struct Card {
     pub can_power_off: bool,
     /// Short note shown under the controls: a connection limitation or tip.
     pub note: String,
+    /// Whether the card should offer the "Report this monitor" link.
+    pub report_problem: bool,
 }
 
 /// Build a card from the worker's view of a monitor.
@@ -115,6 +117,7 @@ pub fn card(state: &MonitorState) -> Card {
         input,
         can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
         note: state.note.clone(),
+        report_problem: crate::monitors_page::has_problem(state),
     }
 }
 
@@ -232,10 +235,8 @@ mod tests {
             .find(|monitor| &monitor.id == id)
             .ok_or("the fake monitor is missing")?;
         let brightness = backend.get_brightness(id).ok();
-        let caps = match backend.capabilities(id)? {
-            Some(text) => caps::parse(&text).ok(),
-            None => None,
-        };
+        let caps_text = backend.capabilities(id)?;
+        let caps = caps_text.as_deref().and_then(|text| caps::parse(text).ok());
         let mut values = BTreeMap::new();
         if let Some(caps) = &caps {
             for code in CARD_CODES {
@@ -250,10 +251,15 @@ mod tests {
         Ok(MonitorState {
             info,
             brightness,
+            caps_text,
             caps,
             values,
             value_maps: BTreeMap::new(),
             note: String::new(),
+            connection: crate::monitors::connection::ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
         })
     }
 

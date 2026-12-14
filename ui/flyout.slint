@@ -34,6 +34,8 @@ export struct CardData {
     // Connection limitation or DDC/CI tip shown under the controls.
     note: string,
     error: string,
+    // Whether the card should show the "Report this monitor" link.
+    report-problem: bool,
 }
 
 // A small, theme-aware icon button used by the header.
@@ -1268,6 +1270,7 @@ component MonitorCard inherits VerticalLayout {
     callback gain-changed(channel: int, value: int);
     callback input-selected(value: int);
     callback power-off-clicked;
+    callback report-clicked;
 
     property <bool> colour-open: false;
     property <int> selected-preset: card.preset-index;
@@ -1448,6 +1451,15 @@ component MonitorCard inherits VerticalLayout {
         color: Theme.error-text;
         wrap: word-wrap;
     }
+
+    if (root.card.report-problem) : HorizontalLayout {
+        alignment: start;
+
+        LinkButton {
+            text: "Report this monitor";
+            clicked => { root.report-clicked(); }
+        }
+    }
 }
 
 // The linked brightness master row, styled like a monitor card.
@@ -1585,6 +1597,7 @@ export component Flyout inherits Window {
             has-power: true,
             note: "",
             error: "",
+            report-problem: false,
         },
         {
             name: "Laptop display",
@@ -1609,6 +1622,7 @@ export component Flyout inherits Window {
             has-power: false,
             note: "",
             error: "",
+            report-problem: false,
         },
     ];
 
@@ -1619,6 +1633,7 @@ export component Flyout inherits Window {
     callback gain-changed(index: int, channel: int, value: int);
     callback input-selected(index: int, value: int);
     callback power-off-clicked(index: int);
+    callback report-monitor(index: int);
     callback settings-clicked;
     // The gear opens the Settings window from the header.
     in property <bool> show-settings: true;
@@ -2087,6 +2102,7 @@ export component Flyout inherits Window {
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
                         input-selected(value) => { root.input-selected(index, value); }
                         power-off-clicked => { root.power-off-clicked(index); }
+                        report-clicked => { root.report-monitor(index); }
                     }
                 }
 

@@ -1,0 +1,241 @@
+// Settings → Monitors: what Lumenix knows about each screen, plus the
+// report preview that can be opened as a pre-filled GitHub issue or copied.
+
+import { Palette } from "std-widgets.slint";
+
+import { Theme } from "../theme.slint";
+import {
+    PageHeader,
+    SettingsCard,
+    SettingsDivider,
+    ThemeButton,
+} from "components.slint";
+
+// One monitor on the Monitors page.
+export struct MonitorRowData {
+    name: string,
+    connection: string,
+    backend: string,
+    controls: string,
+    quirk: string,
+    issue: string,
+}
+
+export component MonitorsPage inherits VerticalLayout {
+    in property <[MonitorRowData]> rows: [];
+    // Row whose report preview is open, or -1 when none is.
+    in property <int> report-index: -1;
+    in property <string> report-preview: "";
+    in property <string> report-status: "";
+    in property <bool> report-status-error: false;
+
+    callback probe-again(index: int);
+    callback report-requested(index: int);
+    callback report-closed;
+    callback open-github-issue;
+    callback copy-report;
+
+    vertical-stretch: 0;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Monitors";
+        description: "What Lumenix knows about each screen. Send a report to help add support for a monitor.";
+    }
+
+    if (root.rows.length == 0) : SettingsCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 4px;
+
+            Text {
+                text: "No monitors found";
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground;
+                accessible-role: text;
+            }
+
+            Text {
+                text: "Connect a screen or let Lumenix scan again.";
+                font-size: 12px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+
+    for row[index] in root.rows : SettingsCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: row.name;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Palette.foreground;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: text;
+                }
+
+                Rectangle {
+                    height: 22px;
+                    border-radius: 4px;
+                    background: Theme.accent-soft;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+
+                        Text {
+                            text: row.backend;
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: Theme.accent-text;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+
+                Text {
+                    text: "Connection: " + row.connection;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "Working controls: " + row.controls;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "Quirk entry: " + (row.quirk == "" ? "None" : row.quirk);
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                if (row.issue != "") : Text {
+                    text: "Needs attention: " + row.issue;
+                    font-size: 11px;
+                    color: Theme.error-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                ThemeButton {
+                    text: "Probe again";
+                    label: "Probe " + row.name + " again";
+                    clicked => { root.probe-again(index); }
+                }
+
+                if (index == root.report-index) : ThemeButton {
+                    text: "Hide report";
+                    label: "Hide the report for " + row.name;
+                    clicked => { root.report-closed(); }
+                }
+
+                if (index != root.report-index) : ThemeButton {
+                    text: "Report my monitor";
+                    label: "Report " + row.name;
+                    primary: true;
+                    clicked => { root.report-requested(index); }
+                }
+            }
+
+            if (index == root.report-index) : VerticalLayout {
+                spacing: 8px;
+
+                SettingsDivider { }
+
+                Text {
+                    text: "Report preview";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Palette.foreground;
+                    accessible-role: text;
+                }
+
+                Text {
+                    text: "Check the details before sending. Lumenix never uploads anything by itself; the buttons below either copy the report or open a pre-filled GitHub issue in your browser.";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                Rectangle {
+                    height: 210px;
+                    border-radius: 4px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
+
+                    TextInput {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height - 16px;
+                        text: root.report-preview;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: 11px;
+                        color: Palette.foreground;
+                        accessible-role: text-input;
+                        accessible-label: "Monitor report preview, " + row.name;
+                    }
+                }
+
+                if (root.report-status != "") : Text {
+                    text: root.report-status;
+                    font-size: 11px;
+                    color: root.report-status-error
+                        ? Theme.error-text
+                        : Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    ThemeButton {
+                        text: "Open GitHub issue";
+                        primary: true;
+                        clicked => { root.open-github-issue(); }
+                    }
+
+                    ThemeButton {
+                        text: "Copy";
+                        clicked => { root.copy-report(); }
+                    }
+                }
+            }
+        }
+    }
+}
