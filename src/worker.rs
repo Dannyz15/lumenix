@@ -226,8 +226,13 @@ pub struct Worker {
     /// Which backend controls each monitor.
     owners: HashMap<MonitorId, Owner>,
     /// Per-monitor software dimming backends, kept between refreshes so the
-    /// current dimmed level survives a refresh.
+    /// current dimmed level survives a refresh. A monitor can have one for
+    /// brightness only (a `software_brightness` quirk) while other controls
+    /// still use its base backend.
     software: BTreeMap<MonitorId, SoftwareDimBackend>,
+    /// Monitors that didn't answer DDC/CI on the last refresh. Each refresh
+    /// re-checks them with a single brightness read and never caches them.
+    silent: HashSet<MonitorId>,
     options: WorkerOptions,
     /// Writes the UI asked for that haven't reached a monitor yet.
     queue: WriteQueue,
@@ -275,6 +280,7 @@ impl Worker {
             backends,
             owners: HashMap::new(),
             software: BTreeMap::new(),
+            silent: HashSet::new(),
             options,
             queue: WriteQueue::new(write_interval),
             events,
@@ -334,7 +340,7 @@ impl Worker {
         match command {
             Command::Refresh => self.refresh(),
             Command::GetVcp { id, code } => {
-                let result = self.with_backend(&id, |backend| backend.get_vcp(&id, code));
+                let result = self.with_vcp_backend(&id, code, |backend| backend.get_vcp(&id, code));
                 self.report(id, code, result);
             }
             Command::SetVcp { id, code, value } => self.queue.push(
@@ -407,88 +413,92 @@ impl Worker {
         for id in stale {
             self.remove_software(&id);
         }
+        self.silent.retain(|id| listed.contains(id));
 
         self.emit(Event::Monitors(monitors));
+    }
+
+    /// Read a monitor's brightness from its base backend.
+    fn read_brightness(&mut self, base_index: usize, id: &MonitorId) -> Option<VcpValue> {
+        let backend = self.backends.get_mut(base_index)?;
+        call_with_retry(backend.as_mut(), |b| b.get_brightness(id)).ok()
     }
 
     /// Build the state for one monitor found on a base backend.
     fn build_monitor(&mut self, base_index: usize, mut info: MonitorInfo) -> Option<MonitorState> {
         let id = info.id.clone();
         let connection = (self.options.detect_connection)(&id);
-
-        let raw_caps = {
-            let backend = self.backends.get_mut(base_index)?;
-            call_with_retry(backend.as_mut(), |b| b.capabilities(&id))
-                .ok()
-                .flatten()
-        };
-        let parsed_caps = raw_caps.as_deref().and_then(|text| caps::parse(text).ok());
+        let hardware_possible = connection.connection.hardware_control_possible();
 
         let edid = EdidId::from_monitor_id(&id);
-        let quirk: Option<Quirk> = {
-            let by_name = self.options.quirk_db.lookup(edid.clone(), &info.name);
-            match by_name {
-                Some(quirk) => Some(quirk.clone()),
-                None => parsed_caps
-                    .as_ref()
-                    .and_then(|caps| caps.model.as_deref())
-                    .and_then(|model| self.options.quirk_db.lookup(edid, model))
-                    .cloned(),
+        let mut quirk: Option<Quirk> = self
+            .options
+            .quirk_db
+            .lookup(edid.clone(), &info.name)
+            .cloned();
+        if let Some(name) = quirk.as_ref().and_then(|quirk| quirk.display_name.clone()) {
+            info.name = name;
+        }
+
+        let mut raw_caps = None;
+        let mut parsed_caps = None;
+        let mut base_brightness = None;
+        let mut no_caps_answer = false;
+
+        if hardware_possible {
+            if self.silent.contains(&id) {
+                // Re-check a monitor that was silent last time with one cheap
+                // brightness read before asking for capabilities or probing.
+                base_brightness = self.read_brightness(base_index, &id);
+                if base_brightness.is_none() {
+                    no_caps_answer = true;
+                } else {
+                    self.silent.remove(&id);
+                }
             }
-        };
+            if !no_caps_answer {
+                raw_caps = {
+                    let backend = self.backends.get_mut(base_index)?;
+                    call_with_retry(backend.as_mut(), |b| b.capabilities(&id))
+                        .ok()
+                        .flatten()
+                };
+                parsed_caps = raw_caps.as_deref().and_then(|text| caps::parse(text).ok());
+                if quirk.is_none()
+                    && let Some(model) = parsed_caps.as_ref().and_then(|caps| caps.model.as_deref())
+                {
+                    quirk = self.options.quirk_db.lookup(edid, model).cloned();
+                    if let Some(name) = quirk.as_ref().and_then(|quirk| quirk.display_name.clone())
+                    {
+                        info.name = name;
+                    }
+                }
+                if base_brightness.is_none() {
+                    base_brightness = self.read_brightness(base_index, &id);
+                }
+                if parsed_caps.is_none() && base_brightness.is_none() {
+                    no_caps_answer = true;
+                    self.silent.insert(id.clone());
+                }
+            }
+        }
 
         let base_controls = parsed_caps.clone().unwrap_or_default();
         let no_quirk = Quirk::default();
         let effective = quirks::apply(&base_controls, quirk.as_ref().unwrap_or(&no_quirk));
-        let display_name = effective.display_name.clone();
         let value_maps = effective.value_maps.clone();
         let max_overrides = effective.max_overrides.clone();
         let software_brightness = effective.software_brightness;
-        if let Some(name) = display_name {
+        if let Some(name) = effective.display_name.clone() {
             info.name = name;
         }
 
-        let hardware_possible = connection.connection.hardware_control_possible();
-        let base_brightness = if hardware_possible {
-            let backend = self.backends.get_mut(base_index)?;
-            call_with_retry(backend.as_mut(), |b| b.get_brightness(&id)).ok()
-        } else {
-            None
-        };
-        let no_caps_answer = parsed_caps.is_none() && base_brightness.is_none();
-        let needs_software = !hardware_possible || no_caps_answer || software_brightness;
-
-        if needs_software && self.options.software_dimming {
-            if !self.software.contains_key(&id) {
-                let backend = if self.options.fake_software_dimming {
-                    SoftwareDimBackend::fake(id.clone(), info.name.clone())
-                } else {
-                    SoftwareDimBackend::new(id.clone(), info.name.clone())
-                };
-                self.software.insert(id.clone(), backend);
+        if !hardware_possible || no_caps_answer {
+            if self.options.software_dimming {
+                return Some(self.software_state(info, &connection, no_caps_answer));
             }
-            let brightness = self
-                .software
-                .get_mut(&id)
-                .and_then(|backend| backend.get_brightness(&id).ok());
-            self.owners.insert(id, Owner::Software);
-            info.kind = BackendKind::Software;
-            return Some(MonitorState {
-                info,
-                brightness,
-                caps: None,
-                values: BTreeMap::new(),
-                value_maps: BTreeMap::new(),
-                note: card_note(&connection, no_caps_answer),
-            });
-        }
-
-        // Not a software-dimmed card: drop any software backend left from before.
-        self.remove_software(&id);
-        self.owners.insert(id.clone(), Owner::Base(base_index));
-
-        if !hardware_possible {
-            // A DisplayLink screen without software dimming has no controls.
+            self.remove_software(&id);
+            self.owners.insert(id, Owner::Base(base_index));
             return Some(MonitorState {
                 info,
                 brightness: None,
@@ -498,6 +508,9 @@ impl Worker {
                 note: card_note(&connection, no_caps_answer),
             });
         }
+
+        self.silent.remove(&id);
+        self.owners.insert(id.clone(), Owner::Base(base_index));
 
         let mut controls = effective.capabilities;
         if self.options.auto_detect {
@@ -518,11 +531,15 @@ impl Worker {
                     };
                     let backend = self.backends.get_mut(base_index)?;
                     let result = probe::probe_with_plan(backend.as_mut(), &id, &plan);
-                    self.options.probe_cache.insert(key.clone(), result.clone());
-                    self.emit(Event::Probe {
-                        key,
-                        result: result.clone(),
-                    });
+                    // Never cache a "nothing answers" result. A model that
+                    // answered before keeps its working controls in the cache.
+                    if !result.working.is_empty() {
+                        self.options.probe_cache.insert(key.clone(), result.clone());
+                        self.emit(Event::Probe {
+                            key,
+                            result: result.clone(),
+                        });
+                    }
                     result
                 }
             };
@@ -540,15 +557,29 @@ impl Worker {
             }
         }
 
-        let known_controls = parsed_caps.is_some() || self.options.auto_detect;
-        let brightness = base_brightness
-            .filter(|_| !known_controls || controls.supports(vcp::BRIGHTNESS))
-            .map(|mut value| {
-                if let Some(&max) = max_overrides.get(&vcp::BRIGHTNESS) {
-                    value.max = max;
-                }
-                value
-            });
+        // A software_brightness quirk sends only brightness through software;
+        // the rest of the card stays on the monitor's DDC/CI controls.
+        let brightness_via_software = software_brightness && self.options.software_dimming;
+        let brightness = if brightness_via_software {
+            if !self.software.contains_key(&id) {
+                let backend = self.new_software_backend(&id, &info.name);
+                self.software.insert(id.clone(), backend);
+            }
+            self.software
+                .get_mut(&id)
+                .and_then(|backend| backend.get_brightness(&id).ok())
+        } else {
+            self.remove_software(&id);
+            let known_controls = parsed_caps.is_some() || self.options.auto_detect;
+            base_brightness
+                .filter(|_| !known_controls || controls.supports(vcp::BRIGHTNESS))
+                .map(|mut value| {
+                    if let Some(&max) = max_overrides.get(&vcp::BRIGHTNESS) {
+                        value.max = max;
+                    }
+                    value
+                })
+        };
         let values = {
             let backend = self.backends.get_mut(base_index)?;
             read_card_values(backend.as_mut(), &id, &controls, &max_overrides)
@@ -563,6 +594,44 @@ impl Worker {
             value_maps,
             note: card_note(&connection, no_caps_answer),
         })
+    }
+
+    /// Build a new software brightness backend for one monitor.
+    fn new_software_backend(&self, id: &MonitorId, name: &str) -> SoftwareDimBackend {
+        if self.options.fake_software_dimming {
+            SoftwareDimBackend::fake(id.clone(), name)
+        } else {
+            SoftwareDimBackend::new(id.clone(), name)
+        }
+    }
+
+    /// Build a card for a screen whose brightness is controlled in software
+    /// and whose other controls are unavailable (silent or DisplayLink).
+    fn software_state(
+        &mut self,
+        mut info: MonitorInfo,
+        connection: &ConnectionInfo,
+        no_caps_answer: bool,
+    ) -> MonitorState {
+        let id = info.id.clone();
+        if !self.software.contains_key(&id) {
+            let backend = self.new_software_backend(&id, &info.name);
+            self.software.insert(id.clone(), backend);
+        }
+        let brightness = self
+            .software
+            .get_mut(&id)
+            .and_then(|backend| backend.get_brightness(&id).ok());
+        self.owners.insert(id, Owner::Software);
+        info.kind = BackendKind::Software;
+        MonitorState {
+            info,
+            brightness,
+            caps: None,
+            values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: card_note(connection, no_caps_answer),
+        }
     }
 
     /// Restore and forget every software dimming backend.
@@ -603,20 +672,52 @@ impl Worker {
     fn write(&mut self, key: (MonitorId, VcpCode), write: PendingWrite) {
         let (id, code) = key;
         let written = match write.kind {
-            WriteKind::Brightness => {
-                self.with_backend(&id, |backend| backend.set_brightness(&id, write.value))
-            }
+            WriteKind::Brightness => self
+                .with_brightness_backend(&id, |backend| backend.set_brightness(&id, write.value)),
             WriteKind::Vcp => {
-                self.with_backend(&id, |backend| backend.set_vcp(&id, code, write.value))
+                self.with_vcp_backend(&id, code, |backend| backend.set_vcp(&id, code, write.value))
             }
         };
         // Monitors may clamp or round a value, so ask what it is now. A failed
         // write is reported as is, without more calls to a monitor that may be gone.
         let read_back = written.and_then(|()| match write.kind {
-            WriteKind::Brightness => self.with_backend(&id, |backend| backend.get_brightness(&id)),
-            WriteKind::Vcp => self.with_backend(&id, |backend| backend.get_vcp(&id, code)),
+            WriteKind::Brightness => {
+                self.with_brightness_backend(&id, |backend| backend.get_brightness(&id))
+            }
+            WriteKind::Vcp => {
+                self.with_vcp_backend(&id, code, |backend| backend.get_vcp(&id, code))
+            }
         });
         self.report(id, code, read_back);
+    }
+
+    /// Run a VCP call on the backend that owns the control. Brightness uses
+    /// the software backend when one is attached for this monitor.
+    fn with_vcp_backend<T>(
+        &mut self,
+        id: &MonitorId,
+        code: VcpCode,
+        call: impl Fn(&mut dyn Backend) -> Result<T>,
+    ) -> Result<T> {
+        if code == vcp::BRIGHTNESS {
+            self.with_brightness_backend(id, call)
+        } else {
+            self.with_backend(id, call)
+        }
+    }
+
+    /// Run a brightness call. A monitor with a software brightness backend
+    /// (a silent screen or a `software_brightness` quirk) uses software even
+    /// when its other controls stay on DDC/CI.
+    fn with_brightness_backend<T>(
+        &mut self,
+        id: &MonitorId,
+        call: impl Fn(&mut dyn Backend) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(backend) = self.software.get_mut(id) {
+            return call_with_retry(backend, call);
+        }
+        self.with_backend(id, call)
     }
 
     /// Run `call` on the backend that controls monitor `id`, retrying once when
@@ -1209,11 +1310,11 @@ mod tests {
     }
 
     /// A fake screen that reports no capabilities and answers nothing.
-    fn no_ddc_monitor() -> FakeMonitor {
+    fn silent_monitor(id: &str, name: &str) -> FakeMonitor {
         FakeMonitor {
             info: MonitorInfo {
-                id: MonitorId(r"DISPLAY\NODDC1\FAKE".into()),
-                name: "No DDC screen".into(),
+                id: MonitorId(id.into()),
+                name: name.into(),
                 kind: BackendKind::Fake,
             },
             caps: None,
@@ -1222,6 +1323,11 @@ mod tests {
             gains_switch_preset: false,
             self_change: None,
         }
+    }
+
+    /// A fake screen that reports no capabilities and answers nothing.
+    fn no_ddc_monitor() -> FakeMonitor {
+        silent_monitor(r"DISPLAY\NODDC1\FAKE", "No DDC screen")
     }
 
     fn shared_fake(fake: FakeBackend) -> SharedFake {
@@ -2139,6 +2245,207 @@ mod tests {
         );
         assert_eq!(state.info.name, "MSI PRO MP251");
         assert_eq!(state.value_name(vcp::INPUT_SOURCE, 0x11), Some("HDMI"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_user_quirk_can_route_brightness_to_software_and_keep_ddc_controls() -> TestResult {
+        let path = std::env::temp_dir().join(format!(
+            "lumenix-worker-user-quirk-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"
+[[quirks]]
+model = "MSI PRO MP251"
+edid_manufacturer = "CND"
+edid_product = 0x60D2
+software_brightness = true
+"#,
+        )?;
+        let quirk_db = QuirkDb::with_user_file(&path);
+        let _ = std::fs::remove_file(&path);
+
+        let fake = shared_fake(FakeBackend::new(vec![FakeMonitor::msi_mp251()]));
+        let mut options = configured_options();
+        options.quirk_db = quirk_db;
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], options);
+        let outcome = refresh_collect(&handle)?;
+        assert_eq!(outcome.probes.len(), 1);
+        let state = outcome
+            .monitors
+            .first()
+            .ok_or("the MSI monitor is missing")?;
+
+        // Brightness comes from the software backend (fresh at 100), while
+        // the hardware card controls stay available on DDC/CI.
+        assert_eq!(state.info.kind, BackendKind::Fake);
+        assert_eq!(state.brightness, Some(brightness(100)));
+        assert!(
+            state
+                .caps
+                .as_ref()
+                .is_some_and(|caps| caps.supports(vcp::CONTRAST))
+        );
+        let card = crate::controls::card(state);
+        assert_eq!(card.brightness, Some(brightness(100)));
+        assert!(card.contrast.is_some());
+        assert!(card.gains.is_some());
+        assert!(!card.presets.is_empty());
+        assert!(!card.inputs.is_empty());
+        assert!(card.can_power_off);
+        assert_eq!(card.note, "");
+
+        // Brightness writes go to the software backend, not the fake DDC one.
+        fake.lock()?.writes.clear();
+        handle.send(Command::SetBrightness {
+            id: state.info.id.clone(),
+            value: 40,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (state.info.id.clone(), vcp::BRIGHTNESS, brightness(40))
+        );
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "brightness must not be written over DDC/CI"
+        );
+
+        // Contrast still writes over DDC/CI.
+        handle.send(Command::SetVcp {
+            id: state.info.id.clone(),
+            code: vcp::CONTRAST,
+            value: 30,
+        })?;
+        let (id, code, value) = next_value(&handle)?;
+        assert_eq!(id, state.info.id);
+        assert_eq!(code, vcp::CONTRAST);
+        assert_eq!(
+            value,
+            VcpValue {
+                current: 30,
+                max: 100
+            }
+        );
+        assert_eq!(
+            fake.lock()?.writes,
+            vec![(state.info.id.clone(), vcp::CONTRAST, 30)]
+        );
+
+        // Turning Software dimming off returns brightness to DDC/CI.
+        handle.send(Command::Configure {
+            auto_detect: true,
+            software_dimming: false,
+        })?;
+        let off = collect_monitors(&handle)?;
+        let off_state = off
+            .monitors
+            .first()
+            .ok_or("the monitor is missing after off")?;
+        assert_eq!(off_state.brightness, Some(brightness(50)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_screen_returns_to_hardware_controls_when_it_starts_answering() -> TestResult {
+        let id = MonitorId(r"DISPLAY\CND60D2\SILENT".into());
+        let silent = silent_monitor(&id.0, "MSI PRO MP251");
+        let fake = shared_fake(FakeBackend::new(vec![silent]));
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], configured_options());
+
+        let first = refresh_collect(&handle)?;
+        assert!(
+            first.probes.is_empty(),
+            "a silent screen's result must not be cached"
+        );
+        let first_state = first.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(first_state.info.kind, BackendKind::Software);
+        assert_eq!(first_state.note, DDC_TIP);
+        assert_eq!(first_state.brightness, Some(brightness(100)));
+
+        // Still silent: no probe and no writes.
+        let still = refresh_collect(&handle)?;
+        assert!(still.probes.is_empty());
+        assert_eq!(still.monitors[0].info.kind, BackendKind::Software);
+        assert_eq!(still.monitors[0].note, DDC_TIP);
+
+        // The monitor starts answering: hardware controls come back, tip gone.
+        let mut answering = FakeMonitor::msi_mp251();
+        answering.info.id = id.clone();
+        fake.lock()?.unplug(&id);
+        fake.lock()?.plug(answering);
+        let second = refresh_collect(&handle)?;
+        assert_eq!(
+            second.probes.len(),
+            1,
+            "it should be probed when it answers"
+        );
+        let second_state = second.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(second_state.info.kind, BackendKind::Fake);
+        assert_eq!(second_state.brightness, Some(brightness(50)));
+        assert_eq!(second_state.note, "");
+        assert!(
+            second_state
+                .caps
+                .as_ref()
+                .is_some_and(|caps| caps.supports(vcp::CONTRAST))
+        );
+        let card = crate::controls::card(second_state);
+        assert!(card.contrast.is_some());
+        assert_eq!(card.note, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_good_probe_cache_is_kept_through_a_silent_refresh() -> TestResult {
+        let id = MonitorId(r"DISPLAY\CND60D2\CACHED".into());
+        let mut answering = FakeMonitor::msi_mp251();
+        answering.info.id = id.clone();
+        let fake = shared_fake(FakeBackend::new(vec![answering]));
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], configured_options());
+
+        let first = refresh_collect(&handle)?;
+        assert_eq!(first.probes.len(), 1);
+        let writes_after_probe = fake.lock()?.writes.len();
+
+        // Same monitor goes silent later on.
+        let silent = silent_monitor(&id.0, "MSI PRO MP251");
+        fake.lock()?.unplug(&id);
+        fake.lock()?.plug(silent);
+        let silent_outcome = refresh_collect(&handle)?;
+        assert!(
+            silent_outcome.probes.is_empty(),
+            "a silent refresh must not write a probe cache entry"
+        );
+        let silent_state = silent_outcome
+            .monitors
+            .first()
+            .ok_or("the screen is missing")?;
+        assert_eq!(silent_state.info.kind, BackendKind::Software);
+        assert_eq!(silent_state.note, DDC_TIP);
+
+        // When it answers again, the earlier working cache is reused unchanged.
+        let mut answering = FakeMonitor::msi_mp251();
+        answering.info.id = id.clone();
+        fake.lock()?.unplug(&id);
+        fake.lock()?.plug(answering);
+        let again = refresh_collect(&handle)?;
+        assert!(
+            again.probes.is_empty(),
+            "the cached working result should be reused"
+        );
+        let again_state = again.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(again_state.info.kind, BackendKind::Fake);
+        assert_eq!(again_state.brightness, Some(brightness(50)));
+        assert_eq!(again_state.note, "");
+        assert!(
+            again_state
+                .caps
+                .as_ref()
+                .is_some_and(|caps| caps.supports(vcp::CONTRAST))
+        );
+        assert_eq!(fake.lock()?.writes.len(), writes_after_probe);
         Ok(())
     }
 }
