@@ -192,6 +192,13 @@ fn max_for(state: &MonitorState, code: VcpCode) -> u16 {
     value.map_or(FALLBACK_MAX, |value| value.max)
 }
 
+/// The profile with this name, ignoring surrounding space and case.
+pub fn find<'a>(profiles: &'a [Profile], name: &str) -> Option<&'a Profile> {
+    profiles
+        .iter()
+        .find(|profile| same_name(&profile.name, name))
+}
+
 /// The profile after `active` in list order, wrapping around.
 ///
 /// The first profile is returned when nothing is active or the active name is

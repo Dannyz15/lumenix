@@ -4,6 +4,7 @@
 //! up the UI. See `docs/architecture.md` (coming later) and `AGENTS.md`.
 
 pub mod app;
+pub mod app_watch;
 pub mod arbiter;
 pub mod autostart;
 pub mod cli;

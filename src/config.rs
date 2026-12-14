@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::app_watch::PerAppConfig;
 use crate::features::FeatureFlags;
 use crate::linked::LinkedConfig;
 use crate::monitors::{MonitorId, VcpCode, vcp};
@@ -112,6 +113,9 @@ pub struct Config {
     /// Linked brightness master and per-monitor offsets.
     #[serde(default)]
     pub linked: LinkedConfig,
+    /// Rules that switch profiles when an app is in front.
+    #[serde(default)]
+    pub per_app: PerAppConfig,
     /// Optional feature switches that have no setting of their own.
     ///
     /// Auto brightness, the update check and Start with Windows keep their
@@ -139,6 +143,7 @@ impl Default for Config {
             profiles: Vec::new(),
             updates: UpdatesConfig::default(),
             linked: LinkedConfig::default(),
+            per_app: PerAppConfig::default(),
             features: FeatureFlags::default(),
             tray_scroll: TrayScrollConfig::default(),
         }
@@ -414,6 +419,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+    use crate::app_watch::Rule as PerAppRule;
     use crate::schedule::{AutoMode, PausePolicy, SchedulePoint};
     use crate::tray_scroll::{ScrollStep, ScrollTarget};
 
@@ -1261,6 +1267,54 @@ autostart = true
         assert_eq!(config.linked, LinkedConfig::default());
         assert_eq!(config.linked.master_level(), 50);
         assert!(config.linked.offsets.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn per_app_rules_round_trip_in_their_own_table() -> TestResult {
+        let dir = TempDir::new("per-app")?;
+        let path = dir.config_path();
+
+        let mut config = Config::default();
+        config.profiles.push(Profile {
+            name: "Gaming".into(),
+            include_colour: false,
+            monitors: BTreeMap::new(),
+        });
+        config.per_app.rules.push(PerAppRule {
+            exe: "game.exe".into(),
+            profile: "Gaming".into(),
+        });
+
+        save_to(&config, &path)?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("[[per_app.rules]]"));
+        assert!(text.contains("exe = \"game.exe\""));
+        assert!(text.contains("profile = \"Gaming\""));
+        assert_eq!(load_from(&path), config);
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_per_app_rules_still_loads() -> TestResult {
+        let dir = TempDir::new("old-per-app")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[settings]
+autostart = true
+"#,
+        )?;
+
+        let config = load_from(&path);
+
+        assert!(config.settings.autostart);
+        assert_eq!(config.per_app, PerAppConfig::default());
+        assert!(config.per_app.rules.is_empty());
         Ok(())
     }
 }
