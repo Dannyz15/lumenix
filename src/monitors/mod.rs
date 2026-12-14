@@ -9,6 +9,7 @@ pub mod caps;
 pub mod ddc;
 pub mod fake;
 pub mod inputs;
+pub mod software_dim;
 pub mod wmi;
 
 use std::fmt;

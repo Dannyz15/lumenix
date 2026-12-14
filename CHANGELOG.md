@@ -2,6 +2,12 @@
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
+## [Unreleased]
+
+### New
+
+- **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits or a previous run crashed.
+
 ## [0.3.0] - 2026-12-14
 
 ### New

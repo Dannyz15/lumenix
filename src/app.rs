@@ -118,6 +118,14 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         return Ok(());
     };
 
+    // If the previous run crashed while a display gamma ramp was dimmed, put
+    // it back on a short background thread; this never runs on the UI thread.
+    std::thread::spawn(|| {
+        if let Err(error) = crate::monitors::software_dim::recover_crashed_gamma() {
+            eprintln!("lumenix: cannot restore a software-dimmed screen: {error}");
+        }
+    });
+
     let settings = Rc::new(RefCell::new(Settings::load()));
     // The manager must live on the UI thread for the whole run, next to the
     // Slint event loop. A refused or invalid key is reported, never fatal.

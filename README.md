@@ -34,7 +34,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **Any brand:** Dell, LG, Samsung, ASUS, BenQ, AOC, Acer, HP, MSI and more. Controls are auto-detected, and there's a community database of per-model fixes
-- **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs)
+- **Software dimming** for monitors without DDC/CI (DisplayLink docks, some TVs): dims with the display's gamma ramp first and falls back to a dark click-through overlay when Windows refuses it, never below 20 % so the screen stays readable, and always restores the original gamma ramp when Lumenix exits
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 - **Private by design:** no telemetry and no account. The only network call is the update check, and you can turn it off.
 
