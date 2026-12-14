@@ -657,6 +657,8 @@ mod tests {
             brightness,
             caps,
             values,
+            value_maps: BTreeMap::new(),
+            note: String::new(),
         })
     }
 
@@ -893,6 +895,8 @@ mod tests {
             brightness: None,
             caps: Some(msi_caps()),
             values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            note: String::new(),
         };
         let config = config_with(&[(
             msi_id(),

@@ -34,11 +34,13 @@
 //! Lumenix crashes, [`recover_crashed_gamma`] resets those displays to the
 //! default identity ramp on the next start.
 //!
-//! # Not wired into the monitor list yet
+//! # Software cards
 //!
-//! A later issue picks [`BackendKind::Software`] for screens without DDC/CI.
-//! [`SoftwareDimBackend::fake`] constructs a working in-memory backend for
-//! tests and for `--fake` runs without touching real screens.
+//! The worker picks [`BackendKind::Software`] for screens without DDC/CI or
+//! on DisplayLink connections when **Software dimming** is on, and restores
+//! them when the switch is turned off. [`SoftwareDimBackend::fake`] constructs
+//! a working in-memory backend for tests and for `--fake` runs without
+//! touching real screens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
