@@ -450,6 +450,9 @@ export component ThemeSlider inherits Rectangle {
 // A regular or primary action button that follows the theme accent.
 export component ThemeButton inherits Rectangle {
     in property <string> text;
+    // A more specific accessible name, when the visible text is shared by
+    // several buttons on the page.
+    in property <string> label: "";
     in property <bool> primary: false;
     in property <bool> enabled: true;
     callback clicked;
@@ -466,7 +469,7 @@ export component ThemeButton inherits Rectangle {
     border-color: root.primary && root.enabled ? Theme.accent : Theme.card-stroke;
 
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.label == "" ? root.text : root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if (root.enabled) {

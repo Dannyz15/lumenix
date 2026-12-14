@@ -52,7 +52,7 @@ pub(crate) mod ui {
 
 use ui::{
     AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, Palette as UiPalette,
-    ProfileRowData, SettingsWindow, Theme as UiTheme,
+    PerAppRuleData, ProfileRowData, SettingsWindow, Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -202,6 +202,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
             auto: &auto,
             hotkeys: &hotkey_manager,
             osd: &osd,
+            per_app: &per_app,
             settings_window: settings_window.as_weak(),
         },
     );
@@ -659,10 +660,18 @@ struct SettingsState {
     profile_error: RefCell<Option<String>>,
     /// Whether the save panel asks to replace an existing profile.
     profile_save_confirm: Cell<bool>,
+    /// The error shown under the per-app rules.
+    per_app_error: RefCell<Option<String>>,
     /// The row models last sent to the window, so the 30 ms timer only
     /// rebuilds them when something changed.
     hotkey_rows: RefCell<String>,
     profile_rows: RefCell<String>,
+    profile_names: RefCell<String>,
+    per_app_rows: RefCell<String>,
+    /// A background scan of the apps that are running, and the sorted list
+    /// last written to the page.
+    app_scan: RefCell<Option<Receiver<Vec<String>>>>,
+    running_apps: RefCell<String>,
     /// Bitmask of the feature switches last written to the page.
     features: Cell<Option<u16>>,
 }
@@ -677,8 +686,13 @@ impl Default for SettingsState {
             hotkey_errors: RefCell::new(std::array::from_fn(|_| None)),
             profile_error: RefCell::new(None),
             profile_save_confirm: Cell::new(false),
+            per_app_error: RefCell::new(None),
             hotkey_rows: RefCell::new(String::new()),
             profile_rows: RefCell::new(String::new()),
+            profile_names: RefCell::new(String::new()),
+            per_app_rows: RefCell::new(String::new()),
+            app_scan: RefCell::new(None),
+            running_apps: RefCell::new(String::new()),
             features: Cell::new(None),
         }
     }
@@ -827,6 +841,11 @@ fn show_settings_window(
         state.native.set(Some(hwnd));
         window_style::bring_to_front(hwnd);
     }
+    // The app list goes stale while the window is hidden and the Profiles page
+    // is already built, so ask again when it comes back.
+    if window.get_page() == 2 {
+        refresh_running_apps(state);
+    }
     Ok(())
 }
 
@@ -873,9 +892,13 @@ fn sync_settings_window(
 
     sync_hotkey_rows(window, settings, state);
     sync_profile_rows(window, settings, state);
+    sync_per_app_rows(window, settings, state);
+    poll_running_apps(window, state);
 
     window.set_profile_error(state.profile_error.borrow().as_deref().unwrap_or("").into());
     window.set_profile_save_confirm(state.profile_save_confirm.get());
+    window.set_per_app_enabled(features::is_enabled(config, Feature::PerAppProfiles));
+    window.set_per_app_error(state.per_app_error.borrow().as_deref().unwrap_or("").into());
 
     let summary = updates.settings_summary(config.updates.last_check);
     window.set_update_status(summary.text.as_str().into());
@@ -962,6 +985,137 @@ fn sync_profile_rows(window: &SettingsWindow, settings: &Settings, state: &Setti
     if *cached != signature {
         window.set_profile_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
         *cached = signature;
+    }
+
+    let names = settings
+        .config
+        .profiles
+        .iter()
+        .map(|profile| SharedString::from(profile.name.as_str()))
+        .collect::<Vec<_>>();
+    let signature = names
+        .iter()
+        .map(SharedString::as_str)
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.profile_names.borrow_mut();
+    if *cached != signature {
+        window.set_per_app_profiles(ModelRc::from(Rc::new(VecModel::from(names))));
+        *cached = signature;
+    }
+}
+
+/// Build and send the per-app rule rows.
+fn sync_per_app_rows(window: &SettingsWindow, settings: &Settings, state: &SettingsState) {
+    let profiles = &settings.config.profiles;
+    let rows = settings
+        .config
+        .per_app
+        .rules
+        .iter()
+        .map(|rule| {
+            let index = profiles
+                .iter()
+                .position(|profile| same_profile_name(&profile.name, &rule.profile));
+            PerAppRuleData {
+                exe: rule.exe.as_str().into(),
+                profile: index
+                    .map(|index| profiles[index].name.as_str())
+                    .unwrap_or(rule.profile.as_str())
+                    .into(),
+                profile_index: index
+                    .and_then(|index| i32::try_from(index).ok())
+                    .unwrap_or(-1),
+            }
+        })
+        .collect::<Vec<_>>();
+    let signature = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}\u{1d}{}\u{1d}{}",
+                row.exe, row.profile, row.profile_index
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\u{1e}");
+    let mut cached = state.per_app_rows.borrow_mut();
+    if *cached != signature {
+        window.set_per_app_rules(ModelRc::from(Rc::new(VecModel::from(rows))));
+        *cached = signature;
+    }
+}
+
+/// Start listing the apps with a visible window, off the UI thread.
+fn refresh_running_apps(state: &SettingsState) {
+    if state.app_scan.borrow().is_some() {
+        return;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("lumenix-app-list".into())
+        .spawn(move || {
+            // A closed receiver only means Settings went away.
+            let _ = sender.send(app_watch::running_apps());
+        });
+    match started {
+        Ok(_) => *state.app_scan.borrow_mut() = Some(receiver),
+        Err(error) => eprintln!("lumenix: cannot list the running apps: {error}"),
+    }
+}
+
+/// Take a finished running-app scan and show its list.
+fn poll_running_apps(window: &SettingsWindow, state: &SettingsState) {
+    let result = {
+        let scan = state.app_scan.borrow();
+        scan.as_ref().map(|receiver| receiver.try_recv())
+    };
+    let apps = match result {
+        Some(Ok(apps)) => apps,
+        Some(Err(TryRecvError::Empty)) => return,
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.app_scan.borrow_mut().take();
+            return;
+        }
+        None => return,
+    };
+    state.app_scan.borrow_mut().take();
+
+    let signature = apps.join("\u{1e}");
+    let mut cached = state.running_apps.borrow_mut();
+    if *cached != signature {
+        let model = apps.into_iter().map(SharedString::from).collect::<Vec<_>>();
+        window.set_running_apps(ModelRc::from(Rc::new(VecModel::from(model))));
+        *cached = signature;
+    }
+}
+
+/// Save a successful per-app rule change, or show why it was refused.
+fn finish_per_app_change(
+    result: Result<(), app_watch::RuleError>,
+    settings: &RefCell<Settings>,
+    state: &SettingsState,
+    window: Option<&SettingsWindow>,
+    clear_exe: bool,
+) {
+    match result {
+        Ok(()) => {
+            settings.borrow_mut().save_now();
+            *state.per_app_error.borrow_mut() = None;
+            if let Some(window) = window {
+                window.set_per_app_error("".into());
+                if clear_exe {
+                    window.set_per_app_exe("".into());
+                }
+            }
+        }
+        Err(error) => {
+            let message = sentence_case(&error.to_string());
+            *state.per_app_error.borrow_mut() = Some(message.clone());
+            if let Some(window) = window {
+                window.set_per_app_error(message.into());
+            }
+        }
     }
 }
 
@@ -2684,6 +2838,7 @@ struct CallbackContext<'a> {
     auto: &'a Rc<RefCell<AutoState>>,
     hotkeys: &'a Rc<RefCell<Hotkeys>>,
     osd: &'a Rc<Osd>,
+    per_app: &'a Rc<RefCell<PerAppState>>,
     settings_window: slint::Weak<SettingsWindow>,
 }
 
@@ -3021,6 +3176,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let rename_settings = Rc::clone(settings);
     let rename_tray = Rc::clone(tray);
     let rename_state = Rc::clone(state);
+    let rename_per_app = Rc::clone(per_app);
     window.on_profile_rename(move |index, name| {
         let Some(flyout) = rename_flyout.upgrade() else {
             return;
@@ -3034,7 +3190,11 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         };
 
         match result {
-            Ok(()) => {
+            Ok((old_name, new_name)) => {
+                rename_per_app
+                    .borrow_mut()
+                    .rules
+                    .rename_profile(&old_name, &new_name);
                 rename_settings.borrow_mut().save_now();
                 *rename_state.profile_error.borrow_mut() = None;
                 rename_state.profile_save_confirm.set(false);
@@ -3112,6 +3272,86 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     window.on_profile_panel_closed(move || {
         *closed_state.profile_error.borrow_mut() = None;
         closed_state.profile_save_confirm.set(false);
+    });
+
+    let add_window = window.as_weak();
+    let add_settings = Rc::clone(settings);
+    let add_state = Rc::clone(state);
+    window.on_per_app_add_running(move |exe, profile| {
+        let result = {
+            let mut settings = add_settings.borrow_mut();
+            app_watch::add_rule(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &add_settings,
+            &add_state,
+            add_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let typed_window = window.as_weak();
+    let typed_settings = Rc::clone(settings);
+    let typed_state = Rc::clone(state);
+    window.on_per_app_add_typed(move |exe, profile| {
+        let result = {
+            let mut settings = typed_settings.borrow_mut();
+            app_watch::add_typed_rule(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &typed_settings,
+            &typed_state,
+            typed_window.upgrade().as_ref(),
+            true,
+        );
+    });
+
+    let remove_window = window.as_weak();
+    let remove_settings = Rc::clone(settings);
+    let remove_state = Rc::clone(state);
+    window.on_per_app_remove(move |exe| {
+        let result = {
+            let mut settings = remove_settings.borrow_mut();
+            if app_watch::remove_rule(&mut settings.config, exe.as_str()) {
+                Ok(())
+            } else {
+                Err(app_watch::RuleError::MissingRule)
+            }
+        };
+        finish_per_app_change(
+            result,
+            &remove_settings,
+            &remove_state,
+            remove_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let change_window = window.as_weak();
+    let change_settings = Rc::clone(settings);
+    let change_state = Rc::clone(state);
+    window.on_per_app_profile_changed(move |exe, profile| {
+        let result = {
+            let mut settings = change_settings.borrow_mut();
+            app_watch::set_rule_profile(&mut settings.config, exe.as_str(), profile.as_str())
+        };
+        finish_per_app_change(
+            result,
+            &change_settings,
+            &change_state,
+            change_window.upgrade().as_ref(),
+            false,
+        );
+    });
+
+    let refresh_state = Rc::clone(state);
+    window.on_per_app_refresh_apps(move || {
+        // A list refresh also starts a clean page, so an old add error does
+        // not follow the user back to Profiles.
+        *refresh_state.per_app_error.borrow_mut() = None;
+        refresh_running_apps(&refresh_state);
     });
 
     let feature_settings = Rc::clone(settings);
@@ -3435,12 +3675,16 @@ fn change_hotkey(
     Ok(())
 }
 
-/// Rename the profile at `index` and keep the active name in step.
+/// Rename the profile at `index` and keep the active name and per-app rules in
+/// step.
+///
+/// Returns the old and new names so the running rule's restore point can
+/// follow a rename too.
 fn rename_profile_index(
     config: &mut Config,
     index: usize,
     new_name: &str,
-) -> Result<(), NameError> {
+) -> Result<(String, String), NameError> {
     let old_name = config
         .profiles
         .get(index)
@@ -3458,9 +3702,10 @@ fn rename_profile_index(
         .as_deref()
         .is_some_and(|active| same_profile_name(active, &old_name))
     {
-        config.settings.active_profile = Some(new_name);
+        config.settings.active_profile = Some(new_name.clone());
     }
-    Ok(())
+    app_watch::rename_rule_profiles(config, &old_name, &new_name);
+    Ok((old_name, new_name))
 }
 
 /// Delete the profile at `index`, clearing it as active when it was.
@@ -3497,6 +3742,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         auto,
         hotkeys,
         osd,
+        per_app,
         settings_window,
     } = context;
     let handle = Rc::clone(worker);
@@ -3690,10 +3936,17 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
 
     let profile_settings = Rc::clone(settings);
     let profile_tray = Rc::clone(tray);
+    let profile_per_app = Rc::clone(per_app);
     let weak = window.as_weak();
     window.on_rename_profile(move |name| {
-        if let Some(window) = weak.upgrade() {
-            rename_profile_action(&window, name.as_str(), &profile_settings, &profile_tray);
+        if let Some(window) = weak.upgrade()
+            && let Some((old_name, new_name)) =
+                rename_profile_action(&window, name.as_str(), &profile_settings, &profile_tray)
+        {
+            profile_per_app
+                .borrow_mut()
+                .rules
+                .rename_profile(&old_name, &new_name);
         }
     });
 
@@ -4079,33 +4332,51 @@ fn save_profile_action(
 }
 
 /// Rename the active profile, keeping its place in the list.
-fn rename_active_profile(config: &mut Config, new_name: &str) -> Result<(), NameError> {
-    let active = config
+///
+/// Returns the old and new names so the running rule's restore point can
+/// follow a rename too.
+fn rename_active_profile(
+    config: &mut Config,
+    new_name: &str,
+) -> Result<(String, String), NameError> {
+    let old_name = config
         .settings
         .active_profile
         .clone()
         .ok_or(NameError::NotFound)?;
-    profiles::rename(&mut config.profiles, &active, new_name)?;
-    config.settings.active_profile = Some(new_name.trim().to_owned());
-    Ok(())
+    profiles::rename(&mut config.profiles, &old_name, new_name)?;
+    let new_name = new_name.trim().to_owned();
+    config.settings.active_profile = Some(new_name.clone());
+    app_watch::rename_rule_profiles(config, &old_name, &new_name);
+    Ok((old_name, new_name))
 }
 
 /// The flyout's Rename callback.
-fn rename_profile_action(window: &Flyout, name: &str, settings: &RefCell<Settings>, tray: &Tray) {
+///
+/// Returns the old and new names on success, so the per-app restore point can
+/// follow the rename.
+fn rename_profile_action(
+    window: &Flyout,
+    name: &str,
+    settings: &RefCell<Settings>,
+    tray: &Tray,
+) -> Option<(String, String)> {
     let result = {
         let mut settings = settings.borrow_mut();
         rename_active_profile(&mut settings.config, name)
     };
 
     match result {
-        Ok(()) => {
+        Ok((old_name, new_name)) => {
             settings.borrow_mut().save_now();
             window.set_profile_error("".into());
             window.set_profile_panel(0);
             sync_profiles(window, settings, tray);
+            Some((old_name, new_name))
         }
         Err(error) => {
             window.set_profile_error(name_error_text(error));
+            None
         }
     }
 }
@@ -5488,6 +5759,10 @@ mod tests {
         let mut config = Config::default();
         assert!(save_profile(&mut config, &[msi_state()], "Day", false, false).is_ok());
         assert!(save_profile(&mut config, &[msi_state()], "Night", false, false).is_ok());
+        config.per_app.rules.push(app_watch::Rule {
+            exe: "game.exe".into(),
+            profile: "Night".into(),
+        });
 
         assert!(rename_active_profile(&mut config, "  Evening ").is_ok());
         assert_eq!(
@@ -5499,7 +5774,10 @@ mod tests {
             ["Day", "Evening"]
         );
         assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
+        assert_eq!(config.per_app.rules[0].profile, "Evening");
 
+        // Deleting the profile leaves the rule in place so it can be shown in
+        // red and the user can point it at another profile.
         assert!(delete_active_profile(&mut config));
         assert_eq!(
             config
@@ -5510,6 +5788,7 @@ mod tests {
             ["Day"]
         );
         assert_eq!(config.settings.active_profile, None);
+        assert_eq!(config.per_app.rules[0].profile, "Evening");
         assert!(!delete_active_profile(&mut config));
     }
 
@@ -5524,16 +5803,33 @@ mod tests {
             ..Config::default()
         };
         config.settings.active_profile = Some("night".into());
+        config.per_app.rules = vec![
+            app_watch::Rule {
+                exe: "game.exe".into(),
+                profile: "movie".into(),
+            },
+            app_watch::Rule {
+                exe: "work.exe".into(),
+                profile: "night".into(),
+            },
+        ];
 
         // Renaming another profile leaves the active name alone.
         assert!(rename_profile_index(&mut config, 0, "Morning").is_ok());
         assert_eq!(config.settings.active_profile.as_deref(), Some("night"));
         assert_eq!(config.profiles[0].name, "Morning");
+        assert_eq!(config.per_app.rules[0].profile, "movie");
+        assert_eq!(config.per_app.rules[1].profile, "night");
 
-        // Renaming the active profile (ignoring case) updates it.
+        // Renaming the active profile (ignoring case) updates it and its rule.
         assert!(rename_profile_index(&mut config, 1, "Evening").is_ok());
         assert_eq!(config.settings.active_profile.as_deref(), Some("Evening"));
         assert_eq!(config.profiles[1].name, "Evening");
+        assert_eq!(config.per_app.rules[1].profile, "Evening");
+
+        // Renaming a rule's profile updates the rule too.
+        assert!(rename_profile_index(&mut config, 2, "Cinema").is_ok());
+        assert_eq!(config.per_app.rules[0].profile, "Cinema");
 
         assert_eq!(
             rename_profile_index(&mut config, 2, "morning"),
@@ -5543,7 +5839,8 @@ mod tests {
             rename_profile_index(&mut config, 9, "Missing"),
             Err(NameError::NotFound)
         );
-        assert_eq!(config.profiles[2].name, "Movie");
+        assert_eq!(config.profiles[2].name, "Cinema");
+        assert_eq!(config.per_app.rules[0].profile, "Cinema");
     }
 
     #[test]
