@@ -10,7 +10,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 ## What works now (v0.4.0)
 
-- **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner
+- **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner. Brightness changes made in Windows (Quick Settings, laptop brightness keys, adaptive brightness) show on the laptop card straight away without writing them back, and opening the flyout re-reads every screen's brightness
 - **HDR SDR brightness:** when Windows HDR is on, a card has an **SDR brightness** slider; if Windows makes it read-only, a link opens Windows HDR settings
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Picture controls:** display mode, sharpness, gamma and brand-specific picture codes from the quirks database where the monitor supports them, shown in a collapsed **Picture** section on the card (a dropdown for named modes and a slider for continuous controls) and listed read-only in **Settings → Monitors**; saved with colour settings in profiles

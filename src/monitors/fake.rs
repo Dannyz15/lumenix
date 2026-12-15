@@ -12,12 +12,12 @@
 //!   presets that switch to Custom on gain writes, and values the monitor
 //!   changes by itself.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use super::{
-    Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue, check_write,
-    vcp,
+    Backend, BackendKind, BrightnessChange, Error, MonitorId, MonitorInfo, Result, VcpCode,
+    VcpValue, check_write, vcp,
 };
 
 /// Real capabilities string reported by an MSI PRO MP251 E14L (read 2026-12-11).
@@ -163,6 +163,8 @@ pub struct FakeBackend {
     fail_next: u32,
     /// Artificial delay per call, to simulate slow DDC/CI.
     delay: Option<Duration>,
+    /// Brightness changes made outside Lumenix, waiting to be reported.
+    external_brightness: VecDeque<BrightnessChange>,
     /// Every successful write, in order: `(monitor, code, value)`.
     pub writes: Vec<(MonitorId, VcpCode, u16)>,
 }
@@ -229,6 +231,31 @@ impl FakeBackend {
     /// code is read.
     pub fn change_after_read(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
         self.monitor_mut(id)?.self_change = Some((code, value));
+        Ok(())
+    }
+
+    /// Simulate a brightness change made in Windows, not by Lumenix.
+    ///
+    /// Updates the monitor's brightness and queues an external change event.
+    /// Unlike [`Backend::set_brightness`], it is not recorded in [`Self::writes`].
+    pub fn change_brightness_externally(&mut self, id: &MonitorId, value: u16) -> Result<()> {
+        let (max, value) = {
+            let monitor = self.monitor_mut(id)?;
+            let entry = monitor
+                .values
+                .get_mut(&vcp::BRIGHTNESS)
+                .ok_or(Error::Unsupported(vcp::BRIGHTNESS))?;
+            check_write(vcp::BRIGHTNESS, value, entry.max)?;
+            entry.current = value;
+            (entry.max, value)
+        };
+        self.external_brightness.push_back(BrightnessChange {
+            id: id.clone(),
+            value: VcpValue {
+                current: value,
+                max,
+            },
+        });
         Ok(())
     }
 
@@ -323,6 +350,14 @@ impl Backend for FakeBackend {
         }
         self.writes.push((id.clone(), code, value));
         Ok(())
+    }
+
+    fn watches_brightness(&self) -> bool {
+        true
+    }
+
+    fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+        self.external_brightness.drain(..).collect()
     }
 }
 
@@ -501,6 +536,35 @@ mod tests {
 
         b.slow_replies(Duration::from_millis(1));
         assert!(b.get_brightness(&id).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn external_brightness_changes_are_queued_without_a_write() -> Result<()> {
+        let mut b = FakeBackend::new(vec![FakeMonitor::laptop_panel()]);
+        let id = FakeMonitor::laptop_panel().info.id;
+
+        b.change_brightness_externally(&id, 35)?;
+
+        assert_eq!(
+            b.get_brightness(&id)?,
+            VcpValue {
+                current: 35,
+                max: 100
+            }
+        );
+        assert!(b.writes.is_empty());
+        assert_eq!(
+            b.take_external_brightness(),
+            vec![BrightnessChange {
+                id: id.clone(),
+                value: VcpValue {
+                    current: 35,
+                    max: 100
+                }
+            }]
+        );
+        assert!(b.take_external_brightness().is_empty());
         Ok(())
     }
 
