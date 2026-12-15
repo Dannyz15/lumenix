@@ -4,23 +4,26 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### New
 
-- **HDR brightness slider:** external cards show an **SDR brightness** slider while Windows HDR is on and writes work; built-in laptop panels hide it. Lumenix checks writability once when HDR turns on, and when Windows refuses the change it replaces the slider with a note to change SDR content brightness in Windows HDR settings and an **Open Windows HDR settings** link. Turn **HDR SDR brightness** off in Settings → Features to hide it.
-- **USB monitors in the flyout:** USB monitors such as Apple Studio Display, Pro Display XDR and LG UltraFine appear as brightness-only cards with a **USB monitor** note, and work with profiles, hotkeys, tray scroll, linked brightness, auto brightness and idle dimming. Turn **USB monitors** off in Settings → Features to stop USB enumeration.
-- **HDR detection and SDR brightness backend:** Lumenix detects when Windows HDR is on for each screen, reads the Windows **SDR content brightness** level (the 0–100 slider in Windows Settings), and changes it safely on the worker thread, falling back to read-only when Windows refuses.
-- **USB monitors:** brightness control for Apple Studio Display, Pro Display XDR and LG UltraFine over USB HID, **untested on real hardware** — please report.
-- **Multi-brand monitor cards:** each card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, quirks add friendly names and per-model fixes, screens without DDC/CI use a **Software** brightness slider when Software dimming is on, and USB-C, dock, hub or DisplayLink limits are explained right on the card.
-- **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
-- **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards use it to hide, add and rename controls.
-- **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits, the feature is turned off or a previous run crashed. A screen without DDC/CI gets a tip to turn it on in its menu.
-- **Monitors page and monitor reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** pre-fills a GitHub issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
-- **Picture controls:** monitors that offer display mode, sharpness, gamma or brand-specific picture codes from a quirk are detected, named and saved with colour settings in profiles. Writes only use values the monitor lists and never send factory reset.
-- **Picture section on the card:** a monitor with picture controls gets a collapsed **Picture** row on its card, with a dropdown for named modes and a slider for continuous controls; cards without any hide it completely. **Settings → Monitors** lists them read-only, and the **Picture modes** switch in **Settings → Features** turns the section off and on.
+- **Works with more monitor brands:** each monitor card is built from what that screen really supports. Lumenix checks a monitor model once, without changing anything on screen, remembers the result and hides controls that don't answer. A built-in list of per-model fixes adds friendly names, and you can add your own in `%APPDATA%\Lumenix\quirks.toml`.
+- **Software dimming:** screens that can't change their own brightness (no DDC/CI, some TVs and docks) are dimmed by Lumenix instead, never below 20 %, with a tip to turn DDC/CI on in the monitor's menu. The original picture is always put back when Lumenix closes.
+- **Connection type:** Lumenix shows how each screen is connected (built-in, direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains on the card when a dock or hub blocks hardware control.
+- **Picture modes:** monitors that offer display mode (Game, Movie, sRGB…), sharpness, gamma or brand modes get a collapsed **Picture** section on their card. Profiles save them together with colour when **Include colour settings** is ticked.
+- **HDR:** on external screens with Windows HDR on, an **SDR brightness** slider changes Windows' SDR content brightness. Where Windows doesn't allow that change, the card links to the Windows HDR settings instead. Built-in laptop screens keep using the normal brightness slider.
+- **USB monitors:** Apple Studio Display, Pro Display XDR and LG UltraFine get brightness control over USB. This is **untested on real hardware** yet, so please report how it works.
+- **Monitors page and Report my monitor:** **Settings → Monitors** shows each screen's connection, working controls and picture controls, with **Probe again**. **Report my monitor** shows a report you can **Copy** or open as a pre-filled GitHub issue. Serial numbers are removed and Lumenix never sends anything by itself.
 
-### Improved
+### Good to know
 
-- **Auto-detect:** Lumenix checks which brightness, colour, input and power controls each monitor model really supports, without changing anything on screen, and remembers the result so later starts skip the check. Controls that don't answer are hidden. Turn **Auto-detect** off in Settings → Features to trust the monitor's capabilities string and quirks only.
+- New switches in **Settings → Features**: Software dimming, HDR SDR brightness, USB monitors, Picture modes and Auto-detect. All are on by default.
+- Coming from 0.2.0 or 0.3.0? Lumenix offers this update by itself; click **Install**.
+
+### Download
+
+Get **`lumenix_0.4.0_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
 
 ## [0.3.0] - 2026-12-14
 

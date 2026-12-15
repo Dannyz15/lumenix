@@ -8,7 +8,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 > **Early version (0.x).** `v0.2.0` adds profiles, hotkeys, auto brightness and signed in-app updates. More features arrive milestone by milestone until `v1.0.0`.
 
-## What works now (v0.3.0)
+## What works now (v0.4.0)
 
 - **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner
 - **HDR SDR brightness:** when Windows HDR is on, a card has an **SDR brightness** slider; if Windows makes it read-only, a link opens Windows HDR settings
