@@ -212,8 +212,8 @@ impl WorkerOptions {
             quirk_db: quirks::loaded_db(),
             detect_connection: Box::new(connection::detect),
             hdr: if fake_software_dimming {
-                let laptop = crate::monitors::fake::FakeMonitor::laptop_panel().info.id;
-                Hdr::fake_with_hdr(&laptop)
+                let external = crate::monitors::fake::FakeMonitor::msi_mp251().info.id;
+                Hdr::fake_with_hdr(&external)
             } else {
                 Hdr::windows()
             },
@@ -1737,7 +1737,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_mode_shows_hdr_laptop_and_usb_card() -> TestResult {
+    fn fake_mode_shows_external_hdr_hides_laptop_and_shows_usb_card() -> TestResult {
         let fake = shared_fake(FakeBackend::user_setup());
         let handle = Worker::spawn_configured(vec![Box::new(fake)], configured_options());
         let outcome = refresh_collect(&handle)?;
@@ -1747,8 +1747,19 @@ mod tests {
             .iter()
             .find(|state| state.info.id == laptop().id)
             .ok_or("the fake laptop is missing")?;
+        assert_eq!(laptop_screen.hdr, HdrState::default());
+        let laptop_card = crate::controls::card(laptop_screen);
+        assert!(!laptop_card.hdr_section_visible());
+        assert!(!laptop_card.hdr_slider_visible());
+        assert!(!laptop_card.hdr_settings_link_visible());
+
+        let external = outcome
+            .monitors
+            .iter()
+            .find(|state| state.info.id == msi_id())
+            .ok_or("the fake external screen is missing")?;
         assert_eq!(
-            laptop_screen.hdr,
+            external.hdr,
             HdrState {
                 supported: true,
                 enabled: true,
@@ -1756,7 +1767,7 @@ mod tests {
                 writable: true,
             }
         );
-        assert!(crate::controls::card(laptop_screen).hdr_slider_visible());
+        assert!(crate::controls::card(external).hdr_slider_visible());
 
         let usb = outcome
             .monitors
@@ -1776,16 +1787,16 @@ mod tests {
         assert!(card.presets.is_empty());
 
         handle.send(Command::SetSdrLevel {
-            id: laptop().id,
+            id: msi_id(),
             level: 30,
         })?;
         assert_eq!(
             next_event(&handle)?,
             Event::HdrState {
-                id: laptop().id,
+                id: msi_id(),
                 state: HdrState {
                     sdr_level: Some(30),
-                    ..laptop_screen.hdr
+                    ..external.hdr
                 },
             }
         );
@@ -3273,7 +3284,10 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
                 },
             }
         );
-        assert_eq!(fake_hdr.writes(), vec![(id.0.clone(), 6000)]);
+        assert_eq!(
+            fake_hdr.writes(),
+            vec![(id.0.clone(), 3500), (id.0.clone(), 6000)]
+        );
 
         handle.send(Command::SetSdrLevel {
             id: id.clone(),
@@ -3291,7 +3305,11 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
         );
         assert_eq!(
             fake_hdr.writes(),
-            vec![(id.0.clone(), 6000), (id.0.clone(), 2250)]
+            vec![
+                (id.0.clone(), 3500),
+                (id.0.clone(), 6000),
+                (id.0.clone(), 2250)
+            ]
         );
 
         // HDR turned off on the screen: a refresh updates the state and the
@@ -3457,7 +3475,9 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
         let first = refresh_collect(&handle)?;
         let state = first.monitors.first().ok_or("the screen is missing")?;
         assert!(state.hdr.enabled);
+        assert!(state.hdr.writable);
         assert_eq!(state.hdr.sdr_level, Some(50));
+        assert_eq!(fake_hdr.attempts(), 1);
 
         handle.send(Command::Configure {
             auto_detect: true,
@@ -3469,6 +3489,8 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
         let off_state = off.monitors.first().ok_or("the screen is missing")?;
         assert_eq!(off_state.hdr, HdrState::default());
 
+        let attempts_before = fake_hdr.attempts();
+        let writes_before = fake_hdr.writes().len();
         handle.send(Command::SetSdrLevel {
             id: id.clone(),
             level: 40,
@@ -3480,8 +3502,8 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
                 ..
             }
         ));
-        assert_eq!(fake_hdr.attempts(), 0);
-        assert!(fake_hdr.writes().is_empty());
+        assert_eq!(fake_hdr.attempts(), attempts_before);
+        assert_eq!(fake_hdr.writes().len(), writes_before);
 
         handle.send(Command::GetHdrState { id: id.clone() })?;
         assert_eq!(
@@ -3599,8 +3621,18 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
             .find(|state| state.info.id == plain_id)
             .ok_or("the plain screen is missing")?;
         assert_eq!(plain.hdr, HdrState::default());
+        let hdr = outcome
+            .monitors
+            .iter()
+            .find(|state| state.info.id == hdr_id)
+            .ok_or("the HDR screen is missing")?;
+        assert_eq!(hdr.hdr.sdr_level, Some(50));
+        assert!(!hdr.hdr.writable);
+        // The writability probe tried once and marked the screen read-only.
+        assert_eq!(fake_hdr.attempts(), 1);
 
         // A screen without HDR reports nothing and no write is attempted.
+        let attempts_before = fake_hdr.attempts();
         handle.send(Command::SetSdrLevel {
             id: plain_id.clone(),
             level: 50,
@@ -3612,7 +3644,7 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
                 ..
             }
         ));
-        assert_eq!(fake_hdr.attempts(), 0);
+        assert_eq!(fake_hdr.attempts(), attempts_before);
 
         // Windows refuses the write once: clear read-only error, writable
         // becomes false and later calls do not retry the write.

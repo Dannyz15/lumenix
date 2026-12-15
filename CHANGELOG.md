@@ -6,7 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
-- **HDR brightness slider:** each card now shows an **SDR brightness** slider while Windows HDR is on. When Windows refuses the change the slider is read-only and a link opens Windows HDR settings. Turn **HDR SDR brightness** off in Settings → Features to hide it.
+- **HDR brightness slider:** external cards show an **SDR brightness** slider while Windows HDR is on and writes work; built-in laptop panels hide it. Lumenix checks writability once when HDR turns on, and when Windows refuses the change it replaces the slider with a note to change SDR content brightness in Windows HDR settings and an **Open Windows HDR settings** link. Turn **HDR SDR brightness** off in Settings → Features to hide it.
 - **USB monitors in the flyout:** USB monitors such as Apple Studio Display, Pro Display XDR and LG UltraFine appear as brightness-only cards with a **USB monitor** note, and work with profiles, hotkeys, tray scroll, linked brightness, auto brightness and idle dimming. Turn **USB monitors** off in Settings → Features to stop USB enumeration.
 - **HDR detection and SDR brightness backend:** Lumenix detects when Windows HDR is on for each screen, reads the Windows **SDR content brightness** level (the 0–100 slider in Windows Settings), and changes it safely on the worker thread, falling back to read-only when Windows refuses.
 - **USB monitors:** brightness control for Apple Studio Display, Pro Display XDR and LG UltraFine over USB HID, **untested on real hardware** — please report.

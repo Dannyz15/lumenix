@@ -4170,7 +4170,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         let Some(card) = state.data.get_mut(index) else {
             return;
         };
-        if !card.hdr.enabled || !card.hdr.writable {
+        if !card.hdr_slider_visible() {
             return;
         }
         card.hdr.sdr_level = Some(level);
@@ -6220,6 +6220,8 @@ fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
         Vec::new()
     };
 
+    let hdr_slider = card.hdr_slider_visible();
+
     CardData {
         name: card.name.as_str().into(),
         badge: card.badge.into(),
@@ -6244,10 +6246,18 @@ fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
         note: card.note.as_str().into(),
         error: error.into(),
         report_problem: card.report_problem,
-        hdr_enabled: card.hdr_slider_visible(),
-        sdr_brightness: i32::from(card.hdr.sdr_level.unwrap_or(0)),
-        sdr_brightness_max: i32::from(crate::monitors::hdr::MAX_SDR_LEVEL),
-        sdr_writable: card.hdr.writable,
+        hdr_enabled: card.hdr_section_visible(),
+        sdr_brightness: if hdr_slider {
+            i32::from(card.hdr.sdr_level.unwrap_or(0))
+        } else {
+            0
+        },
+        sdr_brightness_max: if hdr_slider {
+            i32::from(crate::monitors::hdr::MAX_SDR_LEVEL)
+        } else {
+            0
+        },
+        sdr_writable: hdr_slider,
         picture_controls: ModelRc::from(Rc::new(VecModel::from(picture_controls))),
     }
 }
@@ -6368,6 +6378,7 @@ mod tests {
             note: String::new(),
             report_problem: false,
             hdr: Default::default(),
+            internal: false,
             picture_controls: Vec::new(),
         }
     }
@@ -6389,6 +6400,7 @@ mod tests {
             note: String::new(),
             report_problem: false,
             hdr: Default::default(),
+            internal: true,
             picture_controls: Vec::new(),
         }
     }
@@ -6681,6 +6693,7 @@ mod tests {
             note: crate::worker::DDC_TIP.into(),
             report_problem: true,
             hdr: Default::default(),
+            internal: false,
             picture_controls: Vec::new(),
         };
 
@@ -6703,10 +6716,7 @@ mod tests {
         assert!(!data.hdr_enabled);
         assert!(!data.sdr_writable);
         assert_eq!(data.sdr_brightness, 0);
-        assert_eq!(
-            data.sdr_brightness_max,
-            i32::from(crate::monitors::hdr::MAX_SDR_LEVEL)
-        );
+        assert_eq!(data.sdr_brightness_max, 0);
 
         // HDR on and writable: slider shows its current level.
         card.hdr = crate::monitors::hdr::HdrState {
@@ -6721,12 +6731,24 @@ mod tests {
         assert_eq!(data.sdr_brightness, 35);
         assert_eq!(data.sdr_brightness_max, 100);
 
-        // HDR on but read-only: slider stays visible and disabled.
+        // HDR on but read-only: the HDR section stays (note and link) but no
+        // slider or possibly wrong number is exposed.
         card.hdr.writable = false;
         let data = card_data(&card, "", true);
         assert!(data.hdr_enabled);
         assert!(!data.sdr_writable);
-        assert_eq!(data.sdr_brightness, 35);
+        assert_eq!(data.sdr_brightness, 0);
+        assert_eq!(data.sdr_brightness_max, 0);
+
+        // Built-in laptop panels never show the HDR section, even when Windows
+        // HDR is on and writable.
+        card.internal = true;
+        card.hdr.writable = true;
+        let data = card_data(&card, "", true);
+        assert!(!data.hdr_enabled);
+        assert!(!data.sdr_writable);
+        assert_eq!(data.sdr_brightness, 0);
+        assert_eq!(data.sdr_brightness_max, 0);
     }
 
     #[test]

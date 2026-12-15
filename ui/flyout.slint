@@ -1533,23 +1533,34 @@ component MonitorCard inherits VerticalLayout {
                 changed(value) => { root.brightness-changed(value); }
             }
 
-            if (root.card.hdr-enabled) : SliderRow {
+            if (root.card.hdr-enabled && root.card.sdr-writable) : SliderRow {
                 label: "SDR brightness";
                 label-width: 88px;
                 value: root.card.sdr-brightness;
                 maximum: root.card.sdr-brightness-max;
                 tint: Theme.accent;
-                enabled: root.card.sdr-writable;
                 accessible-label-text: "SDR brightness, " + root.card.name;
                 changed(value) => { root.sdr-brightness-changed(value); }
             }
 
-            if (root.card.hdr-enabled && !root.card.sdr-writable) : HorizontalLayout {
-                alignment: start;
+            if (root.card.hdr-enabled && !root.card.sdr-writable) : VerticalLayout {
+                spacing: 4px;
 
-                LinkButton {
-                    text: "Open Windows HDR settings";
-                    clicked => { root.open-hdr-settings(); }
+                Text {
+                    text: "SDR content brightness: change it in Windows HDR settings";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    LinkButton {
+                        text: "Open Windows HDR settings";
+                        clicked => { root.open-hdr-settings(); }
+                    }
                 }
             }
 
