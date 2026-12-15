@@ -185,12 +185,16 @@ pub struct Hdr {
     platform: Box<dyn HdrPlatform>,
     /// Monitors whose SDR white-level write failed; reported as read-only.
     read_only: BTreeSet<String>,
+    /// Monitors whose writability was already checked for the current HDR-on
+    /// session, so the write-back probe runs once per turn-on.
+    checked: BTreeSet<String>,
 }
 
 impl fmt::Debug for Hdr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hdr")
             .field("read_only", &self.read_only)
+            .field("checked", &self.checked)
             .finish_non_exhaustive()
     }
 }
@@ -201,9 +205,21 @@ impl Hdr {
         Self::with_platform(WindowsHdr)
     }
 
-    /// In-memory platform with no displays, for tests and `--fake` runs.
+    /// In-memory platform with no displays, for tests.
     pub fn fake() -> Self {
         Self::with_platform(FakeHdr::default())
+    }
+
+    /// Fake platform for `--fake` runs: one external screen reports HDR
+    /// enabled at SDR content brightness 50 and writable.
+    pub fn fake_with_hdr(monitor: &MonitorId) -> Self {
+        let display = DisplayHdr {
+            monitor_path: monitor.0.clone(),
+            supported: true,
+            enabled: true,
+            white_level: Some(white_level_from_slider(50)),
+        };
+        Self::with_platform(FakeHdr::with_displays(vec![display]))
     }
 
     /// Use an explicit platform seam, e.g. a scripted fake in tests.
@@ -211,15 +227,49 @@ impl Hdr {
         Self {
             platform: Box::new(platform),
             read_only: BTreeSet::new(),
+            checked: BTreeSet::new(),
         }
     }
 
     /// Read the HDR state for one monitor.
+    ///
+    /// When HDR is on and writability hasn't been checked yet for this HDR-on
+    /// session, writes back the current raw white level once. A failed probe
+    /// (including Windows' `ERROR_NOT_SUPPORTED`) marks the screen read-only
+    /// for the rest of the run and is never retried.
     pub fn hdr_state(&mut self, monitor: &MonitorId) -> HdrState {
         let displays = self.platform.displays();
         let mut state = state_from_displays(monitor, &displays);
+        if !state.enabled {
+            self.checked.remove(&monitor.0);
+            if self.read_only.contains(&monitor.0) {
+                state.writable = false;
+            }
+            return state;
+        }
         if self.read_only.contains(&monitor.0) {
             state.writable = false;
+            return state;
+        }
+        if state.sdr_level.is_none() {
+            state.writable = false;
+            return state;
+        }
+
+        if self.checked.insert(monitor.0.clone()) {
+            let white_level = displays
+                .iter()
+                .find(|display| paths_match(&display.monitor_path, &monitor.0))
+                .and_then(|display| display.white_level);
+            let writable = white_level.is_some_and(|white_level| {
+                self.platform
+                    .write_white_level(monitor, white_level)
+                    .is_ok()
+            });
+            if !writable {
+                self.read_only.insert(monitor.0.clone());
+                state.writable = false;
+            }
         }
         state
     }
@@ -391,6 +441,20 @@ mod win32 {
 
     use super::{DisplayHdr, HdrPlatform, SET_SDR_WHITE_LEVEL_TYPE, paths_match, utf16};
 
+    /// Windows `ERROR_NOT_SUPPORTED`: `DisplayConfigSetDeviceInfo` returns it
+    /// on builds that do not support the undocumented SDR white-level set.
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+
+    /// Turn a `DisplayConfigSetDeviceInfo` status into the app's error, with
+    /// `ERROR_NOT_SUPPORTED` reported as read-only.
+    pub(super) fn set_status_error(status: i32) -> Error {
+        if status == ERROR_NOT_SUPPORTED {
+            Error::ReadOnly("SDR content brightness is not supported by this Windows build")
+        } else {
+            Error::Os(format!("DisplayConfigSetDeviceInfo failed: error {status}"))
+        }
+    }
+
     /// The undocumented set-SDR-white-level packet: device-info header, raw
     /// white level and a final flag byte set to 1.
     #[repr(C)]
@@ -556,9 +620,7 @@ mod win32 {
             if status == 0 {
                 Ok(())
             } else {
-                Err(Error::Os(format!(
-                    "DisplayConfigSetDeviceInfo failed: error {status}"
-                )))
+                Err(set_status_error(status))
             }
         }
     }
@@ -736,18 +798,96 @@ mod tests {
         assert!(initial.enabled);
         assert_eq!(initial.sdr_level, Some(50));
         assert!(initial.writable);
+        // The first read checks writability by writing the current level back.
+        assert_eq!(fake.attempts(), 1);
+        assert_eq!(fake.writes(), vec![(id.0.clone(), 3500)]);
 
         hdr.set_sdr_level(&id, 30)?;
         assert_eq!(hdr.hdr_state(&id).sdr_level, Some(30));
-        assert_eq!(fake.writes(), vec![(id.0.clone(), 2500)]);
+        assert_eq!(
+            fake.writes(),
+            vec![(id.0.clone(), 3500), (id.0.clone(), 2500)]
+        );
 
         // Values above 100 are clamped to the top of the Windows slider.
         hdr.set_sdr_level(&id, 200)?;
         assert_eq!(hdr.hdr_state(&id).sdr_level, Some(100));
         assert_eq!(
             fake.writes(),
-            vec![(id.0.clone(), 2500), (id.0.clone(), 6000)]
+            vec![
+                (id.0.clone(), 3500),
+                (id.0.clone(), 2500),
+                (id.0.clone(), 6000)
+            ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn writability_is_checked_once_when_hdr_turns_on() -> TestResult {
+        let id = display_path(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        );
+        let fake = FakeHdr::with_displays(vec![hdr_display()]);
+        let mut hdr = Hdr::with_platform(fake.clone());
+
+        assert!(hdr.hdr_state(&id).writable);
+        assert_eq!(fake.attempts(), 1);
+        assert_eq!(fake.writes(), vec![(id.0.clone(), 3500)]);
+
+        // Repeated reads do not write again.
+        assert!(hdr.hdr_state(&id).writable);
+        assert_eq!(fake.attempts(), 1);
+
+        // HDR off then on gets one fresh writability check.
+        fake.set_display(DisplayHdr {
+            monitor_path: hdr_display().monitor_path,
+            supported: true,
+            enabled: false,
+            white_level: None,
+        });
+        assert!(!hdr.hdr_state(&id).writable);
+        fake.set_display(hdr_display());
+        assert!(hdr.hdr_state(&id).writable);
+        assert_eq!(fake.attempts(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_writability_probe_marks_read_only_without_retrying() -> TestResult {
+        let id = display_path(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        );
+        let fake = FakeHdr::with_displays(vec![hdr_display()]);
+        fake.fail_writes(true);
+        let mut hdr = Hdr::with_platform(fake.clone());
+
+        let state = hdr.hdr_state(&id);
+        assert!(state.supported);
+        assert!(state.enabled);
+        assert_eq!(state.sdr_level, Some(50));
+        assert!(!state.writable);
+        assert_eq!(fake.attempts(), 1);
+
+        // Repeated reads, an HDR off/on cycle and a slider write never retry.
+        assert!(!hdr.hdr_state(&id).writable);
+        fake.set_display(DisplayHdr {
+            monitor_path: hdr_display().monitor_path,
+            supported: true,
+            enabled: false,
+            white_level: None,
+        });
+        let _ = hdr.hdr_state(&id);
+        fake.set_display(hdr_display());
+        let state = hdr.hdr_state(&id);
+        assert!(state.enabled);
+        assert!(!state.writable);
+        assert!(matches!(
+            hdr.set_sdr_level(&id, 40),
+            Err(Error::ReadOnly(_))
+        ));
+        assert_eq!(fake.attempts(), 1);
+        assert!(fake.writes().is_empty());
         Ok(())
     }
 
@@ -821,6 +961,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fake_hdr_for_fake_runs_reports_level_50_and_writes() -> TestResult {
+        let id = display_path(r"DISPLAY\CND60D2\FAKE");
+        let mut hdr = Hdr::fake_with_hdr(&id);
+
+        assert_eq!(
+            hdr.hdr_state(&id),
+            HdrState {
+                supported: true,
+                enabled: true,
+                sdr_level: Some(50),
+                writable: true,
+            }
+        );
+        hdr.set_sdr_level(&id, 35)?;
+        assert_eq!(hdr.hdr_state(&id).sdr_level, Some(35));
+        assert_eq!(
+            hdr.hdr_state(&display_path("DISPLAY\\CMN1621\\FAKE")),
+            HdrState::default()
+        );
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn set_packet_matches_the_windows_layout() {
@@ -828,6 +991,8 @@ mod tests {
 
         assert_eq!(size_of::<win32::SetSdrWhiteLevel>(), 28);
         assert_eq!(SET_SDR_WHITE_LEVEL_TYPE as u32, 0xFFFF_FFEE);
+        assert!(matches!(win32::set_status_error(50), Error::ReadOnly(_)));
+        assert!(matches!(win32::set_status_error(87), Error::Os(_)));
     }
 
     #[cfg(not(windows))]

@@ -5,6 +5,7 @@
 //! - an MSI PRO MP251-like DDC monitor (with its real capabilities string,
 //!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
+//! - a USB HID monitor (brightness only, USB badge and note),
 //! - a fake picture monitor with display mode, sharpness, gamma and a
 //!   quirk-provided Blue light vendor code,
 //! - unsupported codes, slow replies, injected failures, lying controls,
@@ -100,6 +101,30 @@ impl FakeMonitor {
         }
     }
 
+    /// A fake USB HID monitor: brightness only, no capabilities string.
+    pub fn usb_monitor() -> Self {
+        let mut values = HashMap::new();
+        values.insert(
+            vcp::BRIGHTNESS,
+            VcpValue {
+                current: 60,
+                max: 100,
+            },
+        );
+        Self {
+            info: MonitorInfo {
+                id: MonitorId(r"USB\VID_05AC&PID_1114\FAKE".into()),
+                name: "Apple Studio Display (fake)".into(),
+                kind: BackendKind::Usb,
+            },
+            caps: None,
+            values,
+            lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
+        }
+    }
+
     /// A monitor with picture controls for trying the card in `--fake` mode.
     ///
     /// Display mode is Movie, sharpness 60, gamma 2 and Blue light Low; the
@@ -150,13 +175,14 @@ impl FakeBackend {
         }
     }
 
-    /// The simulated `--fake` setup: the user's MSI and laptop plus a monitor
-    /// with picture controls.
+    /// The simulated `--fake` setup: MSI PRO MP251, laptop panel, picture
+    /// monitor and fake USB monitor.
     pub fn user_setup() -> Self {
         Self::new(vec![
             FakeMonitor::msi_mp251(),
             FakeMonitor::laptop_panel(),
             FakeMonitor::picture_monitor(),
+            FakeMonitor::usb_monitor(),
         ])
     }
 
@@ -319,7 +345,12 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["MSI PRO MP251", "Laptop screen", "Fake Picture Monitor"]
+            vec![
+                "MSI PRO MP251",
+                "Laptop screen",
+                "Fake Picture Monitor",
+                "Apple Studio Display (fake)"
+            ]
         );
     }
 

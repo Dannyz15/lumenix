@@ -16,6 +16,7 @@ export struct MonitorRowData {
     name: string,
     connection: string,
     backend: string,
+    hdr: string,
     controls: string,
     quirk: string,
     issue: string,
@@ -113,6 +114,14 @@ export component MonitorsPage inherits VerticalLayout {
 
                 Text {
                     text: "Connection: " + row.connection;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "HDR: " + row.hdr;
                     font-size: 12px;
                     color: Palette.foreground;
                     wrap: word-wrap;

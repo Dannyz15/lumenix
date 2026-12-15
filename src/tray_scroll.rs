@@ -405,6 +405,10 @@ mod tests {
         FakeMonitor::laptop_panel().info.id
     }
 
+    fn usb_id() -> MonitorId {
+        FakeMonitor::usb_monitor().info.id
+    }
+
     fn picture_id() -> MonitorId {
         FakeMonitor::picture_monitor().info.id
     }
@@ -513,11 +517,11 @@ mod tests {
 
         assert_eq!(
             target_monitors(ScrollTarget::All, &monitors, None),
-            vec![msi_id(), laptop_id(), picture_id()]
+            vec![msi_id(), laptop_id(), picture_id(), usb_id()]
         );
         assert_eq!(
             target_monitors(ScrollTarget::All, &monitors, Some(&laptop_id())),
-            vec![msi_id(), laptop_id(), picture_id()]
+            vec![msi_id(), laptop_id(), picture_id(), usb_id()]
         );
     }
 
@@ -538,7 +542,7 @@ mod tests {
 
         assert_eq!(
             target_monitors(ScrollTarget::Taskbar, &monitors, None),
-            vec![msi_id(), laptop_id(), picture_id()]
+            vec![msi_id(), laptop_id(), picture_id(), usb_id()]
         );
     }
 

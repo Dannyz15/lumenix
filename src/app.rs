@@ -87,6 +87,9 @@ const LOCATION_RETRY: Duration = Duration::from_secs(60 * 60);
 /// How long an error stays on a monitor card.
 const ERROR_DURATION: Duration = Duration::from_secs(3);
 
+/// The Windows Settings page for HDR, opened from a read-only HDR card.
+pub const HDR_SETTINGS_URI: &str = "ms-settings:display-advancedcolor";
+
 /// How long "Lumenix is up to date" and other update status lines stay visible.
 const UPDATE_MESSAGE_DURATION: Duration = Duration::from_secs(4);
 
@@ -1057,6 +1060,7 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
             name: row.name.as_str().into(),
             connection: row.connection_label.as_str().into(),
             backend: row.backend.as_str().into(),
+            hdr: row.hdr.as_str().into(),
             controls: row.controls_text.as_str().into(),
             quirk: row.quirk_entry.as_deref().unwrap_or("").into(),
             issue: row.problem_text.as_str().into(),
@@ -1078,8 +1082,15 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
                 .collect::<Vec<_>>()
                 .join("\u{1c}");
             format!(
-                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
-                row.name, row.connection, row.backend, row.controls, row.quirk, row.issue, pictures
+                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
+                row.name,
+                row.connection,
+                row.backend,
+                row.hdr,
+                row.controls,
+                row.quirk,
+                row.issue,
+                pictures
             )
         })
         .collect::<Vec<_>>()
@@ -3612,17 +3623,28 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
                 cards.picture_enabled = checked;
                 set_all_rows(&feature_model, &cards);
             }
-            if matches!(feature, Feature::SoftwareDimming | Feature::AutoDetect) {
-                let (auto_detect, software_dimming) = {
+            if matches!(
+                feature,
+                Feature::SoftwareDimming
+                    | Feature::AutoDetect
+                    | Feature::HdrSdrBrightness
+                    | Feature::UsbMonitors
+            ) {
+                let (auto_detect, software_dimming, hdr_sdr_brightness, usb_monitors) = {
                     let settings = feature_settings.borrow();
+                    let config = &settings.config;
                     (
-                        features::is_enabled(&settings.config, Feature::AutoDetect),
-                        features::is_enabled(&settings.config, Feature::SoftwareDimming),
+                        features::is_enabled(config, Feature::AutoDetect),
+                        features::is_enabled(config, Feature::SoftwareDimming),
+                        features::is_enabled(config, Feature::HdrSdrBrightness),
+                        features::is_enabled(config, Feature::UsbMonitors),
                     )
                 };
                 let _ = feature_worker.send(Command::Configure {
                     auto_detect,
                     software_dimming,
+                    hdr_sdr_brightness,
+                    usb_monitors,
                 });
             }
         }
@@ -4134,6 +4156,34 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         if let Some(window) = weak.upgrade() {
             mark_profile_custom(&window, &profile_settings);
         }
+    });
+
+    let hdr_worker = Rc::clone(worker);
+    let hdr_state = Rc::clone(cards);
+    let hdr_model = Rc::clone(model);
+    window.on_sdr_brightness_changed(move |index, value| {
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let level = level_value(value);
+        let mut state = hdr_state.borrow_mut();
+        let Some(card) = state.data.get_mut(index) else {
+            return;
+        };
+        if !card.hdr_slider_visible() {
+            return;
+        }
+        card.hdr.sdr_level = Some(level);
+        let id = card.id.clone();
+        if let Some(saved) = state.states.iter_mut().find(|saved| saved.info.id == id) {
+            saved.hdr.sdr_level = Some(level);
+        }
+        set_row(&hdr_model, &state, index);
+        let _ = hdr_worker.send(Command::SetSdrLevel { id, level });
+    });
+
+    window.on_open_hdr_settings(move || {
+        open_in_browser(HDR_SETTINGS_URI);
     });
 
     let handle = Rc::clone(worker);
@@ -5792,9 +5842,25 @@ fn drain_events(
                 if let Some(saved) = cards.states.iter_mut().find(|saved| saved.info.id == id) {
                     saved.hdr = state;
                 }
+                if let Some(row) = cards.row(&id) {
+                    cards.data[row].hdr = state;
+                    set_row(model, &cards, row);
+                }
             }
             Event::HdrError { id, error } => {
                 eprintln!("lumenix: HDR error on {id}: {error}");
+                if matches!(error, MonitorError::ReadOnly(_)) {
+                    if let Some(saved) = cards.states.iter_mut().find(|saved| saved.info.id == id) {
+                        saved.hdr.writable = false;
+                    }
+                    if let Some(row) = cards.row(&id) {
+                        cards.data[row].hdr.writable = false;
+                        set_row(model, &cards, row);
+                    }
+                    // Read the real value back after a refused write, so the
+                    // slider shows what Windows actually kept.
+                    let _ = worker.send(Command::GetHdrState { id });
+                }
             }
         }
     }
@@ -6154,6 +6220,8 @@ fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
         Vec::new()
     };
 
+    let hdr_slider = card.hdr_slider_visible();
+
     CardData {
         name: card.name.as_str().into(),
         badge: card.badge.into(),
@@ -6178,6 +6246,18 @@ fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
         note: card.note.as_str().into(),
         error: error.into(),
         report_problem: card.report_problem,
+        hdr_enabled: card.hdr_section_visible(),
+        sdr_brightness: if hdr_slider {
+            i32::from(card.hdr.sdr_level.unwrap_or(0))
+        } else {
+            0
+        },
+        sdr_brightness_max: if hdr_slider {
+            i32::from(crate::monitors::hdr::MAX_SDR_LEVEL)
+        } else {
+            0
+        },
+        sdr_writable: hdr_slider,
         picture_controls: ModelRc::from(Rc::new(VecModel::from(picture_controls))),
     }
 }
@@ -6297,6 +6377,8 @@ mod tests {
             can_power_off: true,
             note: String::new(),
             report_problem: false,
+            hdr: Default::default(),
+            internal: false,
             picture_controls: Vec::new(),
         }
     }
@@ -6317,6 +6399,8 @@ mod tests {
             can_power_off: false,
             note: String::new(),
             report_problem: false,
+            hdr: Default::default(),
+            internal: true,
             picture_controls: Vec::new(),
         }
     }
@@ -6608,6 +6692,8 @@ mod tests {
             can_power_off: false,
             note: crate::worker::DDC_TIP.into(),
             report_problem: true,
+            hdr: Default::default(),
+            internal: false,
             picture_controls: Vec::new(),
         };
 
@@ -6619,6 +6705,65 @@ mod tests {
         assert_eq!(data.brightness_max, 100);
         assert!(!data.has_colour);
         assert_eq!(data.note.as_str(), crate::worker::DDC_TIP);
+    }
+
+    #[test]
+    fn card_data_maps_hdr_slider_visibility_and_read_only_state() {
+        let mut card = msi_card();
+
+        // HDR off: the slider is hidden.
+        let data = card_data(&card, "", true);
+        assert!(!data.hdr_enabled);
+        assert!(!data.sdr_writable);
+        assert_eq!(data.sdr_brightness, 0);
+        assert_eq!(data.sdr_brightness_max, 0);
+
+        // HDR on and writable: slider shows its current level.
+        card.hdr = crate::monitors::hdr::HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(35),
+            writable: true,
+        };
+        let data = card_data(&card, "", true);
+        assert!(data.hdr_enabled);
+        assert!(data.sdr_writable);
+        assert_eq!(data.sdr_brightness, 35);
+        assert_eq!(data.sdr_brightness_max, 100);
+
+        // HDR on but read-only: the HDR section stays (note and link) but no
+        // slider or possibly wrong number is exposed.
+        card.hdr.writable = false;
+        let data = card_data(&card, "", true);
+        assert!(data.hdr_enabled);
+        assert!(!data.sdr_writable);
+        assert_eq!(data.sdr_brightness, 0);
+        assert_eq!(data.sdr_brightness_max, 0);
+
+        // Built-in laptop panels never show the HDR section, even when Windows
+        // HDR is on and writable.
+        card.internal = true;
+        card.hdr.writable = true;
+        let data = card_data(&card, "", true);
+        assert!(!data.hdr_enabled);
+        assert!(!data.sdr_writable);
+        assert_eq!(data.sdr_brightness, 0);
+        assert_eq!(data.sdr_brightness_max, 0);
+    }
+
+    #[test]
+    fn hdr_and_usb_feature_switches_are_available_and_on_by_default() {
+        let config = Config::default();
+        for feature in [Feature::HdrSdrBrightness, Feature::UsbMonitors] {
+            assert!(feature.available(), "{feature:?} should be built");
+            let rows = feature_model(&config, feature.group());
+            let row = (0..rows.row_count())
+                .filter_map(|index| rows.row_data(index))
+                .find(|row| row.key.as_str() == feature.key())
+                .unwrap_or_else(|| panic!("{feature:?} is missing from the Features page"));
+            assert!(row.available);
+            assert!(row.enabled);
+        }
     }
 
     #[test]

@@ -210,6 +210,8 @@ impl Feature {
                 | Self::PerAppProfiles
                 | Self::InputPower
                 | Self::SoftwareDimming
+                | Self::HdrSdrBrightness
+                | Self::UsbMonitors
                 | Self::PictureModes
                 | Self::AutoDetect
         )
@@ -441,6 +443,8 @@ mod tests {
                     | Feature::PerAppProfiles
                     | Feature::InputPower
                     | Feature::SoftwareDimming
+                    | Feature::HdrSdrBrightness
+                    | Feature::UsbMonitors
                     | Feature::PictureModes
                     | Feature::AutoDetect
             );

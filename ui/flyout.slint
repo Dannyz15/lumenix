@@ -53,6 +53,11 @@ export struct CardData {
     error: string,
     // Whether the card should show the "Report this monitor" link.
     report-problem: bool,
+    // Windows HDR "SDR brightness" slider, shown only while HDR is on.
+    hdr-enabled: bool,
+    sdr-brightness: int,
+    sdr-brightness-max: int,
+    sdr-writable: bool,
     // Picture controls from the vendor backend; empty when none are offered
     // or the Picture modes feature is off.
     picture-controls: [PictureControlData],
@@ -1444,6 +1449,8 @@ component MonitorCard inherits VerticalLayout {
     in property <CardData> card;
     in property <bool> input-power-enabled: false;
     callback brightness-changed(value: int);
+    callback sdr-brightness-changed(value: int);
+    callback open-hdr-settings;
     callback contrast-changed(value: int);
     callback preset-selected(preset: int);
     callback gain-changed(channel: int, value: int);
@@ -1524,6 +1531,37 @@ component MonitorCard inherits VerticalLayout {
                 tint: Theme.accent;
                 accessible-label-text: "Brightness, " + root.card.name;
                 changed(value) => { root.brightness-changed(value); }
+            }
+
+            if (root.card.hdr-enabled && root.card.sdr-writable) : SliderRow {
+                label: "SDR brightness";
+                label-width: 88px;
+                value: root.card.sdr-brightness;
+                maximum: root.card.sdr-brightness-max;
+                tint: Theme.accent;
+                accessible-label-text: "SDR brightness, " + root.card.name;
+                changed(value) => { root.sdr-brightness-changed(value); }
+            }
+
+            if (root.card.hdr-enabled && !root.card.sdr-writable) : VerticalLayout {
+                spacing: 4px;
+
+                Text {
+                    text: "SDR content brightness: change it in Windows HDR settings";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    LinkButton {
+                        text: "Open Windows HDR settings";
+                        clicked => { root.open-hdr-settings(); }
+                    }
+                }
             }
 
             if (root.input-power-enabled && root.card.input-names.length > 0) : InputSelector {
@@ -1784,6 +1822,10 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hdr-enabled: false,
+            sdr-brightness: 0,
+            sdr-brightness-max: 100,
+            sdr-writable: false,
             picture-controls: [],
         },
         {
@@ -1810,11 +1852,17 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hdr-enabled: false,
+            sdr-brightness: 0,
+            sdr-brightness-max: 100,
+            sdr-writable: false,
             picture-controls: [],
         },
     ];
 
     callback brightness-changed(index: int, value: int);
+    callback sdr-brightness-changed(index: int, value: int);
+    callback open-hdr-settings;
     callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
@@ -2286,6 +2334,8 @@ export component Flyout inherits Window {
                         card: card;
                         input-power-enabled: root.input-power-enabled;
                         brightness-changed(value) => { root.brightness-changed(index, value); }
+                        sdr-brightness-changed(value) => { root.sdr-brightness-changed(index, value); }
+                        open-hdr-settings => { root.open-hdr-settings(); }
                         contrast-changed(value) => { root.contrast-changed(index, value); }
                         preset-selected(preset) => { root.preset-selected(index, preset); }
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }

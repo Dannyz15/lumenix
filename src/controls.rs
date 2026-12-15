@@ -4,8 +4,10 @@
 //! one monitor card, and keeps the rules for colour presets and RGB gains in
 //! one testable place. No I/O happens here.
 
+use crate::monitors::connection::Connection;
+use crate::monitors::hdr::HdrState;
 use crate::monitors::vendor::PictureControl;
-use crate::monitors::{MonitorId, VcpCode, VcpValue, inputs, vcp};
+use crate::monitors::{BackendKind, MonitorId, VcpCode, VcpValue, inputs, vcp};
 use crate::worker::{Command, MonitorState};
 
 /// One colour temperature preset a monitor offers.
@@ -55,8 +57,32 @@ pub struct Card {
     pub note: String,
     /// Whether the card should offer the "Report this monitor" link.
     pub report_problem: bool,
+    /// Windows HDR state and SDR content brightness for this screen.
+    pub hdr: HdrState,
+    /// Whether this is a built-in panel, where Windows uses the normal
+    /// brightness slider and Lumenix never shows the SDR brightness control.
+    pub internal: bool,
     /// Picture controls the monitor offers, in card order.
     pub picture_controls: Vec<PictureControl>,
+}
+
+impl Card {
+    /// The HDR section appears only while Windows HDR is on, and never on
+    /// built-in laptop panels.
+    pub fn hdr_section_visible(&self) -> bool {
+        self.hdr.enabled && !self.internal
+    }
+
+    /// The SDR brightness slider appears only while writes work.
+    pub fn hdr_slider_visible(&self) -> bool {
+        self.hdr_section_visible() && self.hdr.writable
+    }
+
+    /// The read-only note and Windows HDR settings link appear when HDR is on
+    /// but Windows refuses SDR brightness writes.
+    pub fn hdr_settings_link_visible(&self) -> bool {
+        self.hdr_section_visible() && !self.hdr.writable
+    }
 }
 
 /// Build a card from the worker's view of a monitor.
@@ -105,6 +131,8 @@ pub fn card(state: &MonitorState) -> Card {
         .values
         .get(&vcp::INPUT_SOURCE)
         .map(|value| value.current);
+    let internal = state.info.kind == BackendKind::Laptop
+        || state.connection.connection == Connection::Internal;
 
     Card {
         id: state.info.id.clone(),
@@ -121,6 +149,8 @@ pub fn card(state: &MonitorState) -> Card {
         can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
         note: state.note.clone(),
         report_problem: crate::monitors_page::has_problem(state),
+        hdr: state.hdr,
+        internal,
         picture_controls: crate::monitors::vendor::state_picture_controls(state),
     }
 }
@@ -543,5 +573,75 @@ mod tests {
         assert_eq!(preset_detail(0x08), "9300K");
         assert_eq!(preset_detail(0x0B), "R/G/B");
         assert_eq!(preset_detail(0x0E), "");
+    }
+
+    #[test]
+    fn hdr_slider_shows_only_with_hdr_on_and_writable() -> TestResult {
+        let mut state = msi_state()?;
+
+        // No HDR: no slider and no settings link.
+        let plain = card(&state);
+        assert!(!plain.hdr_section_visible());
+        assert!(!plain.hdr_slider_visible());
+        assert!(!plain.hdr_settings_link_visible());
+
+        // HDR on and writable: slider only.
+        state.hdr = HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(50),
+            writable: true,
+        };
+        let writable = card(&state);
+        assert!(writable.hdr_section_visible());
+        assert!(writable.hdr_slider_visible());
+        assert!(!writable.hdr_settings_link_visible());
+        assert_eq!(writable.hdr.sdr_level, Some(50));
+        assert!(writable.hdr.writable);
+
+        // HDR on but Windows refuses writes: no slider, just the note and link.
+        state.hdr.writable = false;
+        let read_only = card(&state);
+        assert!(read_only.hdr_section_visible());
+        assert!(!read_only.hdr_slider_visible());
+        assert!(read_only.hdr_settings_link_visible());
+        assert!(!read_only.hdr.writable);
+        assert_eq!(read_only.hdr.sdr_level, Some(50));
+        Ok(())
+    }
+
+    #[test]
+    fn hdr_controls_are_hidden_on_built_in_laptop_panels() -> TestResult {
+        let hdr = HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(50),
+            writable: true,
+        };
+
+        // A laptop backend never shows the SDR slider or read-only note.
+        let mut laptop = laptop_state()?;
+        laptop.info.kind = BackendKind::Laptop;
+        laptop.hdr = hdr;
+        let card_value = card(&laptop);
+        assert!(card_value.internal);
+        assert!(!card_value.hdr_section_visible());
+        assert!(!card_value.hdr_slider_visible());
+        assert!(!card_value.hdr_settings_link_visible());
+
+        // An internal connection is treated the same even if the backend says
+        // otherwise.
+        let mut internal = msi_state()?;
+        internal.connection.connection = Connection::Internal;
+        internal.hdr = HdrState {
+            writable: false,
+            ..hdr
+        };
+        let card_value = card(&internal);
+        assert!(card_value.internal);
+        assert!(!card_value.hdr_section_visible());
+        assert!(!card_value.hdr_slider_visible());
+        assert!(!card_value.hdr_settings_link_visible());
+        Ok(())
     }
 }
