@@ -6,6 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **USB monitors:** brightness control for Apple Studio Display, Pro Display XDR and LG UltraFine over USB HID, **untested on real hardware** — please report.
 - **Multi-brand monitor cards:** each card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, quirks add friendly names and per-model fixes, screens without DDC/CI use a **Software** brightness slider when Software dimming is on, and USB-C, dock, hub or DisplayLink limits are explained right on the card.
 - **Connection type:** Lumenix detects how each screen is connected (direct, USB-C, Thunderbolt, MST hub or DisplayLink) and explains when hardware control isn't possible, such as on DisplayLink docks.
 - **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards use it to hide, add and rename controls.
