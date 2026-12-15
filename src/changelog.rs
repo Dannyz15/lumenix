@@ -86,9 +86,12 @@ pub fn flatten_changelog(text: &str) -> Vec<ChangelogLine> {
 ///
 /// The title and introduction before the first `##` heading are skipped. A
 /// section with no content is left out, including an empty `[Unreleased]`.
+/// The `Download` subsection is skipped because it describes files on the
+/// release page, not something shown inside the app.
 pub fn parse_changelog(text: &str) -> Vec<ChangelogSection> {
     let mut sections = Vec::new();
     let mut current: Option<ChangelogSection> = None;
+    let mut skip_download = false;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -96,6 +99,7 @@ pub fn parse_changelog(text: &str) -> Vec<ChangelogSection> {
             if let Some(section) = current.take() {
                 push_section(&mut sections, section);
             }
+            skip_download = false;
             current = parse_section_heading(heading).map(|(version, date)| ChangelogSection {
                 version,
                 date,
@@ -103,6 +107,11 @@ pub fn parse_changelog(text: &str) -> Vec<ChangelogSection> {
             });
         } else if let Some(section) = current.as_mut() {
             if let Some(heading) = line.strip_prefix("### ") {
+                if heading.trim().eq_ignore_ascii_case("Download") {
+                    skip_download = true;
+                    continue;
+                }
+                skip_download = false;
                 let heading = clean_inline(heading);
                 if !heading.is_empty() {
                     section.lines.push(ChangelogLine {
@@ -110,6 +119,8 @@ pub fn parse_changelog(text: &str) -> Vec<ChangelogSection> {
                         text: heading,
                     });
                 }
+            } else if skip_download {
+                continue;
             } else if let Some(bullet) = bullet_text(line) {
                 let bullet = clean_inline(bullet);
                 if !bullet.is_empty() {
@@ -175,7 +186,13 @@ fn bullet_text(line: &str) -> Option<&str> {
 /// Strip inline Markdown markers and turn links into their label text.
 fn clean_inline(text: &str) -> String {
     let text = replace_links(text);
-    text.replace("**", "").replace('`', "").trim().to_owned()
+    let text = replace_symbols(&text.replace("**", "").replace('`', ""));
+    text.trim().to_owned()
+}
+
+/// Replace symbols the UI font cannot draw with readable words.
+fn replace_symbols(text: &str) -> String {
+    text.replace('\u{2699}', "gear").replace('\u{fe0f}', "")
 }
 
 /// Replace `[label](url)` with `label`, leaving anything else untouched.
@@ -237,6 +254,10 @@ Intro paragraph that is not part of a release.
 
 A paragraph with a [link](https://example.com) and **bold** text.
 
+### Download
+
+Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
+
 ## [1.1.0] - 2026-01-02
 
 - Older note.
@@ -268,6 +289,12 @@ A paragraph with a [link](https://example.com) and **bold** text.
                 .lines
                 .iter()
                 .any(|line| line.text.contains('*') || line.text.contains("https://"))
+        );
+        assert!(
+            !sections[0]
+                .lines
+                .iter()
+                .any(|line| line.text == "Download" || line.text.contains("below"))
         );
 
         assert_eq!(sections[1].version, "1.1.0");
@@ -341,6 +368,28 @@ A paragraph with a [link](https://example.com) and **bold** text.
     }
 
     #[test]
+    fn symbols_the_ui_font_cannot_draw_become_words() {
+        let text = "\
+## [1.0.0] - 2026-12-16
+
+- Open it with the \u{2699} button in the flyout.
+";
+        let lines = flatten_changelog(text);
+
+        assert_eq!(
+            lines,
+            vec![
+                line(ChangelogLineKind::Version, "1.0.0 — 2026-12-16"),
+                line(
+                    ChangelogLineKind::Bullet,
+                    "Open it with the gear button in the flyout."
+                ),
+            ]
+        );
+        assert!(lines.iter().all(|line| !line.text.contains('\u{2699}')));
+    }
+
+    #[test]
     fn the_embedded_changelog_has_readable_release_notes() {
         let lines = about_lines();
 
@@ -352,5 +401,15 @@ A paragraph with a [link](https://example.com) and **bold** text.
                     && line.text.starts_with("0.4.0"))
         );
         assert!(!lines.iter().any(|line| line.text.contains("**")));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.text == "Download" || line.text.contains('\u{2699}'))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.text.contains("gear button in the flyout"))
+        );
     }
 }
