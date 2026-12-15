@@ -9,6 +9,7 @@ pub mod caps;
 pub mod connection;
 pub mod ddc;
 pub mod fake;
+pub mod hdr;
 pub mod inputs;
 pub mod probe;
 pub mod quirks;
@@ -121,6 +122,8 @@ pub enum Error {
     NoResponse(MonitorId),
     /// The backend refused for safety (e.g. factory reset without confirmation).
     Refused(&'static str),
+    /// The setting can only be read, never changed (Windows refused the write).
+    ReadOnly(&'static str),
     /// The feature isn't implemented yet in this backend.
     NotImplemented(&'static str),
     /// Any other OS / driver error.
@@ -140,6 +143,7 @@ impl fmt::Display for Error {
             }
             Error::NoResponse(id) => write!(f, "monitor did not respond: {id}"),
             Error::Refused(why) => write!(f, "refused: {why}"),
+            Error::ReadOnly(why) => write!(f, "read-only: {why}"),
             Error::NotImplemented(what) => write!(f, "not implemented yet: {what}"),
             Error::Os(msg) => write!(f, "OS error: {msg}"),
         }

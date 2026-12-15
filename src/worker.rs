@@ -22,6 +22,7 @@ use crate::monitors::{
     Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
     caps::{self, Capabilities},
     connection::{self, Connection, ConnectionInfo},
+    hdr::{Hdr, HdrState},
     probe::{self, PROBE_VERSION, ProbeResult},
     quirks::{self, EdidId, Quirk, QuirkDb},
     software_dim::SoftwareDimBackend,
@@ -54,6 +55,10 @@ pub enum Command {
     SetBrightness { id: MonitorId, value: u16 },
     /// Probe one monitor again, always talking to it, and refresh its card.
     Probe { id: MonitorId },
+    /// Read the HDR state of one monitor (on the worker thread).
+    GetHdrState { id: MonitorId },
+    /// Set Windows' "SDR content brightness" slider (0–100) for one monitor.
+    SetSdrLevel { id: MonitorId, level: u8 },
     /// Update the monitor feature switches and refresh the cards if needed.
     Configure {
         auto_detect: bool,
@@ -84,6 +89,11 @@ pub enum Event {
     Probe { key: String, result: ProbeResult },
     /// A [`Command::Probe`] failed before a result could be made.
     ProbeError { id: MonitorId, error: Error },
+    /// Answer to [`Command::GetHdrState`], or fresh state after setting the
+    /// SDR white level.
+    HdrState { id: MonitorId, state: HdrState },
+    /// An HDR state read or SDR white-level write failed.
+    HdrError { id: MonitorId, error: Error },
 }
 
 /// A monitor as listed in [`Event::Monitors`].
@@ -113,6 +123,8 @@ pub struct MonitorState {
     pub probe: Option<ProbeResult>,
     /// Whether brightness is currently handled by a software backend.
     pub software_brightness: bool,
+    /// HDR support and Windows SDR content brightness for this screen.
+    pub hdr: HdrState,
 }
 
 impl MonitorState {
@@ -151,11 +163,14 @@ pub struct WorkerOptions {
     pub quirk_db: QuirkDb,
     /// How each monitor is connected. Only called from the worker thread.
     pub detect_connection: ConnectionDetector,
+    /// HDR detection and SDR content brightness. Only called from the worker
+    /// thread.
+    pub hdr: Hdr,
 }
 
 impl Default for WorkerOptions {
     /// Plain options for tests: no probing, no software dimming, direct
-    /// connections and only the built-in quirks.
+    /// connections, a fake HDR platform and only the built-in quirks.
     fn default() -> Self {
         Self {
             auto_detect: false,
@@ -164,6 +179,7 @@ impl Default for WorkerOptions {
             probe_cache: BTreeMap::new(),
             quirk_db: QuirkDb::builtin(),
             detect_connection: Box::new(|_| ConnectionInfo::direct()),
+            hdr: Hdr::fake(),
         }
     }
 }
@@ -178,6 +194,11 @@ impl WorkerOptions {
             probe_cache: config.probe.clone(),
             quirk_db: quirks::loaded_db(),
             detect_connection: Box::new(connection::detect),
+            hdr: if fake_software_dimming {
+                Hdr::fake()
+            } else {
+                Hdr::windows()
+            },
         }
     }
 }
@@ -376,6 +397,33 @@ impl Worker {
                 },
             ),
             Command::Probe { id } => self.probe(&id),
+            Command::GetHdrState { id } => {
+                if !self.owners.contains_key(&id) {
+                    self.emit(Event::HdrError {
+                        id: id.clone(),
+                        error: Error::NotFound(id),
+                    });
+                } else {
+                    let state = self.options.hdr.hdr_state(&id);
+                    self.emit(Event::HdrState { id, state });
+                }
+            }
+            Command::SetSdrLevel { id, level } => {
+                if !self.owners.contains_key(&id) {
+                    self.emit(Event::HdrError {
+                        id: id.clone(),
+                        error: Error::NotFound(id),
+                    });
+                } else {
+                    match self.options.hdr.set_sdr_level(&id, level) {
+                        Ok(()) => {
+                            let state = self.options.hdr.hdr_state(&id);
+                            self.emit(Event::HdrState { id, state });
+                        }
+                        Err(error) => self.emit(Event::HdrError { id, error }),
+                    }
+                }
+            }
             Command::Configure {
                 auto_detect,
                 software_dimming,
@@ -416,7 +464,8 @@ impl Worker {
 
         let mut monitors = Vec::with_capacity(found.len());
         for (base_index, info) in found {
-            if let Some(state) = self.build_monitor(base_index, info) {
+            if let Some(mut state) = self.build_monitor(base_index, info) {
+                state.hdr = self.options.hdr.hdr_state(&state.info.id);
                 monitors.push(state);
             }
         }
@@ -547,6 +596,7 @@ impl Worker {
                 quirk,
                 probe: cached_probe,
                 software_brightness: false,
+                hdr: HdrState::default(),
             });
         }
 
@@ -644,6 +694,7 @@ impl Worker {
             quirk,
             probe: probe_result,
             software_brightness: brightness_via_software,
+            hdr: HdrState::default(),
         })
     }
 
@@ -693,6 +744,7 @@ impl Worker {
             quirk,
             probe,
             software_brightness: true,
+            hdr: HdrState::default(),
         }
     }
 
@@ -1059,6 +1111,7 @@ mod tests {
 
     use super::*;
     use crate::monitors::fake::{FakeBackend, FakeMonitor};
+    use crate::monitors::hdr::{DisplayHdr, FakeHdr};
     use crate::monitors::{BackendKind, vcp};
 
     /// Fail instead of hanging when the worker doesn't answer.
@@ -1249,6 +1302,7 @@ mod tests {
             quirk: quirks::lookup(Some(EdidId::new("CND", 0x60D2)), "MSI PRO MP251").cloned(),
             probe: None,
             software_brightness: false,
+            hdr: Default::default(),
         }
     }
 
@@ -1265,6 +1319,7 @@ mod tests {
             quirk: None,
             probe: None,
             software_brightness: false,
+            hdr: Default::default(),
         }
     }
 
@@ -2736,6 +2791,200 @@ software_brightness = true
                 .is_some_and(|caps| caps.supports(vcp::CONTRAST))
         );
         assert_eq!(fake.lock()?.writes.len(), writes_after_probe);
+        Ok(())
+    }
+
+    fn hdr_display(supported: bool, enabled: bool, white_level: Option<u32>) -> DisplayHdr {
+        DisplayHdr {
+            monitor_path:
+                "display#cnd60d2#5&249ec5&0&uid4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
+            supported,
+            enabled,
+            white_level,
+        }
+    }
+
+    #[test]
+    fn hdr_state_refreshes_and_sdr_writes_go_through_the_worker() -> TestResult {
+        let id = MonitorId(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
+        );
+        let monitor = fixture_monitor(
+            &id.0,
+            "MSI PRO MP251",
+            crate::monitors::fake::MSI_MP251_CAPS,
+        )?;
+        let fake = shared_fake(FakeBackend::new(vec![monitor]));
+        let fake_hdr = FakeHdr::with_displays(vec![hdr_display(true, true, Some(3500))]);
+        let mut options = configured_options();
+        options.hdr = Hdr::with_platform(fake_hdr.clone());
+        let handle = Worker::spawn_configured(vec![Box::new(fake)], options);
+
+        let expected = HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(50),
+            writable: true,
+        };
+        let first = refresh_collect(&handle)?;
+        let state = first.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(state.hdr, expected);
+
+        handle.send(Command::GetHdrState { id: id.clone() })?;
+        assert_eq!(
+            next_event(&handle)?,
+            Event::HdrState {
+                id: id.clone(),
+                state: expected,
+            }
+        );
+
+        // Above 100 is clamped to the top of the slider, and the new state
+        // comes back as an event.
+        handle.send(Command::SetSdrLevel {
+            id: id.clone(),
+            level: 150,
+        })?;
+        assert_eq!(
+            next_event(&handle)?,
+            Event::HdrState {
+                id: id.clone(),
+                state: HdrState {
+                    sdr_level: Some(100),
+                    ..expected
+                },
+            }
+        );
+        assert_eq!(fake_hdr.writes(), vec![(id.0.clone(), 6000)]);
+
+        handle.send(Command::SetSdrLevel {
+            id: id.clone(),
+            level: 25,
+        })?;
+        assert_eq!(
+            next_event(&handle)?,
+            Event::HdrState {
+                id: id.clone(),
+                state: HdrState {
+                    sdr_level: Some(25),
+                    ..expected
+                },
+            }
+        );
+        assert_eq!(
+            fake_hdr.writes(),
+            vec![(id.0.clone(), 6000), (id.0.clone(), 2250)]
+        );
+
+        // HDR turned off on the screen: a refresh updates the state and the
+        // next write is refused without touching the display.
+        fake_hdr.set_display(hdr_display(true, false, None));
+        let after_off = refresh_collect(&handle)?;
+        let off_state = after_off.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(
+            off_state.hdr,
+            HdrState {
+                supported: true,
+                enabled: false,
+                sdr_level: None,
+                writable: false,
+            }
+        );
+        let writes_before = fake_hdr.writes().len();
+        handle.send(Command::SetSdrLevel { id, level: 40 })?;
+        assert!(matches!(
+            next_event(&handle)?,
+            Event::HdrError {
+                error: Error::Refused(_),
+                ..
+            }
+        ));
+        assert_eq!(fake_hdr.writes().len(), writes_before);
+        Ok(())
+    }
+
+    #[test]
+    fn hdr_failures_report_read_only_and_screens_without_hdr_are_never_written() -> TestResult {
+        let hdr_id = MonitorId(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
+        );
+        let plain_id = MonitorId(r"\\?\DISPLAY#DEL41A0#5&1&0&UID4352#{e6f07b5f}".into());
+        let hdr_monitor = fixture_monitor(
+            &hdr_id.0,
+            "MSI PRO MP251",
+            crate::monitors::fake::MSI_MP251_CAPS,
+        )?;
+        let plain_monitor = fixture_monitor(
+            &plain_id.0,
+            "Plain screen",
+            crate::monitors::fake::MSI_MP251_CAPS,
+        )?;
+        let fake = shared_fake(FakeBackend::new(vec![hdr_monitor, plain_monitor]));
+        let fake_hdr = FakeHdr::with_displays(vec![hdr_display(true, true, Some(3500))]);
+        fake_hdr.fail_writes(true);
+        let mut options = configured_options();
+        options.hdr = Hdr::with_platform(fake_hdr.clone());
+        let handle = Worker::spawn_configured(vec![Box::new(fake)], options);
+
+        let outcome = refresh_collect(&handle)?;
+        let plain = outcome
+            .monitors
+            .iter()
+            .find(|state| state.info.id == plain_id)
+            .ok_or("the plain screen is missing")?;
+        assert_eq!(plain.hdr, HdrState::default());
+
+        // A screen without HDR reports nothing and no write is attempted.
+        handle.send(Command::SetSdrLevel {
+            id: plain_id.clone(),
+            level: 50,
+        })?;
+        assert!(matches!(
+            next_event(&handle)?,
+            Event::HdrError {
+                error: Error::Refused(_),
+                ..
+            }
+        ));
+        assert_eq!(fake_hdr.attempts(), 0);
+
+        // Windows refuses the write once: clear read-only error, writable
+        // becomes false and later calls do not retry the write.
+        handle.send(Command::SetSdrLevel {
+            id: hdr_id.clone(),
+            level: 60,
+        })?;
+        match next_event(&handle)? {
+            Event::HdrError {
+                error: error @ Error::ReadOnly(_),
+                ..
+            } => assert!(error.to_string().contains("read-only")),
+            other => return Err(format!("expected a read-only error, got {other:?}").into()),
+        }
+        assert_eq!(fake_hdr.attempts(), 1);
+
+        handle.send(Command::GetHdrState { id: hdr_id.clone() })?;
+        match next_event(&handle)? {
+            Event::HdrState { state, .. } => {
+                assert_eq!(state.sdr_level, Some(50));
+                assert!(!state.writable);
+            }
+            other => return Err(format!("expected an HDR state, got {other:?}").into()),
+        }
+
+        handle.send(Command::SetSdrLevel {
+            id: hdr_id,
+            level: 20,
+        })?;
+        assert!(matches!(
+            next_event(&handle)?,
+            Event::HdrError {
+                error: Error::ReadOnly(_),
+                ..
+            }
+        ));
+        assert_eq!(fake_hdr.attempts(), 1);
+        assert!(fake_hdr.writes().is_empty());
         Ok(())
     }
 }

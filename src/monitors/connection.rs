@@ -568,8 +568,7 @@ fn gather_hints(id: &MonitorId) -> ConnectionHints {
 
 /// Compare Windows device paths, ignoring case, the `\\?\` prefix and a
 /// numeric suffix added when one path has several physical monitors.
-#[cfg(windows)]
-fn paths_match(a: &str, b: &str) -> bool {
+pub(crate) fn paths_match(a: &str, b: &str) -> bool {
     fn normalize(path: &str) -> String {
         let mut normalized = path.trim().trim_start_matches(r"\\?\").replace('/', "\\");
         if let Some((head, tail)) = normalized.rsplit_once('#')
@@ -891,7 +890,6 @@ mod tests {
         assert!(!Connection::DisplayLink.hardware_control_possible());
     }
 
-    #[cfg(windows)]
     #[test]
     fn device_paths_match_without_prefix_case_or_monitor_suffix() {
         let interface =
