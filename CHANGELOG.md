@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- The flyout is tidier: auto brightness is set up and switched on or off only in **Settings → Auto brightness**, and linked brightness moved to a **Link screens** switch with the **All screens** slider at the bottom of the flyout, below the screen cards.
+
 ### Fixed
 
 - Lumenix now follows brightness changes made in Windows, such as the Quick Settings slider, laptop brightness keys or adaptive brightness: the laptop card updates straight away without writing the value back, showing a popup, pausing auto brightness or marking a profile as Custom. Reopening the flyout also re-reads every screen's brightness so changes made with a monitor's own buttons show up.

@@ -1018,8 +1018,8 @@ component CheckRow inherits Rectangle {
     }
 }
 
-// A theme-aware on/off switch for the auto brightness row.
-component AutoSwitch inherits Rectangle {
+// A theme-aware on/off switch for the flyout's link row.
+component FlyoutSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> label;
     callback toggled(checked: bool);
@@ -1686,56 +1686,71 @@ component MonitorCard inherits VerticalLayout {
     }
 }
 
-// The linked brightness master row, styled like a monitor card.
-component LinkedCard inherits VerticalLayout {
+// The linked brightness row at the bottom of the flyout. The "Link screens"
+// switch is always shown; the "All screens" slider appears while linked
+// brightness is on.
+component LinkedRow inherits Rectangle {
+    in-out property <bool> enabled: false;
+    in property <bool> show-slider: false;
     in property <int> value: 50;
+    callback toggled(enabled: bool);
     callback changed(value: int);
 
-    padding: 0;
-    spacing: 4px;
+    height: content.preferred-height;
+    border-radius: 8px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
 
-    card-surface := Rectangle {
-        height: content.preferred-height;
-        border-radius: 8px;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
+    content := VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 6px;
 
-        content := VerticalLayout {
-            padding: 12px;
+        HorizontalLayout {
+            height: 24px;
             spacing: 8px;
 
-            HorizontalLayout {
-                height: 20px;
-                spacing: 8px;
-
-                Image {
-                    source: @image-url("icons/monitor.svg");
-                    width: 18px;
-                    height: 18px;
-                    colorize: Theme.secondary-text;
-                    accessible-role: none;
-                }
-
-                Text {
-                    text: "All screens";
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
+            Image {
+                source: @image-url("icons/link.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
             }
 
-            SliderRow {
-                use-icon: true;
-                icon: @image-url("icons/sun.svg");
-                value: root.value;
-                maximum: 100;
-                tint: Theme.accent;
-                accessible-label-text: "Brightness, all screens";
-                changed(value) => { root.changed(value); }
+            Text {
+                text: "Link screens";
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                accessible-role: none;
             }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                FlyoutSwitch {
+                    checked <=> root.enabled;
+                    label: "Link screens";
+                    toggled(checked) => { root.toggled(checked); }
+                }
+            }
+        }
+
+        if (root.enabled && root.show-slider) : SliderRow {
+            label: "All screens";
+            label-width: 78px;
+            value: root.value;
+            maximum: 100;
+            tint: Theme.accent;
+            accessible-label-text: "All screens";
+            changed(value) => { root.changed(value); }
         }
     }
 }
@@ -1770,14 +1785,11 @@ export component Flyout inherits Window {
     in property <string> profile-error: "";
     in property <bool> profile-save-confirm: false;
 
-    // Auto brightness. The switch and its status line stay in the flyout; the
-    // full setup lives in Settings → Auto brightness.
-    in-out property <bool> auto-enabled: false;
-    in property <string> auto-status: "Off";
-
-    // Linked brightness adds one master slider above the cards. The per-screen
-    // sliders stay visible so a single screen can change its own gap.
-    in property <bool> linked-enabled: false;
+    // Linked brightness: the "Link screens" switch and "All screens" slider
+    // sit below the last screen card. The per-screen sliders stay visible so a
+    // single screen can change its own gap.
+    in-out property <bool> linked-enabled: false;
+    in property <bool> linked-slider-visible: false;
     in-out property <int> linked-master: 50;
 
     // Input and power controls stay hidden until the feature switch is on.
@@ -1863,6 +1875,7 @@ export component Flyout inherits Window {
     callback brightness-changed(index: int, value: int);
     callback sdr-brightness-changed(index: int, value: int);
     callback open-hdr-settings;
+    callback linked-toggled(enabled: bool);
     callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
@@ -1885,9 +1898,6 @@ export component Flyout inherits Window {
 
     callback confirm-accepted(dont-ask: bool);
     callback confirm-cancelled;
-
-    callback auto-toggled(enabled: bool);
-    callback auto-settings-clicked;
 
     callback install-update;
     callback later-update;
@@ -2007,112 +2017,6 @@ export component Flyout inherits Window {
                     later => { root.later-update(); }
                     skip => { root.skip-update(); }
                     whats-new => { root.open-release-notes(); }
-                }
-
-                // The flyout keeps only the switch and its status line. The
-                // chevron opens Settings → Auto brightness for the full setup.
-                Rectangle {
-                    height: 46px;
-                    border-radius: 8px;
-                    background: Theme.card;
-                    border-width: 1px;
-                    border-color: Theme.card-stroke;
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        spacing: 8px;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 1px;
-
-                            Text {
-                                text: "Auto brightness";
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                accessible-role: none;
-                            }
-
-                            Text {
-                                text: root.auto-status;
-                                font-size: 11px;
-                                color: Theme.secondary-text;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                        }
-
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 4px;
-                            background: auto-settings-touch.has-hover ? Theme.accent-soft : transparent;
-
-                            accessible-role: button;
-                            accessible-label: "Open auto brightness settings";
-                            accessible-action-default => {
-                                root.profile-menu-open = false;
-                                root.auto-settings-clicked();
-                            }
-                            forward-focus: auto-settings-focus;
-
-                            Image {
-                                source: @image-url("icons/chevron-down.svg");
-                                width: 10px;
-                                height: 10px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                colorize: Theme.secondary-text;
-                                accessible-role: none;
-                            }
-
-                            auto-settings-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.profile-menu-open = false;
-                                    root.auto-settings-clicked();
-                                }
-                            }
-
-                            auto-settings-focus := FocusScope {
-                                x: 0;
-                                y: 0;
-                                width: 0;
-                                height: 0;
-
-                                key-pressed(event) => {
-                                    if (event.text == Key.Space || event.text == Key.Return) {
-                                        root.profile-menu-open = false;
-                                        root.auto-settings-clicked();
-                                        return accept;
-                                    }
-                                    return reject;
-                                }
-                            }
-
-                            if (auto-settings-focus.has-focus) : Rectangle {
-                                border-width: 2px;
-                                border-color: Theme.accent;
-                                border-radius: 4px;
-                                background: transparent;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-
-                            AutoSwitch {
-                                checked <=> root.auto-enabled;
-                                label: "Auto brightness, " + root.auto-status;
-                                toggled(checked) => { root.auto-toggled(checked); }
-                            }
-                        }
-                    }
                 }
 
                 // The one-time safety confirm for an input switch or power off.
@@ -2325,11 +2229,6 @@ export component Flyout inherits Window {
                 VerticalLayout {
                     spacing: 12px;
 
-                    if (root.linked-enabled) : LinkedCard {
-                        value: root.linked-master;
-                        changed(value) => { root.linked-brightness-changed(value); }
-                    }
-
                     for card[index] in root.cards : MonitorCard {
                         card: card;
                         input-power-enabled: root.input-power-enabled;
@@ -2343,6 +2242,14 @@ export component Flyout inherits Window {
                         power-off-clicked => { root.power-off-clicked(index); }
                         report-clicked => { root.report-monitor(index); }
                         picture-changed(code, value) => { root.picture-changed(index, code, value); }
+                    }
+
+                    LinkedRow {
+                        enabled <=> root.linked-enabled;
+                        show-slider: root.linked-slider-visible;
+                        value: root.linked-master;
+                        toggled(enabled) => { root.linked-toggled(enabled); }
+                        changed(value) => { root.linked-brightness-changed(value); }
                     }
                 }
 
