@@ -33,6 +33,8 @@ pub struct MonitorPageRow {
     pub has_problem: bool,
     /// Short explanation of the problem, empty when there is none.
     pub problem_text: String,
+    /// Read-only picture control lines, e.g. `Display mode: Games`.
+    pub picture_controls: Vec<String>,
     /// Everything the report preview and GitHub link need.
     pub report: ReportData,
 }
@@ -49,14 +51,29 @@ pub fn build_page(
     lumenix_version: &str,
     windows_version: &str,
 ) -> MonitorsPage {
+    build_page_with_picture(states, lumenix_version, windows_version, true)
+}
+
+/// Build the Monitors page state, optionally hiding picture controls.
+pub fn build_page_with_picture(
+    states: &[MonitorState],
+    lumenix_version: &str,
+    windows_version: &str,
+    picture_enabled: bool,
+) -> MonitorsPage {
     let rows = states
         .iter()
-        .map(|state| page_row(state, lumenix_version, windows_version))
+        .map(|state| page_row(state, lumenix_version, windows_version, picture_enabled))
         .collect();
     MonitorsPage { rows }
 }
 
-fn page_row(state: &MonitorState, lumenix_version: &str, windows_version: &str) -> MonitorPageRow {
+fn page_row(
+    state: &MonitorState,
+    lumenix_version: &str,
+    windows_version: &str,
+    picture_enabled: bool,
+) -> MonitorPageRow {
     let working = working_controls(state);
     let reasons = problem_reasons(state, &working);
     let has_problem = !reasons.is_empty();
@@ -92,6 +109,14 @@ fn page_row(state: &MonitorState, lumenix_version: &str, windows_version: &str) 
     };
     let problem_text = reasons.join(", ");
     let works = works_summary(&working, &reasons);
+    let picture_controls = if picture_enabled {
+        crate::monitors::vendor::state_picture_controls(state)
+            .iter()
+            .map(crate::monitors::vendor::PictureControl::summary)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let report = ReportData {
         model: model.clone(),
@@ -118,6 +143,7 @@ fn page_row(state: &MonitorState, lumenix_version: &str, windows_version: &str) 
         quirk_entry,
         has_problem,
         problem_text,
+        picture_controls,
         report,
     }
 }
@@ -348,6 +374,7 @@ mod tests {
         assert!(msi_row.controls_text.contains("0x10 Brightness"));
         assert!(msi_row.controls_text.contains("0x60 Input"));
         assert_eq!(msi_row.quirk_entry.as_deref(), Some("MSI PRO MP251"));
+        assert!(msi_row.picture_controls.is_empty());
         assert!(!msi_row.has_problem);
         assert!(
             msi_row
@@ -454,6 +481,37 @@ mod tests {
         };
         state.probe = Some(empty_probe);
         assert!(has_problem(&state));
+    }
+
+    #[test]
+    fn page_lists_picture_controls_and_hides_them_when_the_feature_is_off() -> TestResult {
+        let mut state = msi_state()?;
+        let caps_text = "type(LCD)model(PIC)vcp(10 DC(01 03 05) 87 72)";
+        state.info.name = "Picture monitor".into();
+        state.caps_text = Some(caps_text.into());
+        state.caps = Some(caps::parse(caps_text)?);
+        state.values = BTreeMap::from([
+            (vcp::DISPLAY_MODE, value(0x05, 0x0F)),
+            (vcp::SHARPNESS, value(60, 100)),
+            (vcp::GAMMA, value(2, 5)),
+        ]);
+        state.picture_controls = crate::monitors::vendor::controls_from_parts(
+            state.caps.as_ref().ok_or("picture caps should parse")?,
+            None,
+            &state.value_maps,
+            None,
+            &state.values,
+        );
+
+        let page = build_page(&[state.clone()], "0.3.0", "Windows 11");
+        assert_eq!(
+            page.rows[0].picture_controls,
+            ["Display mode: Games", "Sharpness: 60", "Gamma: 2"]
+        );
+
+        let hidden = build_page_with_picture(&[state], "0.3.0", "Windows 11", false);
+        assert!(hidden.rows[0].picture_controls.is_empty());
+        Ok(())
     }
 
     #[test]

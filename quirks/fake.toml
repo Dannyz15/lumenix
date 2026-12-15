@@ -1,0 +1,9 @@
+# Fake Picture Monitor: used by --fake so the Picture section can be tried
+# without hardware that reports picture controls.
+[[quirks]]
+model = "Fake Picture Monitor"
+display_name = "Fake Picture Monitor"
+
+[quirks.vendor_codes."0xE3"]
+label = "Blue light"
+values = { 0 = "Off", 1 = "Low", 2 = "High" }
