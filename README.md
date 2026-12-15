@@ -32,11 +32,16 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
 - **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
 
+## Supported monitors
+
+- External monitors over DDC/CI and laptop panels over WMI
+- USB monitors (Apple Studio Display, Pro Display XDR, LG UltraFine): brightness, **untested on real hardware** — please report
+
 ## Planned features
 
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
-- **Picture modes on the card:** a collapsed Picture section for display mode, sharpness, gamma and vendor modes (the backend already detects and saves them)
-- **HDR aware:** adjusts Windows SDR content brightness when HDR is on
+- **Picture modes on the card:** a collapsed Picture section for display mode, sharpness, gamma and vendor modes such as Game, Movie, sRGB or blue-light (the backend already detects and saves them)
+- **HDR slider:** adjust Windows SDR content brightness from Lumenix when HDR is on (detection and the backend are already in place)
 
 ## Download
 
@@ -232,6 +237,12 @@ A control is offered only when the monitor lists it and Auto-detect confirms it.
 Screens that can't change brightness in hardware (no DDC/CI answers, or a monitor on a DisplayLink dock) get a **Software** brightness slider when **Software dimming** is on (the default). Dimming scales the display's gamma ramp first; when Windows refuses the ramp it uses a dark click-through overlay instead. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when the brightness returns to 100 %, when the feature is turned off or when Lumenix exits (and after a crash, on the next start). Brightness-only controls, profiles, linked brightness, idle dimming, auto brightness, per-app profiles, restore after sleep and the on-screen popup all work the same way as on hardware-controlled screens.
 
 Cards for screens without DDC/CI show a tip to turn DDC/CI on in the monitor menu, while DisplayLink, MST hub, USB-C and Thunderbolt cards show the connection explanation. A `software_brightness` quirk sends only brightness through software while the rest of the card keeps its DDC/CI controls. Turn **Software dimming** off under **Settings → Features** to stop using software backends and restore any dimmed screen at once.
+
+### HDR
+
+Windows HDR has its own brightness setting for non-HDR content: **SDR content brightness** in **Settings → System → Display → HDR**. Lumenix detects whether each screen supports HDR and whether HDR is currently on, and reads that setting as the same 0–100 slider Windows shows (80–480 nits, four nits per step). The detection and reads run on the worker thread and refresh when the display layout changes.
+
+When Windows allows it, Lumenix can also change the setting, clamped to 0–100. If Windows refuses the change, the screen is reported as read-only and Lumenix does not retry the write. Screens without HDR are left alone: no write is ever sent to them. The flyout slider and its feature switch arrive in a later update.
 
 ### Feature switches
 

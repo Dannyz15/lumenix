@@ -13,7 +13,7 @@ use std::io::Write;
 use crate::location::{self, LocationError};
 use crate::monitors::{
     Backend, BackendKind, Error as MonitorError, MonitorInfo, VcpCode, VcpValue, caps,
-    ddc::DdcBackend, fake::FakeBackend, vcp, wmi::WmiBackend,
+    ddc::DdcBackend, fake::FakeBackend, usb_hid::UsbHidBackend, vcp, wmi::WmiBackend,
 };
 
 /// Usage text, shown with every argument error.
@@ -251,7 +251,11 @@ pub fn create_backends(fake: bool) -> Vec<Box<dyn Backend>> {
     if fake {
         vec![Box::new(FakeBackend::user_setup())]
     } else {
-        vec![Box::new(DdcBackend::new()), Box::new(WmiBackend::new())]
+        vec![
+            Box::new(DdcBackend::new()),
+            Box::new(WmiBackend::new()),
+            Box::new(UsbHidBackend::new()),
+        ]
     }
 }
 

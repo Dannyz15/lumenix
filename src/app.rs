@@ -5703,6 +5703,14 @@ fn drain_events(
             Event::ProbeError { id, error } => {
                 eprintln!("lumenix: probe failed for {id}: {error}");
             }
+            Event::HdrState { id, state } => {
+                if let Some(saved) = cards.states.iter_mut().find(|saved| saved.info.id == id) {
+                    saved.hdr = state;
+                }
+            }
+            Event::HdrError { id, error } => {
+                eprintln!("lumenix: HDR error on {id}: {error}");
+            }
         }
     }
 
@@ -5714,7 +5722,8 @@ fn drain_events(
 /// Turn Windows wake and monitor changes into a debounced monitor refresh.
 ///
 /// The listener only passes messages from its own thread into a channel, so
-/// this stays cheap on the UI thread. When the feature is off, any burst in
+/// this stays cheap on the UI thread. The refresh also updates each screen's
+/// HDR state. When both restore-on-wake and HDR support are off, any burst in
 /// progress is dropped and events are ignored.
 fn poll_system_events(
     events: &SystemEvents,
@@ -5722,10 +5731,16 @@ fn poll_system_events(
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
 ) {
-    let enabled = features::is_enabled(&settings.borrow().config, Feature::RestoreOnWake);
+    let (restore_enabled, hdr_enabled) = {
+        let settings = settings.borrow();
+        (
+            features::is_enabled(&settings.config, Feature::RestoreOnWake),
+            features::is_enabled(&settings.config, Feature::HdrSdrBrightness),
+        )
+    };
     let mut restore = restore.borrow_mut();
 
-    if !enabled {
+    if !restore_enabled && !hdr_enabled {
         restore.cancel();
         while events.poll().is_some() {}
         return;
@@ -6082,6 +6097,7 @@ fn error_message(code: VcpCode, error: &MonitorError) -> String {
         MonitorError::NotAllowed { .. } => format!("{code}: value not allowed"),
         MonitorError::NoResponse(_) => format!("{code}: no response from the monitor"),
         MonitorError::Refused(why) => format!("{code}: {why}"),
+        MonitorError::ReadOnly(why) => format!("{code}: read-only: {why}"),
         MonitorError::NotImplemented(what) => format!("{code}: {what}"),
         MonitorError::Os(message) => format!("{code}: {message}"),
     }
@@ -6203,6 +6219,7 @@ mod tests {
             quirk: None,
             probe: None,
             software_brightness: false,
+            hdr: Default::default(),
         }
     }
 
