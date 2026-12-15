@@ -212,6 +212,7 @@ impl Feature {
                 | Self::SoftwareDimming
                 | Self::HdrSdrBrightness
                 | Self::UsbMonitors
+                | Self::PictureModes
                 | Self::AutoDetect
         )
     }
@@ -444,6 +445,7 @@ mod tests {
                     | Feature::SoftwareDimming
                     | Feature::HdrSdrBrightness
                     | Feature::UsbMonitors
+                    | Feature::PictureModes
                     | Feature::AutoDetect
             );
             assert_eq!(

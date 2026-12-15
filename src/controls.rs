@@ -5,6 +5,7 @@
 //! one testable place. No I/O happens here.
 
 use crate::monitors::hdr::HdrState;
+use crate::monitors::vendor::PictureControl;
 use crate::monitors::{MonitorId, VcpCode, VcpValue, inputs, vcp};
 use crate::worker::{Command, MonitorState};
 
@@ -57,6 +58,8 @@ pub struct Card {
     pub report_problem: bool,
     /// Windows HDR state and SDR content brightness for this screen.
     pub hdr: HdrState,
+    /// Picture controls the monitor offers, in card order.
+    pub picture_controls: Vec<PictureControl>,
 }
 
 impl Card {
@@ -134,6 +137,7 @@ pub fn card(state: &MonitorState) -> Card {
         note: state.note.clone(),
         report_problem: crate::monitors_page::has_problem(state),
         hdr: state.hdr,
+        picture_controls: crate::monitors::vendor::state_picture_controls(state),
     }
 }
 
@@ -207,7 +211,15 @@ pub fn apply(card: &mut Card, code: VcpCode, value: VcpValue) {
         vcp::GREEN_GAIN => set_gain(card, 1, value),
         vcp::BLUE_GAIN => set_gain(card, 2, value),
         vcp::INPUT_SOURCE => card.input = Some(value.current),
-        _ => {}
+        _ => {
+            if let Some(control) = card
+                .picture_controls
+                .iter_mut()
+                .find(|control| control.code == code)
+            {
+                control.current = value.current;
+            }
+        }
     }
 }
 
@@ -230,6 +242,7 @@ mod tests {
     use crate::monitors::Backend;
     use crate::monitors::caps;
     use crate::monitors::fake::{FakeBackend, FakeMonitor};
+    use crate::monitors::vendor::{PictureControl, PictureKind, PictureValue};
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
 
@@ -492,6 +505,49 @@ mod tests {
         assert_eq!(preset_label(0x08), "Cool");
         assert_eq!(preset_label(0x0B), "Custom");
         assert_eq!(preset_label(0x0E), "Preset 0x0E");
+    }
+
+    #[test]
+    fn card_carries_picture_controls_and_apply_tracks_them() -> TestResult {
+        let mut state = msi_state()?;
+        state.picture_controls = vec![PictureControl {
+            code: vcp::DISPLAY_MODE,
+            label: "Display mode".into(),
+            kind: PictureKind::List(vec![
+                PictureValue {
+                    value: 0x01,
+                    label: "Productivity".into(),
+                },
+                PictureValue {
+                    value: 0x05,
+                    label: "Games".into(),
+                },
+            ]),
+            current: 0x01,
+        }];
+
+        let mut card = card(&state);
+
+        assert_eq!(card.picture_controls, state.picture_controls);
+        assert_eq!(
+            card.picture_controls
+                .first()
+                .map(|control| control.current_label()),
+            Some("Productivity".to_owned())
+        );
+
+        apply(&mut card, vcp::DISPLAY_MODE, value(0x05, 0x0F));
+        assert_eq!(
+            card.picture_controls
+                .first()
+                .map(|control| control.current_label()),
+            Some("Games".to_owned())
+        );
+
+        // A code the card doesn't show can't add or change a control.
+        apply(&mut card, vcp::GAMMA, value(2, 5));
+        assert_eq!(card.picture_controls.len(), 1);
+        Ok(())
     }
 
     #[test]

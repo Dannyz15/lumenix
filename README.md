@@ -13,7 +13,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner
 - **HDR SDR brightness:** when Windows HDR is on, a card has an **SDR brightness** slider; if Windows makes it read-only, a link opens Windows HDR settings
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
-- **Picture controls:** display mode, sharpness, gamma and brand-specific picture codes from the quirks database where the monitor supports them; saved with colour settings in profiles
+- **Picture controls:** display mode, sharpness, gamma and brand-specific picture codes from the quirks database where the monitor supports them, shown in a collapsed **Picture** section on the card (a dropdown for named modes and a slider for continuous controls) and listed read-only in **Settings → Monitors**; saved with colour settings in profiles
 - **Any brand:** each monitor card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, the quirks database adds friendly names and per-model fixes, screens without DDC/CI get a **Software** brightness slider with a tip to turn DDC/CI on, and limited connections such as DisplayLink docks, hubs or USB-C are explained on the card. Your own quirks live in `%APPDATA%\Lumenix\quirks.toml`
 - **Tray app:** a matching tray icon, runs as a single instance, optional **Start with Windows**
 - **Settings window**: General, Hotkeys, Profiles, Monitors, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
@@ -27,7 +27,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Idle dimming**: after a few minutes without activity the screens fade down, and come back as soon as you move the mouse or press a key; a full-screen video or game is never dimmed
 - **Per-app profiles**: apply a profile while a chosen app is in front, then put the previous profile or brightness back when you leave; choose the rules in **Settings → Profiles**
 - **Input & power**: switch a monitor's input or turn it off from its card, using only the ports and power mode the monitor reports. The first switch and the first turn-off ask once, with **Don't ask again**. Optional **Turn off all screens** and **Next input** hotkeys have no default keys. Screens Lumenix turned off wake on the next mouse or keyboard input.
-- **Monitors page and reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** opens a pre-filled issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
+- **Monitors page and reports:** **Settings → Monitors** shows each screen's connection, backend, working controls, picture controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** opens a pre-filled issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
 - **Restore after sleep**: puts each monitor's last brightness and colour back after sleep, hibernate or a monitor being plugged back in
 - **Signed updates:** Lumenix tells you when a new version is out and installs it only when you click Install, after checking its signature
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
@@ -37,10 +37,6 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - External monitors over DDC/CI and laptop panels over WMI
 - USB monitors (Apple Studio Display, Pro Display XDR, LG UltraFine): brightness, **untested on real hardware** — please report
-
-## Planned features
-
-- **Picture modes on the card:** a collapsed Picture section for display mode, sharpness, gamma and vendor modes such as Game, Movie, sRGB or blue-light (the backend already detects and saves them)
 
 ## Download
 
@@ -73,7 +69,7 @@ git clone https://github.com/Dannyz15/lumenix
 cd lumenix
 cargo run                # start in the notification area
 cargo run -- --show      # start with the flyout open
-cargo run -- --fake --show  # try it with simulated monitors (HDR laptop, MSI and a USB display)
+cargo run -- --fake --show  # try it with simulated monitors
 ```
 
 You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
@@ -223,11 +219,13 @@ All fields are optional, but an entry needs a model name or both EDID fields. Co
 
 Lumenix reads the picture controls a monitor really offers: MCCS display mode (`0xDC`), sharpness (`0x87`) and gamma (`0x72`), plus brand-specific codes (`0xE0`-`0xFF`) declared by a monitor quirk. Display mode values get their MCCS names (**Standard/Default**, **Productivity**, **Movie**, **Games**, **Sports**, and so on), which a quirk can override with `value_maps`; sharpness, gamma and vendor codes without a value list are continuous ranges.
 
-A control is offered only when the monitor lists it and Auto-detect confirms it. Display mode (`0xDC`) is read only during probing, never test-written, so it counts as present when it is listed and readable. Writes go through the worker thread and keep to values the monitor lists for list controls or clamp continuous controls to the monitor maximum; factory reset (`0x04`) is never sent. A profile saved with **Include colour settings** saves the present picture controls too and applies them after the colour settings.
+A control is offered only when the monitor lists it and Auto-detect confirms it. Display mode (`0xDC`) is read only during probing, never test-written, so it counts as present when it is listed and readable. On a card with picture controls, a collapsed **Picture** row opens them: list controls (display mode and named vendor modes) use a dropdown with friendly names, and sharpness, gamma and continuous vendor codes use a slider. A card with no picture controls has no **Picture** row. **Settings → Monitors** lists each screen's picture controls read-only.
+
+Changes go through the worker thread and keep to values the monitor lists for list controls or clamp continuous controls to the monitor maximum; changing one marks the profile header **Custom** like the other controls. Factory reset (`0x04`) is never sent. Turn **Picture modes** off under **Settings → Features** to hide picture controls on the cards and the Monitors page. A profile saved with **Include colour settings** saves the present picture controls too and applies them after the colour settings.
 
 ### Monitors and reports
 
-**Settings → Monitors** lists every screen with its name, connection label (such as **Direct (HDMI)**, **USB-C** or **Built-in**), backend (**DDC/CI**, **Laptop**, **Software** or **USB**), the controls that work and the quirks entry used, if any. **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result; it only writes back the value it just read and never sends factory reset.
+**Settings → Monitors** lists every screen with its name, connection label (such as **Direct (HDMI)**, **USB-C** or **Built-in**), backend (**DDC/CI**, **Laptop**, **Software** or **USB**), the controls that work, any picture controls and the quirks entry used, if any. **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result; it only writes back the value it just read and never sends factory reset.
 
 **Report my monitor** builds a plain-text report with the model name, EDID manufacturer and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. The report is shown in a read-only preview first. **Copy** puts it on the clipboard, and **Open GitHub issue** opens the monitor report form in your browser with the fields pre-filled. If the link would be too long (about 8000 characters), the report is left out of the link, copied to the clipboard automatically and you're asked to paste it into the **Report data** box. Serial fields from the capabilities string are removed and the report never includes a device path, user folder or user name. Lumenix itself never uploads the report. Cards with a problem (no working controls, Software fallback or a failed probe) also show a small **Report this monitor** link that opens the preview.
 
@@ -267,7 +265,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, turning **Input & power** off hides the input picker and power button on every card, turning **Software dimming** off restores software-dimmed screens and removes their Software controls, turning **HDR SDR brightness** off hides the SDR brightness slider, turning **USB monitors** off stops USB enumeration, and turning **Auto-detect** off refreshes the cards from the capabilities string and quirks without probing. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, turning **Input & power** off hides the input picker and power button on every card, turning **Software dimming** off restores software-dimmed screens and removes their Software controls, turning **HDR SDR brightness** off hides the SDR brightness slider, turning **USB monitors** off stops USB enumeration, turning **Picture modes** off hides the **Picture** section on every card and the picture controls on the Monitors page, and turning **Auto-detect** off refreshes the cards from the capabilities string and quirks without probing. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 

@@ -127,6 +127,26 @@ impl PictureControl {
     pub fn max(&self) -> u16 {
         self.kind.max()
     }
+
+    /// The friendly name of the current value.
+    ///
+    /// List controls show the matching choice label, or their value in hex when
+    /// the monitor reports one it didn't list. Range controls show the number.
+    pub fn current_label(&self) -> String {
+        match &self.kind {
+            PictureKind::List(values) => values
+                .iter()
+                .find(|choice| choice.value == self.current)
+                .map(|choice| choice.label.clone())
+                .unwrap_or_else(|| format!("0x{:02X}", self.current)),
+            PictureKind::Range { .. } => self.current.to_string(),
+        }
+    }
+
+    /// One read-only line, e.g. `Display mode: Games` or `Sharpness: 60`.
+    pub fn summary(&self) -> String {
+        format!("{}: {}", self.label, self.current_label())
+    }
 }
 
 /// Whether a VCP code can be a picture control: the three MCCS codes or a
@@ -265,6 +285,27 @@ pub fn controls_from_parts(
         notes: quirk.and_then(|quirk| quirk.notes.clone()),
     };
     picture_controls(&effective, probe, values)
+}
+
+/// The picture controls a monitor state offers.
+///
+/// The worker fills `picture_controls` on every refresh; tests and older
+/// states without it fall back to building the controls from the state's
+/// capabilities, quirk, probe result and values.
+pub fn state_picture_controls(state: &MonitorState) -> Vec<PictureControl> {
+    if !state.picture_controls.is_empty() {
+        return state.picture_controls.clone();
+    }
+    let Some(caps) = state.caps.as_ref() else {
+        return Vec::new();
+    };
+    controls_from_parts(
+        caps,
+        state.quirk.as_ref(),
+        &state.value_maps,
+        state.probe.as_ref(),
+        &state.values,
+    )
 }
 
 /// Parse a VCP code written as text, e.g. `"0xDC"` or `"DC"`.
@@ -556,7 +597,25 @@ mod tests {
         assert_eq!(controls[2].label, "Gamma");
         assert_eq!(controls[2].kind, PictureKind::Range { min: 0, max: 5 });
         assert_eq!(controls[2].current, 2);
+        assert_eq!(controls[0].summary(), "Display mode: Games");
+        assert_eq!(controls[1].summary(), "Sharpness: 60");
+        assert_eq!(controls[2].summary(), "Gamma: 2");
         Ok(())
+    }
+
+    #[test]
+    fn picture_current_label_falls_back_to_hex_for_unlisted_values() {
+        let control = PictureControl {
+            code: vcp::DISPLAY_MODE,
+            label: "Display mode".into(),
+            kind: PictureKind::List(vec![PictureValue {
+                value: 0x01,
+                label: "Productivity".into(),
+            }]),
+            current: 0x0E,
+        };
+        assert_eq!(control.current_label(), "0x0E");
+        assert_eq!(control.summary(), "Display mode: 0x0E");
     }
 
     #[test]

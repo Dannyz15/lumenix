@@ -1380,7 +1380,7 @@ mod tests {
         msi().id
     }
 
-    /// Brightness on either simulated monitor, which both go up to 100.
+    /// Brightness on every simulated monitor, which all go up to 100.
     fn brightness(current: u16) -> VcpValue {
         VcpValue { current, max: 100 }
     }
@@ -1486,24 +1486,6 @@ mod tests {
             value_maps: BTreeMap::new(),
             picture_controls: Vec::new(),
             note: String::new(),
-            connection: ConnectionInfo::direct(),
-            quirk: None,
-            probe: None,
-            software_brightness: false,
-            hdr: Default::default(),
-        }
-    }
-
-    fn fake_usb_state() -> MonitorState {
-        MonitorState {
-            info: FakeMonitor::usb_monitor().info,
-            brightness: Some(brightness(60)),
-            caps_text: None,
-            caps: None,
-            values: BTreeMap::new(),
-            value_maps: BTreeMap::new(),
-            picture_controls: Vec::new(),
-            note: USB_NOTE.into(),
             connection: ConnectionInfo::direct(),
             quirk: None,
             probe: None,
@@ -1727,9 +1709,29 @@ mod tests {
 
         handle.send(Command::Refresh)?;
 
+        let Event::Monitors(monitors) = next_event(&handle)? else {
+            return Err("expected the monitor list".into());
+        };
+        let listed = monitors
+            .iter()
+            .map(|state| {
+                (
+                    state.info.id.clone(),
+                    state.info.name.clone(),
+                    state.brightness,
+                )
+            })
+            .collect::<Vec<_>>();
+        let picture = FakeMonitor::picture_monitor().info;
+        let usb = FakeMonitor::usb_monitor().info;
         assert_eq!(
-            next_event(&handle)?,
-            Event::Monitors(vec![msi_state(), laptop_state(), fake_usb_state()])
+            listed,
+            vec![
+                (msi_id(), "MSI PRO MP251".to_owned(), Some(brightness(50))),
+                (laptop().id, laptop().name, Some(brightness(80))),
+                (picture.id, picture.name, Some(brightness(65))),
+                (usb.id, usb.name, Some(brightness(60))),
+            ]
         );
         Ok(())
     }
@@ -2015,9 +2017,19 @@ mod tests {
 
         // After a refresh the worker has forgotten the monitor too.
         handle.send(Command::Refresh)?;
+        let Event::Monitors(monitors) = next_event(&handle)? else {
+            return Err("expected the monitor list".into());
+        };
         assert_eq!(
-            next_event(&handle)?,
-            Event::Monitors(vec![laptop_state(), fake_usb_state()])
+            monitors
+                .iter()
+                .map(|state| state.info.id.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                laptop().id,
+                FakeMonitor::picture_monitor().info.id,
+                FakeMonitor::usb_monitor().info.id
+            ]
         );
         handle.send(Command::GetVcp {
             id: msi_id(),
@@ -3490,6 +3502,48 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
         let on_state = on.monitors.first().ok_or("the screen is missing")?;
         assert!(on_state.hdr.enabled);
         assert_eq!(on_state.hdr.sdr_level, Some(50));
+        Ok(())
+    }
+
+    #[test]
+    fn fake_picture_monitor_shows_its_picture_controls_after_the_app_probe() -> TestResult {
+        let fake = shared_fake(FakeBackend::new(vec![FakeMonitor::picture_monitor()]));
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], configured_options());
+
+        let outcome = refresh_collect(&handle)?;
+        let state = outcome
+            .monitors
+            .first()
+            .ok_or("the fake picture monitor is missing")?;
+
+        assert_eq!(state.info.name, "Fake Picture Monitor");
+        let controls = state
+            .picture_controls
+            .iter()
+            .map(|control| {
+                (
+                    control.code,
+                    control.label.as_str(),
+                    control.current_label(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            controls,
+            vec![
+                (vcp::DISPLAY_MODE, "Display mode", "Movie".to_owned()),
+                (vcp::SHARPNESS, "Sharpness", "60".to_owned()),
+                (vcp::GAMMA, "Gamma", "2".to_owned()),
+                (VcpCode(0xE3), "Blue light", "Low".to_owned()),
+            ]
+        );
+        assert!(
+            fake.lock()?
+                .writes
+                .iter()
+                .all(|(_, code, _)| *code != vcp::DISPLAY_MODE && *code != VcpCode(0xE3)),
+            "display mode and vendor picture codes must not be test-written"
+        );
         Ok(())
     }
 

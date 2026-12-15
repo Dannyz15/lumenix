@@ -8,6 +8,23 @@ import { Palette } from "std-widgets.slint";
 
 import { Theme } from "theme.slint";
 
+// One picture control on a monitor card: a named list or a continuous range.
+export struct PictureControlData {
+    // The VCP code as an integer (0xDC, 0x87, 0x72, 0xE0-0xFF).
+    code: int,
+    label: string,
+    is-list: bool,
+    current: int,
+    // The friendly name of the current value.
+    current-label: string,
+    minimum: int,
+    maximum: int,
+    // List controls: friendly names and the VCP values they write.
+    choices: [string],
+    choice-values: [int],
+    selected-index: int,
+}
+
 export struct CardData {
     name: string,
     badge: string,
@@ -41,6 +58,9 @@ export struct CardData {
     sdr-brightness: int,
     sdr-brightness-max: int,
     sdr-writable: bool,
+    // Picture controls from the vendor backend; empty when none are offered
+    // or the Picture modes feature is off.
+    picture-controls: [PictureControlData],
 }
 
 // A small, theme-aware icon button used by the header.
@@ -328,12 +348,12 @@ component SliderRow inherits HorizontalLayout {
     in property <image> icon;
     in property <string> label;
     in property <bool> use-icon: false;
+    in property <length> label-width: 62px;
     in property <int> value;
     in property <int> maximum;
     in property <float> step: 1;
     in property <brush> tint: Theme.accent;
     in property <bool> enabled: true;
-    in property <length> label-width: 62px;
     in property <string> accessible-label-text;
     callback changed(value: int);
 
@@ -436,6 +456,8 @@ component PowerButton inherits Rectangle {
 // One input source in the selector's open list.
 component InputChoice inherits Rectangle {
     in property <string> text;
+    // A more specific accessible name, when several lists share option names.
+    in property <string> label: "";
     in property <bool> selected: false;
     callback clicked;
 
@@ -444,7 +466,7 @@ component InputChoice inherits Rectangle {
     background: touch.has-hover ? Theme.accent-soft : transparent;
 
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.label == "" ? root.text : root.label;
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
 
@@ -686,9 +708,11 @@ component SegmentButton inherits Rectangle {
     }
 }
 
-// The "Colour" section header. Closed by default.
+// The "Colour" or "Picture" section header. Closed by default.
 component DisclosureButton inherits Rectangle {
     in property <string> text;
+    // A more specific accessible name, often including the monitor name.
+    in property <string> label: "";
     in property <bool> expanded: false;
     callback clicked;
 
@@ -697,7 +721,7 @@ component DisclosureButton inherits Rectangle {
     background: touch.has-hover ? Theme.accent-soft : transparent;
 
     accessible-role: button;
-    accessible-label: text;
+    accessible-label: root.label == "" ? root.text : root.label;
     accessible-expanded: expanded;
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
@@ -1265,6 +1289,160 @@ component UpdateNotice inherits Rectangle {
     }
 }
 
+// The picture controls in a collapsed "Picture" section on a monitor card.
+//
+// List controls (display mode and named vendor modes) open a dropdown; range
+// controls (sharpness, gamma and continuous vendor codes) use a slider. The
+// whole section is left out by the card when there are no controls.
+component PictureDropdown inherits VerticalLayout {
+    in property <string> monitor;
+    in property <string> label;
+    in property <[string]> choices;
+    in property <[int]> values;
+    in property <int> selected-index: -1;
+    in property <string> current;
+    callback picked(value: int);
+
+    property <bool> open: false;
+    spacing: 4px;
+
+    selector := Rectangle {
+        height: 28px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.open ? Theme.accent : Theme.card-stroke;
+        background: button-touch.has-hover || root.open ? Theme.accent-soft : transparent;
+
+        accessible-role: button;
+        accessible-label: root.label + ", " + root.current + ", " + root.monitor;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        forward-focus: button-focus;
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+
+            Text {
+                text: root.label;
+                width: 86px;
+                font-size: 12px;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.current;
+                font-size: 12px;
+                color: Palette.foreground;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Image {
+                source: root.open
+                    ? @image-url("icons/chevron-up.svg")
+                    : @image-url("icons/chevron-down.svg");
+                width: 10px;
+                height: 10px;
+                colorize: Theme.secondary-text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        button-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open = !root.open; }
+        }
+
+        button-focus := FocusScope {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+
+            key-pressed(event) => {
+                if (event.text == Key.Space || event.text == Key.Return) {
+                    root.open = !root.open;
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        if (button-focus.has-focus) : Rectangle {
+            border-width: 2px;
+            border-color: Theme.accent;
+            border-radius: 4px;
+            background: transparent;
+        }
+    }
+
+    if (root.open) : VerticalLayout {
+        spacing: 1px;
+
+        for choice[index] in root.choices : InputChoice {
+            text: choice;
+            label: root.label + ", " + choice + ", " + root.monitor;
+            selected: index == root.selected-index;
+            clicked => {
+                root.open = false;
+                root.picked(root.values[index]);
+            }
+        }
+    }
+}
+
+// The collapsed "Picture" row and its controls, one per picture code.
+component PictureSection inherits VerticalLayout {
+    in property <string> monitor;
+    in property <[PictureControlData]> controls;
+    callback changed(code: int, value: int);
+
+    property <bool> open: false;
+    spacing: 4px;
+
+    DisclosureButton {
+        text: "Picture";
+        label: "Picture, " + root.monitor;
+        expanded: root.open;
+        clicked => { root.open = !root.open; }
+    }
+
+    if (root.open) : VerticalLayout {
+        padding-top: 2px;
+        spacing: 8px;
+
+        for control in root.controls : VerticalLayout {
+            if (control.is-list) : PictureDropdown {
+                monitor: root.monitor;
+                label: control.label;
+                choices: control.choices;
+                values: control.choice-values;
+                selected-index: control.selected-index;
+                current: control.current-label;
+                picked(value) => { root.changed(control.code, value); }
+            }
+
+            if (!control.is-list) : SliderRow {
+                label: control.label;
+                label-width: 86px;
+                value: control.current;
+                maximum: control.maximum;
+                tint: Theme.accent;
+                accessible-label-text: control.label + ", " + root.monitor;
+                changed(value) => { root.changed(control.code, value); }
+            }
+        }
+    }
+}
+
 // One monitor card. All of the controls live here; Flyout only forwards the
 // callbacks and the monitor index to the application.
 component MonitorCard inherits VerticalLayout {
@@ -1279,6 +1457,7 @@ component MonitorCard inherits VerticalLayout {
     callback input-selected(value: int);
     callback power-off-clicked;
     callback report-clicked;
+    callback picture-changed(code: int, value: int);
 
     property <bool> colour-open: false;
     property <int> selected-preset: card.preset-index;
@@ -1463,6 +1642,12 @@ component MonitorCard inherits VerticalLayout {
                 }
             }
 
+            if (root.card.picture-controls.length > 0) : PictureSection {
+                monitor: root.card.name;
+                controls: root.card.picture-controls;
+                changed(code, value) => { root.picture-changed(code, value); }
+            }
+
             if (root.card.note != "") : Text {
                 text: root.card.note;
                 font-size: 11px;
@@ -1630,6 +1815,7 @@ export component Flyout inherits Window {
             sdr-brightness: 0,
             sdr-brightness-max: 100,
             sdr-writable: false,
+            picture-controls: [],
         },
         {
             name: "Laptop display",
@@ -1659,6 +1845,7 @@ export component Flyout inherits Window {
             sdr-brightness: 0,
             sdr-brightness-max: 100,
             sdr-writable: false,
+            picture-controls: [],
         },
     ];
 
@@ -1672,6 +1859,7 @@ export component Flyout inherits Window {
     callback input-selected(index: int, value: int);
     callback power-off-clicked(index: int);
     callback report-monitor(index: int);
+    callback picture-changed(index: int, code: int, value: int);
     callback settings-clicked;
     // The gear opens the Settings window from the header.
     in property <bool> show-settings: true;
@@ -2143,6 +2331,7 @@ export component Flyout inherits Window {
                         input-selected(value) => { root.input-selected(index, value); }
                         power-off-clicked => { root.power-off-clicked(index); }
                         report-clicked => { root.report-monitor(index); }
+                        picture-changed(code, value) => { root.picture-changed(index, code, value); }
                     }
                 }
 

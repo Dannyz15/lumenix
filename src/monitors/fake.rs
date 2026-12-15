@@ -6,6 +6,8 @@
 //!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
 //! - a USB HID monitor (brightness only, USB badge and note),
+//! - a fake picture monitor with display mode, sharpness, gamma and a
+//!   quirk-provided Blue light vendor code,
 //! - unsupported codes, slow replies, injected failures, lying controls,
 //!   presets that switch to Custom on gain writes, and values the monitor
 //!   changes by itself.
@@ -20,6 +22,13 @@ use super::{
 
 /// Real capabilities string reported by an MSI PRO MP251 E14L (read 2026-12-11).
 pub const MSI_MP251_CAPS: &str = "(prot(monitor)type(LCD)model(CND)cmds(01 02 03 07 0C E3 F3)vcp(04 10 12 14(04 05 08 0B) 16 18 1A 60(01 11) CC(01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0F 12 13 14 18 19 1A 1D 1E 21 23 24 25 30 31 32) D6(05))mswhql(1)asset_eep(40)mccs_ver(2.2))";
+
+/// Capabilities string of the simulated picture monitor used by `--fake`.
+///
+/// Lists display mode `0xDC` (Standard/Default, Productivity, Movie, Games),
+/// sharpness `0x87` and gamma `0x72`. The `0xE3` Blue light vendor code comes
+/// from the matching `quirks/fake.toml` entry.
+pub const PICTURE_MONITOR_CAPS: &str = "type(LCD)model(PIC)vcp(10 12 DC(00 01 03 05) 87 72)";
 
 /// One simulated monitor.
 #[derive(Debug, Clone)]
@@ -115,6 +124,35 @@ impl FakeMonitor {
             self_change: None,
         }
     }
+
+    /// A monitor with picture controls for trying the card in `--fake` mode.
+    ///
+    /// Display mode is Movie, sharpness 60, gamma 2 and Blue light Low; the
+    /// Blue light vendor code comes from the matching built-in quirk.
+    pub fn picture_monitor() -> Self {
+        let mut values = HashMap::new();
+        let mut set = |code: VcpCode, current: u16, max: u16| {
+            values.insert(code, VcpValue { current, max });
+        };
+        set(vcp::BRIGHTNESS, 65, 100);
+        set(vcp::CONTRAST, 75, 100);
+        set(vcp::DISPLAY_MODE, 0x03, 0x05);
+        set(vcp::SHARPNESS, 60, 100);
+        set(vcp::GAMMA, 2, 5);
+        set(VcpCode(0xE3), 1, 2);
+        Self {
+            info: MonitorInfo {
+                id: MonitorId(r"DISPLAY\FAK0110\FAKE".into()),
+                name: "Fake Picture Monitor".into(),
+                kind: BackendKind::Fake,
+            },
+            caps: Some(PICTURE_MONITOR_CAPS.into()),
+            values,
+            lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
+        }
+    }
 }
 
 /// In-memory [`Backend`] for tests and for running the UI without real monitors.
@@ -137,11 +175,13 @@ impl FakeBackend {
         }
     }
 
-    /// The simulated setup: MSI PRO MP251 + laptop panel + fake USB monitor.
+    /// The simulated `--fake` setup: MSI PRO MP251, laptop panel, picture
+    /// monitor and fake USB monitor.
     pub fn user_setup() -> Self {
         Self::new(vec![
             FakeMonitor::msi_mp251(),
             FakeMonitor::laptop_panel(),
+            FakeMonitor::picture_monitor(),
             FakeMonitor::usb_monitor(),
         ])
     }
@@ -308,8 +348,44 @@ mod tests {
             vec![
                 "MSI PRO MP251",
                 "Laptop screen",
+                "Fake Picture Monitor",
                 "Apple Studio Display (fake)"
             ]
+        );
+    }
+
+    #[test]
+    fn picture_monitor_lists_its_controls_and_msi_is_unchanged() {
+        let msi = FakeMonitor::msi_mp251();
+        assert_eq!(msi.caps.as_deref(), Some(MSI_MP251_CAPS));
+        assert!(!msi.values.contains_key(&vcp::DISPLAY_MODE));
+        assert!(!msi.values.contains_key(&vcp::SHARPNESS));
+        assert!(!msi.values.contains_key(&vcp::GAMMA));
+        assert!(!msi.values.contains_key(&VcpCode(0xE3)));
+
+        let picture = FakeMonitor::picture_monitor();
+        assert_eq!(picture.info.name, "Fake Picture Monitor");
+        let caps = crate::monitors::caps::parse(picture.caps.as_deref().unwrap_or_default())
+            .unwrap_or_else(|error| panic!("the picture caps should parse: {error}"));
+        assert_eq!(
+            caps.allowed_values(vcp::DISPLAY_MODE),
+            Some(&[0x00u16, 0x01, 0x03, 0x05][..])
+        );
+        assert!(caps.supports(vcp::SHARPNESS));
+        assert!(caps.supports(vcp::GAMMA));
+        assert_eq!(
+            picture
+                .values
+                .get(&vcp::DISPLAY_MODE)
+                .map(|value| value.current),
+            Some(0x03)
+        );
+        assert_eq!(
+            picture
+                .values
+                .get(&VcpCode(0xE3))
+                .map(|value| (value.current, value.max)),
+            Some((1, 2))
         );
     }
 
