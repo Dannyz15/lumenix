@@ -110,6 +110,17 @@ pub struct VcpValue {
     pub max: u16,
 }
 
+/// A brightness change a backend noticed that Lumenix didn't make itself.
+///
+/// Windows can change a laptop panel's brightness from Quick Settings, the
+/// brightness keys or adaptive brightness. Backends report it to the worker,
+/// which passes it to the UI without writing it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrightnessChange {
+    pub id: MonitorId,
+    pub value: VcpValue,
+}
+
 /// Errors from monitor backends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -188,6 +199,19 @@ pub trait Backend: Send {
     /// Set brightness. Defaults to VCP `0x10`.
     fn set_brightness(&mut self, id: &MonitorId, value: u16) -> Result<()> {
         self.set_vcp(id, vcp::BRIGHTNESS, value)
+    }
+
+    /// Whether this backend can notice brightness changes made outside
+    /// Lumenix, such as Windows' own brightness slider.
+    fn watches_brightness(&self) -> bool {
+        false
+    }
+
+    /// Take brightness changes made outside Lumenix since the last call.
+    ///
+    /// The worker reports these to the UI and never writes them back.
+    fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+        Vec::new()
     }
 }
 

@@ -473,17 +473,19 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                     TrayAction::Toggle => {
                         if state.visible.get() {
                             hide_flyout(&window, &state);
-                        } else if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                        } else if let Err(error) =
+                            show_flyout(&window, &state, &style_timer, &worker)
+                        {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
                     TrayAction::Open => {
-                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer, &worker) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                     }
                     TrayAction::CheckForUpdates => {
-                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer, &worker) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                         let mut updates = updates.borrow_mut();
@@ -491,7 +493,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         updates.sync(&window, &tray);
                     }
                     TrayAction::InstallUpdate => {
-                        if let Err(error) = show_flyout(&window, &state, &style_timer) {
+                        if let Err(error) = show_flyout(&window, &state, &style_timer, &worker) {
                             eprintln!("lumenix: cannot show the flyout: {error}");
                         }
                         let mut updates = updates.borrow_mut();
@@ -648,7 +650,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     }
 
     let show = show || (!tray_only && !settings.borrow().config.settings.start_hidden);
-    if show && let Err(error) = show_flyout(&window, &state, &style_timer) {
+    if show && let Err(error) = show_flyout(&window, &state, &style_timer, &worker) {
         eprintln!("lumenix: cannot show the flyout: {error}");
     }
 
@@ -880,6 +882,7 @@ fn show_flyout(
     window: &Flyout,
     state: &Rc<FlyoutState>,
     style_timer: &Rc<Timer>,
+    worker: &WorkerHandle,
 ) -> Result<(), slint::PlatformError> {
     let was_visible = state.visible.get();
     state.lost_since.set(None);
@@ -888,6 +891,9 @@ fn show_flyout(
         window.show()?;
         state.visible.set(true);
         window.set_shown(true);
+        // Monitors can be changed with their own buttons while the flyout is
+        // closed; read them again on the worker thread as it opens.
+        let _ = worker.send(Command::RefreshBrightness);
     }
 
     // Apply the style on every show: winit puts WS_EX_APPWINDOW back on a
@@ -5820,6 +5826,33 @@ fn drain_events(
                 controls::apply(&mut cards.data[row], code, value);
                 set_row(model, &cards, row);
             }
+            Event::ExternalBrightness { id, value } => {
+                {
+                    let mut settings = settings.borrow_mut();
+                    settings.remember(&id, vcp::BRIGHTNESS, value.current);
+                    if features::is_enabled(&settings.config, Feature::LinkedBrightness) {
+                        let level = level_from_value(value.current, value.max);
+                        let before = (
+                            settings.config.linked.offset(&id),
+                            settings.config.linked.offsets.len(),
+                        );
+                        settings.config.linked.set_screen(&id, level);
+                        let after = (
+                            settings.config.linked.offset(&id),
+                            settings.config.linked.offsets.len(),
+                        );
+                        if before != after {
+                            settings.save.touch(Instant::now());
+                        }
+                    }
+                }
+                cards.set_state_value(&id, vcp::BRIGHTNESS, value);
+                let Some(row) = cards.row(&id) else {
+                    continue;
+                };
+                controls::apply(&mut cards.data[row], vcp::BRIGHTNESS, value);
+                set_row(model, &cards, row);
+            }
             Event::Error { id, code, error } => {
                 let Some(row) = cards.row(&id) else {
                     continue;
@@ -6317,6 +6350,7 @@ fn error_message(code: VcpCode, error: &MonitorError) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     use super::*;
     use crate::config::MonitorValues;
@@ -6324,6 +6358,7 @@ mod tests {
     use crate::monitors::caps::{self, Capabilities};
     use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
     use crate::monitors::vendor::{PictureControl, PictureKind, PictureValue};
+    use crate::monitors::{Backend, BackendKind, BrightnessChange, MonitorInfo};
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -6480,6 +6515,71 @@ mod tests {
         loop {
             if let Event::Monitors(_) = handle.events().recv_timeout(Duration::from_secs(5))? {
                 return Ok(handle);
+            }
+        }
+    }
+
+    /// A [`FakeBackend`] the test and the worker thread can both reach.
+    #[derive(Clone)]
+    struct SharedBackend(Arc<Mutex<FakeBackend>>);
+
+    impl SharedBackend {
+        fn new(fake: FakeBackend) -> Self {
+            Self(Arc::new(Mutex::new(fake)))
+        }
+
+        fn lock(&self) -> std::result::Result<MutexGuard<'_, FakeBackend>, String> {
+            self.0
+                .lock()
+                .map_err(|_| "fake backend mutex poisoned".to_string())
+        }
+
+        fn with<R>(
+            &self,
+            call: impl FnOnce(&mut FakeBackend) -> crate::monitors::Result<R>,
+        ) -> crate::monitors::Result<R> {
+            let mut fake = self
+                .0
+                .lock()
+                .map_err(|_| MonitorError::Os("fake backend mutex poisoned".into()))?;
+            call(&mut fake)
+        }
+    }
+
+    impl Backend for SharedBackend {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Fake
+        }
+
+        fn enumerate(&mut self) -> crate::monitors::Result<Vec<MonitorInfo>> {
+            self.with(FakeBackend::enumerate)
+        }
+
+        fn capabilities(&mut self, id: &MonitorId) -> crate::monitors::Result<Option<String>> {
+            self.with(|fake| fake.capabilities(id))
+        }
+
+        fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> crate::monitors::Result<VcpValue> {
+            self.with(|fake| fake.get_vcp(id, code))
+        }
+
+        fn set_vcp(
+            &mut self,
+            id: &MonitorId,
+            code: VcpCode,
+            value: u16,
+        ) -> crate::monitors::Result<()> {
+            self.with(|fake| fake.set_vcp(id, code, value))
+        }
+
+        fn watches_brightness(&self) -> bool {
+            true
+        }
+
+        fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+            match self.lock() {
+                Ok(mut fake) => fake.take_external_brightness(),
+                Err(_) => Vec::new(),
             }
         }
     }
@@ -7645,6 +7745,115 @@ mod tests {
         assert_eq!(linked.offset(&FakeMonitor::laptop_panel().info.id), Some(0));
         assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
         wait_for_brightness(&worker, &msi_id(), 40)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_windows_brightness_change_updates_the_card_without_writing_or_marking_custom() -> TestResult
+    {
+        let fake = SharedBackend::new(FakeBackend::new(vec![
+            FakeMonitor::msi_mp251(),
+            FakeMonitor::laptop_panel(),
+        ]));
+        let handle = Worker::spawn(vec![Box::new(fake.clone())]);
+        handle.send(Command::Refresh)?;
+        let model = VecModel::<CardData>::default();
+        let cards = RefCell::new(Cards::default());
+        let settings = RefCell::new(test_settings(true, PausePolicy::TurnOff));
+        let restore = RefCell::new(RestoreState::default());
+        let resolved = theme::resolve(
+            crate::config::ThemeMode::Light,
+            crate::config::AccentChoice::Lumenix,
+            theme::SystemTheme::default(),
+        );
+        let osd = Osd::new(false, resolved);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cards.borrow().data.is_empty() {
+            drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+            if Instant::now() >= deadline {
+                return Err("the monitor list did not arrive".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+        let msi_id = msi_id();
+        {
+            let mut settings = settings.borrow_mut();
+            features::set_enabled(&mut settings.config, Feature::LinkedBrightness, true);
+            let levels = linked_levels(&cards.borrow());
+            settings.config.linked.capture(levels);
+            settings
+                .config
+                .profiles
+                .push(profile("Day", false, MonitorValues::default()));
+            settings.set_active_profile(Some("Day".into()));
+        }
+        let auto = auto_with_claim(&laptop_id, 80);
+
+        fake.lock()?.change_brightness_externally(&laptop_id, 35)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+            let updated = cards
+                .borrow()
+                .data
+                .iter()
+                .any(|card| card.id == laptop_id && card.brightness == Some(value(35, 100)));
+            if updated {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("the external brightness change did not reach the card".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let cards = cards.borrow();
+        let laptop = cards
+            .data
+            .iter()
+            .find(|card| card.id == laptop_id)
+            .ok_or("the laptop card is missing")?;
+        let msi = cards
+            .data
+            .iter()
+            .find(|card| card.id == msi_id)
+            .ok_or("the MSI card is missing")?;
+        assert_eq!(laptop.brightness, Some(value(35, 100)));
+        assert_eq!(msi.brightness, Some(value(50, 100)));
+        assert_eq!(model_brightness(&model, 1), Some(35));
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "an external change must not be written back"
+        );
+        let settings = settings.borrow();
+        assert_eq!(
+            settings
+                .config
+                .monitors
+                .get(&laptop_id.0)
+                .and_then(|values| values.brightness),
+            Some(35),
+            "the remembered value should follow Windows for restore after sleep"
+        );
+        assert_eq!(
+            settings.profile_label(),
+            "Day",
+            "an external change must not mark the profile Custom"
+        );
+        assert_eq!(
+            settings.config.linked.master_level(),
+            80,
+            "linked brightness must not move the other screens"
+        );
+        assert_eq!(settings.config.linked.offset(&laptop_id), Some(-45));
+        assert_eq!(settings.config.linked.offset(&msi_id), Some(-30));
+        let now = local_now()?;
+        assert!(
+            !auto.borrow().arbiter.is_paused(now),
+            "an external change must not pause auto brightness"
+        );
+        assert!(settings.config.auto.enabled);
         Ok(())
     }
 
