@@ -31,9 +31,13 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - **Per-user installer** (no admin) or `.msi`, plus a `--list / --get / --set` command line
 - **Private by design:** no telemetry and no account; the only network request is the update check, and it can be switched off
 
+## Supported monitors
+
+- External monitors over DDC/CI and laptop panels over WMI
+- USB monitors (Apple Studio Display, Pro Display XDR, LG UltraFine): brightness, **untested on real hardware** — please report
+
 ## Planned features
 
-- **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 

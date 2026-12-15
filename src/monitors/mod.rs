@@ -13,6 +13,7 @@ pub mod inputs;
 pub mod probe;
 pub mod quirks;
 pub mod software_dim;
+pub mod usb_hid;
 pub mod wmi;
 
 use std::fmt;
