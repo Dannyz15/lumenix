@@ -591,18 +591,22 @@ mod tests {
     }
 
     #[test]
-    fn list_shows_both_simulated_monitors() -> Result<(), Error> {
+    fn list_shows_simulated_monitors() -> Result<(), Error> {
         let mut backends = fake_backends();
         let output = run(&Command::List, &mut backends)?;
 
         for expected in [
             "MSI PRO MP251",
             "Laptop screen",
+            "Apple Studio Display (fake)",
             &msi_id(),
             r"DISPLAY\CMN1621\FAKE",
+            r"USB\VID_05AC&PID_1114\FAKE",
             "[Fake]",
+            "[USB]",
             "50/100",
             "80/100",
+            "60/100",
             "0x10",
             "0x14(0x04 0x05 0x08 0x0B)",
         ] {
@@ -684,7 +688,7 @@ mod tests {
         );
 
         assert!(
-            matches!(result, Err(Error::UnknownMonitor { available: 2, .. })),
+            matches!(result, Err(Error::UnknownMonitor { available: 3, .. })),
             "expected an unknown-monitor error, got {result:?}"
         );
     }

@@ -201,9 +201,21 @@ impl Hdr {
         Self::with_platform(WindowsHdr)
     }
 
-    /// In-memory platform with no displays, for tests and `--fake` runs.
+    /// In-memory platform with no displays, for tests.
     pub fn fake() -> Self {
         Self::with_platform(FakeHdr::default())
+    }
+
+    /// Fake platform for `--fake` runs: one screen reports HDR enabled at SDR
+    /// content brightness 50 and writable.
+    pub fn fake_with_hdr(monitor: &MonitorId) -> Self {
+        let display = DisplayHdr {
+            monitor_path: monitor.0.clone(),
+            supported: true,
+            enabled: true,
+            white_level: Some(white_level_from_slider(50)),
+        };
+        Self::with_platform(FakeHdr::with_displays(vec![display]))
     }
 
     /// Use an explicit platform seam, e.g. a scripted fake in tests.
@@ -819,6 +831,29 @@ mod tests {
             hdr.hdr_state(&display_path("DISPLAY#A#1")),
             HdrState::default()
         );
+    }
+
+    #[test]
+    fn fake_hdr_for_fake_runs_reports_level_50_and_writes() -> TestResult {
+        let id = display_path(r"DISPLAY\CMN1621\FAKE");
+        let mut hdr = Hdr::fake_with_hdr(&id);
+
+        assert_eq!(
+            hdr.hdr_state(&id),
+            HdrState {
+                supported: true,
+                enabled: true,
+                sdr_level: Some(50),
+                writable: true,
+            }
+        );
+        hdr.set_sdr_level(&id, 35)?;
+        assert_eq!(hdr.hdr_state(&id).sdr_level, Some(35));
+        assert_eq!(
+            hdr.hdr_state(&display_path("DISPLAY\\CND60D2\\FAKE")),
+            HdrState::default()
+        );
+        Ok(())
     }
 
     #[cfg(windows)]

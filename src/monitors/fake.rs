@@ -5,6 +5,7 @@
 //! - an MSI PRO MP251-like DDC monitor (with its real capabilities string,
 //!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
+//! - a USB HID monitor (brightness only, USB badge and note),
 //! - unsupported codes, slow replies, injected failures, lying controls,
 //!   presets that switch to Custom on gain writes, and values the monitor
 //!   changes by itself.
@@ -90,6 +91,30 @@ impl FakeMonitor {
             self_change: None,
         }
     }
+
+    /// A fake USB HID monitor: brightness only, no capabilities string.
+    pub fn usb_monitor() -> Self {
+        let mut values = HashMap::new();
+        values.insert(
+            vcp::BRIGHTNESS,
+            VcpValue {
+                current: 60,
+                max: 100,
+            },
+        );
+        Self {
+            info: MonitorInfo {
+                id: MonitorId(r"USB\VID_05AC&PID_1114\FAKE".into()),
+                name: "Apple Studio Display (fake)".into(),
+                kind: BackendKind::Usb,
+            },
+            caps: None,
+            values,
+            lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
+        }
+    }
 }
 
 /// In-memory [`Backend`] for tests and for running the UI without real monitors.
@@ -112,9 +137,13 @@ impl FakeBackend {
         }
     }
 
-    /// The user's real setup: MSI PRO MP251 + laptop panel.
+    /// The simulated setup: MSI PRO MP251 + laptop panel + fake USB monitor.
     pub fn user_setup() -> Self {
-        Self::new(vec![FakeMonitor::msi_mp251(), FakeMonitor::laptop_panel()])
+        Self::new(vec![
+            FakeMonitor::msi_mp251(),
+            FakeMonitor::laptop_panel(),
+            FakeMonitor::usb_monitor(),
+        ])
     }
 
     /// Make the next `n` calls fail with [`Error::NoResponse`].
@@ -274,7 +303,14 @@ mod tests {
             .into_iter()
             .map(|m| m.name)
             .collect();
-        assert_eq!(names, vec!["MSI PRO MP251", "Laptop screen"]);
+        assert_eq!(
+            names,
+            vec![
+                "MSI PRO MP251",
+                "Laptop screen",
+                "Apple Studio Display (fake)"
+            ]
+        );
     }
 
     #[test]

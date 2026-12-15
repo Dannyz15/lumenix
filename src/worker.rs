@@ -212,7 +212,8 @@ impl WorkerOptions {
             quirk_db: quirks::loaded_db(),
             detect_connection: Box::new(connection::detect),
             hdr: if fake_software_dimming {
-                Hdr::fake()
+                let laptop = crate::monitors::fake::FakeMonitor::laptop_panel().info.id;
+                Hdr::fake_with_hdr(&laptop)
             } else {
                 Hdr::windows()
             },
@@ -510,6 +511,9 @@ impl Worker {
                 continue;
             };
             for info in infos {
+                if info.kind == BackendKind::Usb && !self.options.usb_monitors {
+                    continue;
+                }
                 // Two backends may list the same monitor; the first one keeps it.
                 if found.iter().any(|(_, existing)| existing.id == info.id) {
                     continue;
@@ -1490,6 +1494,24 @@ mod tests {
         }
     }
 
+    fn fake_usb_state() -> MonitorState {
+        MonitorState {
+            info: FakeMonitor::usb_monitor().info,
+            brightness: Some(brightness(60)),
+            caps_text: None,
+            caps: None,
+            values: BTreeMap::new(),
+            value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
+            note: USB_NOTE.into(),
+            connection: ConnectionInfo::direct(),
+            quirk: None,
+            probe: None,
+            software_brightness: false,
+            hdr: Default::default(),
+        }
+    }
+
     /// Start a worker with the given write interval on one shared backend.
     fn start(backends: Vec<Box<dyn Backend>>, write_interval: Duration) -> WorkerHandle {
         Worker::spawn_with_write_interval(backends, write_interval)
@@ -1707,7 +1729,63 @@ mod tests {
 
         assert_eq!(
             next_event(&handle)?,
-            Event::Monitors(vec![msi_state(), laptop_state()])
+            Event::Monitors(vec![msi_state(), laptop_state(), fake_usb_state()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fake_mode_shows_hdr_laptop_and_usb_card() -> TestResult {
+        let fake = shared_fake(FakeBackend::user_setup());
+        let handle = Worker::spawn_configured(vec![Box::new(fake)], configured_options());
+        let outcome = refresh_collect(&handle)?;
+
+        let laptop_screen = outcome
+            .monitors
+            .iter()
+            .find(|state| state.info.id == laptop().id)
+            .ok_or("the fake laptop is missing")?;
+        assert_eq!(
+            laptop_screen.hdr,
+            HdrState {
+                supported: true,
+                enabled: true,
+                sdr_level: Some(50),
+                writable: true,
+            }
+        );
+        assert!(crate::controls::card(laptop_screen).hdr_slider_visible());
+
+        let usb = outcome
+            .monitors
+            .iter()
+            .find(|state| state.info.id == FakeMonitor::usb_monitor().info.id)
+            .ok_or("the fake USB monitor is missing")?;
+        assert_eq!(usb.info.name, "Apple Studio Display (fake)");
+        assert_eq!(usb.info.kind, BackendKind::Usb);
+        assert_eq!(usb.brightness, Some(brightness(60)));
+        assert!(usb.caps.is_none());
+        assert_eq!(usb.note, USB_NOTE);
+        let card = crate::controls::card(usb);
+        assert_eq!(card.badge, "USB");
+        assert_eq!(card.note, "USB monitor");
+        assert_eq!(card.brightness, Some(brightness(60)));
+        assert!(card.contrast.is_none());
+        assert!(card.presets.is_empty());
+
+        handle.send(Command::SetSdrLevel {
+            id: laptop().id,
+            level: 30,
+        })?;
+        assert_eq!(
+            next_event(&handle)?,
+            Event::HdrState {
+                id: laptop().id,
+                state: HdrState {
+                    sdr_level: Some(30),
+                    ..laptop_screen.hdr
+                },
+            }
         );
         Ok(())
     }
@@ -1937,7 +2015,10 @@ mod tests {
 
         // After a refresh the worker has forgotten the monitor too.
         handle.send(Command::Refresh)?;
-        assert_eq!(next_event(&handle)?, Event::Monitors(vec![laptop_state()]));
+        assert_eq!(
+            next_event(&handle)?,
+            Event::Monitors(vec![laptop_state(), fake_usb_state()])
+        );
         handle.send(Command::GetVcp {
             id: msi_id(),
             code: vcp::CONTRAST,
