@@ -664,6 +664,7 @@ mod tests {
             quirk: None,
             probe: None,
             software_brightness: false,
+            hdr: Default::default(),
         })
     }
 
@@ -907,6 +908,7 @@ mod tests {
             quirk: None,
             probe: None,
             software_brightness: false,
+            hdr: Default::default(),
         };
         let config = config_with(&[(
             msi_id(),
