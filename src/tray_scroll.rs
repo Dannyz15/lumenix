@@ -385,6 +385,7 @@ mod tests {
                     caps: None,
                     values: BTreeMap::new(),
                     value_maps: BTreeMap::new(),
+                    picture_controls: Vec::new(),
                     note: String::new(),
                     connection: crate::monitors::connection::ConnectionInfo::direct(),
                     quirk: None,

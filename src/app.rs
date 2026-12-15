@@ -6197,6 +6197,7 @@ mod tests {
                 (vcp::INPUT_SOURCE, value(0x11, 0x11)),
             ]),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: crate::monitors::connection::ConnectionInfo::direct(),
             quirk: None,
@@ -6695,6 +6696,7 @@ mod tests {
                 red: Some(10),
                 green: Some(20),
                 blue: Some(30),
+                ..MonitorValues::default()
             },
         );
         let commands = profiles::commands(&profile, &cards.states);

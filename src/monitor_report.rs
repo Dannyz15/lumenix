@@ -89,6 +89,8 @@ pub fn control_name(code: VcpCode) -> Option<&'static str> {
         vcp::BLUE_GAIN => Some("Blue gain"),
         vcp::INPUT_SOURCE => Some("Input"),
         vcp::POWER_MODE => Some("Power mode"),
+        vcp::GAMMA => Some("Gamma"),
+        vcp::SHARPNESS => Some("Sharpness"),
         vcp::DISPLAY_MODE => Some("Display mode"),
         VcpCode(0xCC) => Some("OSD language"),
         _ => None,

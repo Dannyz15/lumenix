@@ -12,6 +12,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 - **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
+- **Picture controls:** display mode, sharpness, gamma and brand-specific picture codes from the quirks database where the monitor supports them; saved with colour settings in profiles
 - **Any brand:** each monitor card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, the quirks database adds friendly names and per-model fixes, screens without DDC/CI get a **Software** brightness slider with a tip to turn DDC/CI on, and limited connections such as DisplayLink docks, hubs or USB-C are explained on the card. Your own quirks live in `%APPDATA%\Lumenix\quirks.toml`
 - **Tray app:** a matching tray icon, runs as a single instance, optional **Start with Windows**
 - **Settings window**: General, Hotkeys, Profiles, Monitors, Auto brightness, Features and About pages; light/dark theme that follows Windows or stays light or dark, with Lumenix violet or the Windows accent colour
@@ -34,7 +35,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 ## Planned features
 
 - **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
-- **Picture modes:** vendor modes such as Game, Movie, sRGB or blue-light, where the monitor offers them
+- **Picture modes on the card:** a collapsed Picture section for display mode, sharpness, gamma and vendor modes (the backend already detects and saves them)
 - **HDR aware:** adjusts Windows SDR content brightness when HDR is on
 
 ## Download
@@ -179,13 +180,13 @@ After Lumenix turns a screen off, the next mouse move or key press sends DPM on 
 
 ### Auto-detect
 
-Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast and colour preset are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power and display mode (`0x60`, `0xD6`, `0xDC`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully. Quirk additions are checked too, and quirk hides are never touched.
+Lumenix checks each monitor model once to find out which controls really work instead of trusting its capabilities string alone. Brightness, contrast, colour preset, sharpness and gamma are read, written back with the same value and read again; a control counts only when all three calls succeed and the value is unchanged, so nothing visible changes. The RGB gains are only test-written when the colour preset is already Custom or the monitor has no colour preset; otherwise they are read only, because writing a gain on many monitors switches the preset to Custom. Input, power, display mode and quirk vendor picture codes (`0x60`, `0xD6`, `0xDC`, `0xE0`-`0xFF`) are read only and are never test-written, and factory reset (`0x04`) is never sent. At the end, any value that changed during the probe is put back (colour preset last, after gains). Monitors with a missing or broken capabilities string get a safe fallback that checks the common codes, with write-back only for codes that read successfully. Quirk additions are checked too, and quirk hides are never touched.
 
 The result is cached per monitor model in `%APPDATA%\Lumenix\config.toml` under `[probe.<model>]`, with the working codes, the probe date and the probe version, so later starts don't probe that model again. Controls that fail the check are hidden, and each monitor card only shows the controls that passed. Turn **Auto-detect** off under **Settings → Features** to trust the capabilities string and quirks only, with no probing.
 
 ### Monitor quirks
 
-Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). Each refresh applies the matching quirk to that monitor's card: hidden codes are removed, added codes are probed, and friendly preset and input names replace the MCCS defaults.
+Lumenix compiles in a small per-model quirks database for fixes and friendly names: a nicer display name, codes to hide, codes to add when a monitor's capabilities string forgets them, friendly names for preset/input/display-mode values, brand-specific picture controls, per-code maximum overrides, a write delay, "brightness via software only" and notes. Entries match first by EDID manufacturer ID and product code, then by model name (ignoring case and surrounding spaces). Each refresh applies the matching quirk to that monitor's card: hidden codes are removed, added codes are probed, and friendly preset and input names replace the MCCS defaults.
 
 To override a built-in entry or add your own model, create `%APPDATA%\Lumenix\quirks.toml`. It uses the same schema as the built-in `quirks/*.toml` files, is loaded at startup, and wins over a built-in entry for the same model or EDID. A missing or invalid file is ignored (a bad file is logged) and never stops Lumenix starting. Example:
 
@@ -204,11 +205,21 @@ notes = "Optional note"
 [quirks.value_maps."0x14"]
 "0x05" = "Normal"
 
+[quirks.vendor_codes."0xE3"]
+label = "Blue light"
+values = { 0 = "Off", 1 = "Low", 2 = "High" }
+
 [quirks.max_overrides]
 "0x10" = 100
 ```
 
-All fields are optional, but an entry needs a model name or both EDID fields. Codes and value-map keys are hexadecimal strings, and value-map keys must be 0-255.
+All fields are optional, but an entry needs a model name or both EDID fields. Codes and value-map keys are hexadecimal strings, and value-map keys must be 0-255. `vendor_codes` entries are manufacturer-specific picture codes in `0xE0`-`0xFF`; omit `values` for a continuous range control.
+
+### Picture modes
+
+Lumenix reads the picture controls a monitor really offers: MCCS display mode (`0xDC`), sharpness (`0x87`) and gamma (`0x72`), plus brand-specific codes (`0xE0`-`0xFF`) declared by a monitor quirk. Display mode values get their MCCS names (**Standard/Default**, **Productivity**, **Movie**, **Games**, **Sports**, and so on), which a quirk can override with `value_maps`; sharpness, gamma and vendor codes without a value list are continuous ranges.
+
+A control is offered only when the monitor lists it and Auto-detect confirms it. Display mode (`0xDC`) is read only during probing, never test-written, so it counts as present when it is listed and readable. Writes go through the worker thread and keep to values the monitor lists for list controls or clamp continuous controls to the monitor maximum; factory reset (`0x04`) is never sent. A profile saved with **Include colour settings** saves the present picture controls too and applies them after the colour settings.
 
 ### Monitors and reports
 

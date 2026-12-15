@@ -12,8 +12,11 @@
 //!   colour preset is already Custom (`0x0B`) or the monitor has no `0x14`.
 //!   Writing a gain on many monitors switches the preset to Custom, so
 //!   otherwise the gains are read only and just need a successful read.
-//! - Input `0x60`, power mode `0xD6` and display mode `0xDC` are read only and
-//!   are never test-written.
+//! - Sharpness `0x87` and gamma `0x72` are picture controls and are checked
+//!   by writing back the value just read, like brightness.
+//! - Input `0x60`, power mode `0xD6`, display mode `0xDC` and quirk-listed
+//!   vendor picture codes (`0xE0`-`0xFF`) are read only and are never
+//!   test-written.
 //! - Factory reset `0x04` is never read or written.
 //! - At the end a safety net re-reads every write-back code that was read at
 //!   the start and puts back any starting value that changed (colour preset
@@ -39,17 +42,19 @@ use crate::config::Config;
 ///
 /// Bump this when the decisions below change, so old cache entries are probed
 /// again on the next start.
-pub const PROBE_VERSION: u32 = 2;
+pub const PROBE_VERSION: u32 = 3;
 
 /// VCP codes that are checked by reading, writing the same value back, and
 /// reading again.
-pub const WRITE_BACK_CODES: [VcpCode; 6] = [
+pub const WRITE_BACK_CODES: [VcpCode; 8] = [
     vcp::BRIGHTNESS,
     vcp::CONTRAST,
     vcp::COLOR_PRESET,
     vcp::RED_GAIN,
     vcp::GREEN_GAIN,
     vcp::BLUE_GAIN,
+    vcp::SHARPNESS,
+    vcp::GAMMA,
 ];
 
 /// VCP codes the fallback probes by reading only.
@@ -128,15 +133,25 @@ pub fn plan(caps: Option<&str>) -> ProbePlan {
 /// Quirk additions are probed like listed controls and quirk hides are never
 /// touched.
 pub fn plan_for_controls(controls: &caps::Capabilities) -> ProbePlan {
+    let mut read_only: Vec<VcpCode> = CAPS_READ_ONLY_CODES
+        .into_iter()
+        .filter(|&code| controls.supports(code))
+        .collect();
+    // Quirk-added vendor picture codes are read only: brand-specific controls
+    // are never test-written by the probe.
+    read_only.extend(
+        controls
+            .vcp
+            .keys()
+            .copied()
+            .filter(|code| super::quirks::is_vendor_code(*code)),
+    );
     ProbePlan {
         write_back: WRITE_BACK_CODES
             .into_iter()
             .filter(|&code| controls.supports(code))
             .collect(),
-        read_only: CAPS_READ_ONLY_CODES
-            .into_iter()
-            .filter(|&code| controls.supports(code))
-            .collect(),
+        read_only,
         fallback: false,
     }
 }

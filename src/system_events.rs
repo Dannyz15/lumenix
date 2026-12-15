@@ -659,6 +659,7 @@ mod tests {
             caps,
             values,
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: crate::monitors::connection::ConnectionInfo::direct(),
             quirk: None,
@@ -691,6 +692,7 @@ mod tests {
             red: gains[0],
             green: gains[1],
             blue: gains[2],
+            ..MonitorValues::default()
         }
     }
 
@@ -902,6 +904,7 @@ mod tests {
             caps: Some(msi_caps()),
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: crate::monitors::connection::ConnectionInfo::direct(),
             quirk: None,
