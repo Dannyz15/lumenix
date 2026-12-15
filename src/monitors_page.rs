@@ -21,8 +21,10 @@ pub struct MonitorPageRow {
     pub name: String,
     /// Connection label, e.g. `Direct (HDMI)` or `Unknown`.
     pub connection_label: String,
-    /// Backend label: `DDC/CI`, `Laptop`, `Software`, ...
+    /// Backend label: `DDC/CI`, `Laptop`, `USB`, `Software`, ...
     pub backend: String,
+    /// Whether Windows HDR is on for this screen: `"on"` or `"off"`.
+    pub hdr: String,
     /// Controls that work, sorted by VCP code.
     pub working_controls: BTreeSet<VcpCode>,
     /// Human-readable list of [`Self::working_controls`].
@@ -108,11 +110,14 @@ fn page_row(state: &MonitorState, lumenix_version: &str, windows_version: &str) 
         windows_version: windows_version.to_owned(),
     };
 
+    let hdr = if state.hdr.enabled { "on" } else { "off" }.to_owned();
+
     MonitorPageRow {
         id: state.info.id.clone(),
         name: model,
         connection_label,
         backend: monitor_report::backend_label(backend_kind).to_owned(),
+        hdr,
         working_controls: working,
         controls_text,
         quirk_entry,
@@ -468,6 +473,40 @@ mod tests {
         assert_eq!(row.report.backend, BackendKind::Software);
         assert!(row.has_problem);
         assert_eq!(row.problem_text, "Software fallback");
+        Ok(())
+    }
+
+    #[test]
+    fn monitors_page_shows_hdr_state_and_the_usb_backend() -> TestResult {
+        let mut msi = msi_state()?;
+        msi.hdr = crate::monitors::hdr::HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(50),
+            writable: true,
+        };
+        let mut usb = msi_state()?;
+        usb.info = MonitorInfo {
+            id: MonitorId(r"DISPLAY\APP1114\USB".into()),
+            name: "Apple Studio Display".into(),
+            kind: BackendKind::Usb,
+        };
+        usb.caps = None;
+        usb.caps_text = None;
+        usb.values.clear();
+        usb.brightness = Some(value(60, 100));
+        usb.note = crate::worker::USB_NOTE.into();
+
+        let page = build_page(&[msi, usb], "0.3.0", "Windows 11");
+
+        assert_eq!(page.rows[0].hdr, "on");
+        assert_eq!(page.rows[1].hdr, "off");
+        assert_eq!(page.rows[1].backend, "USB");
+        assert_eq!(page.rows[1].report.backend, BackendKind::Usb);
+        assert_eq!(
+            page.rows[1].working_controls,
+            BTreeSet::from([vcp::BRIGHTNESS])
+        );
         Ok(())
     }
 }

@@ -10,7 +10,8 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 ## What works now (v0.3.0)
 
-- **Brightness for every screen:** external monitors over DDC/CI and laptop panels, from a Windows 11 style flyout in the taskbar corner
+- **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner
+- **HDR SDR brightness:** when Windows HDR is on, a card has an **SDR brightness** slider; if Windows makes it read-only, a link opens Windows HDR settings
 - **Hardware colour controls** on DDC/CI monitors: contrast, colour temperature presets and R/G/B gain (moving a gain switches the monitor to its Custom preset first)
 - **Picture controls:** display mode, sharpness, gamma and brand-specific picture codes from the quirks database where the monitor supports them; saved with colour settings in profiles
 - **Any brand:** each monitor card is built from what the screen really supports. Auto-detect checks a model once and remembers the result, the quirks database adds friendly names and per-model fixes, screens without DDC/CI get a **Software** brightness slider with a tip to turn DDC/CI on, and limited connections such as DisplayLink docks, hubs or USB-C are explained on the card. Your own quirks live in `%APPDATA%\Lumenix\quirks.toml`
@@ -39,9 +40,7 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 
 ## Planned features
 
-- **USB monitors:** Apple Studio Display / Pro Display XDR and LG UltraFine
 - **Picture modes on the card:** a collapsed Picture section for display mode, sharpness, gamma and vendor modes such as Game, Movie, sRGB or blue-light (the backend already detects and saves them)
-- **HDR slider:** adjust Windows SDR content brightness from Lumenix when HDR is on (detection and the backend are already in place)
 
 ## Download
 
@@ -94,7 +93,7 @@ Open **Settings** from the ⚙ button in the flyout header, or with **Settings�
 - **General:** the **Theme** (Follow Windows, Light or Dark) and **Accent colour** (Lumenix violet or Windows accent) choices, Start with Windows, Start hidden in the tray, and the automatic update check. **Check now** reports whether Lumenix is up to date, and **Install** appears when a newer version is ready.
 - **Hotkeys:** change the keys for brightness, profiles, input and power, turn them off or reset them, and switch all global hotkeys on or off.
 - **Profiles:** apply, rename, delete and reorder the saved profiles, and save the current values as a new one. The **Per-app profiles** section below the list adds, changes and removes the app rules.
-- **Monitors:** what Lumenix knows about each screen: its connection, backend, working controls and quirks entry, with **Probe again** and **Report my monitor**.
+- **Monitors:** what Lumenix knows about each screen: its connection, backend (including **USB**), **HDR: on/off**, working controls and quirks entry, with **Probe again** and **Report my monitor**.
 - **Auto brightness:** the full setup for sunrise/sunset and schedule mode, with the current status and approximate location. The flyout keeps the switch and status line; its chevron opens this page.
 - **Features:** every optional feature with its own switch. Features that are not built yet are greyed out and marked **Coming soon**.
 - **About:** the version, links to the website, releases and issue tracker, the licence and the Slint attribution.
@@ -240,9 +239,13 @@ Cards for screens without DDC/CI show a tip to turn DDC/CI on in the monitor men
 
 ### HDR
 
-Windows HDR has its own brightness setting for non-HDR content: **SDR content brightness** in **Settings → System → Display → HDR**. Lumenix detects whether each screen supports HDR and whether HDR is currently on, and reads that setting as the same 0–100 slider Windows shows (80–480 nits, four nits per step). The detection and reads run on the worker thread and refresh when the display layout changes.
+Windows HDR has its own brightness setting for non-HDR content: **SDR content brightness** in **Settings → System → Display → HDR**. Lumenix detects whether each screen supports HDR and whether HDR is currently on, and reads that setting as the same 0–100 slider Windows shows (80–480 nits, four nits per step). The detection and reads run on the worker thread and refresh when HDR is turned on or off or the display layout changes.
 
-When Windows allows it, Lumenix can also change the setting, clamped to 0–100. If Windows refuses the change, the screen is reported as read-only and Lumenix does not retry the write. Screens without HDR are left alone: no write is ever sent to them. The flyout slider and its feature switch arrive in a later update.
+While HDR is on, the screen's card shows an **SDR brightness** slider under the normal brightness slider. When Windows allows it, Lumenix changes the setting, clamped to 0–100. If Windows refuses the change, the slider becomes read-only, Lumenix stops retrying the write, and an **Open Windows HDR settings** link opens Windows Settings. Screens without HDR are left alone: no slider is shown and no write is ever sent to them. Turn **HDR SDR brightness** off under **Settings → Features** to hide the slider and stop HDR reads.
+
+### USB monitors
+
+USB monitors such as Apple Studio Display, Pro Display XDR and LG UltraFine get a card with brightness only and a small **USB monitor** note. They work with profiles (brightness), hotkeys, tray scroll, linked brightness, auto brightness and idle dimming like other brightness-only screens. Turn **USB monitors** off under **Settings → Features** to stop USB enumeration; the cards disappear until it is turned back on.
 
 ### Feature switches
 
@@ -264,7 +267,7 @@ Every optional feature has its own switch on **Settings → Features**, grouped 
 | Picture modes | `[features] picture_modes` | on |
 | Auto-detect | `[features] auto_detect` | on |
 
-The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, turning **Input & power** off hides the input picker and power button on every card, turning **Software dimming** off restores software-dimmed screens and removes their Software controls, and turning **Auto-detect** off refreshes the cards from the capabilities string and quirks without probing. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
+The built features take effect at once: turning **Global hotkeys** off unregisters the keys, turning **Auto brightness** off stops its ramps, turning **On-screen popup** off hides the popup, turning **Tray scroll** off stops listening for the wheel, turning **Idle dimming** off brings the screens straight back, turning **Per-app profiles** off restores the previous state and stops watching the app in front, turning **Input & power** off hides the input picker and power button on every card, turning **Software dimming** off restores software-dimmed screens and removes their Software controls, turning **HDR SDR brightness** off hides the SDR brightness slider, turning **USB monitors** off stops USB enumeration, and turning **Auto-detect** off refreshes the cards from the capabilities string and quirks without probing. **Update check** off stops the timer while **Check for updates** in the tray still works. The planned features are greyed out and marked **Coming soon**, so they can't be switched on yet.
 
 **Linked brightness** adds an **All screens** slider above the monitor cards. Turning it on remembers the current gap between the screens; moving the master keeps those gaps, and each screen is clamped to 0-100. Moving one screen's own slider changes only that screen's gap. Hotkeys, tray scroll (with the *All screens* target) and auto brightness move the master, and applying a profile recaptures the gaps from the result. The master and offsets are stored under `[linked]` in `config.toml`.
 

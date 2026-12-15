@@ -36,6 +36,11 @@ export struct CardData {
     error: string,
     // Whether the card should show the "Report this monitor" link.
     report-problem: bool,
+    // Windows HDR "SDR brightness" slider, shown only while HDR is on.
+    hdr-enabled: bool,
+    sdr-brightness: int,
+    sdr-brightness-max: int,
+    sdr-writable: bool,
 }
 
 // A small, theme-aware icon button used by the header.
@@ -328,6 +333,7 @@ component SliderRow inherits HorizontalLayout {
     in property <float> step: 1;
     in property <brush> tint: Theme.accent;
     in property <bool> enabled: true;
+    in property <length> label-width: 62px;
     in property <string> accessible-label-text;
     callback changed(value: int);
 
@@ -344,7 +350,7 @@ component SliderRow inherits HorizontalLayout {
 
     if (!root.use-icon) : Text {
         text: root.label;
-        width: 62px;
+        width: root.label-width;
         font-size: 12px;
         color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
         horizontal-alignment: left;
@@ -1265,6 +1271,8 @@ component MonitorCard inherits VerticalLayout {
     in property <CardData> card;
     in property <bool> input-power-enabled: false;
     callback brightness-changed(value: int);
+    callback sdr-brightness-changed(value: int);
+    callback open-hdr-settings;
     callback contrast-changed(value: int);
     callback preset-selected(preset: int);
     callback gain-changed(channel: int, value: int);
@@ -1344,6 +1352,26 @@ component MonitorCard inherits VerticalLayout {
                 tint: Theme.accent;
                 accessible-label-text: "Brightness, " + root.card.name;
                 changed(value) => { root.brightness-changed(value); }
+            }
+
+            if (root.card.hdr-enabled) : SliderRow {
+                label: "SDR brightness";
+                label-width: 88px;
+                value: root.card.sdr-brightness;
+                maximum: root.card.sdr-brightness-max;
+                tint: Theme.accent;
+                enabled: root.card.sdr-writable;
+                accessible-label-text: "SDR brightness, " + root.card.name;
+                changed(value) => { root.sdr-brightness-changed(value); }
+            }
+
+            if (root.card.hdr-enabled && !root.card.sdr-writable) : HorizontalLayout {
+                alignment: start;
+
+                LinkButton {
+                    text: "Open Windows HDR settings";
+                    clicked => { root.open-hdr-settings(); }
+                }
             }
 
             if (root.input-power-enabled && root.card.input-names.length > 0) : InputSelector {
@@ -1598,6 +1626,10 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hdr-enabled: false,
+            sdr-brightness: 0,
+            sdr-brightness-max: 100,
+            sdr-writable: false,
         },
         {
             name: "Laptop display",
@@ -1623,10 +1655,16 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hdr-enabled: false,
+            sdr-brightness: 0,
+            sdr-brightness-max: 100,
+            sdr-writable: false,
         },
     ];
 
     callback brightness-changed(index: int, value: int);
+    callback sdr-brightness-changed(index: int, value: int);
+    callback open-hdr-settings;
     callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
@@ -2097,6 +2135,8 @@ export component Flyout inherits Window {
                         card: card;
                         input-power-enabled: root.input-power-enabled;
                         brightness-changed(value) => { root.brightness-changed(index, value); }
+                        sdr-brightness-changed(value) => { root.sdr-brightness-changed(index, value); }
+                        open-hdr-settings => { root.open-hdr-settings(); }
                         contrast-changed(value) => { root.contrast-changed(index, value); }
                         preset-selected(preset) => { root.preset-selected(index, preset); }
                         gain-changed(channel, value) => { root.gain-changed(index, channel, value); }

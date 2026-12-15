@@ -33,6 +33,9 @@ use crate::monitors::{
 /// Tip shown on a screen that has no DDC/CI control at all.
 pub const DDC_TIP: &str = "Turn on DDC/CI in your monitor menu for real hardware control";
 
+/// Small note shown on a card controlled over USB HID.
+pub const USB_NOTE: &str = "USB monitor";
+
 /// Minimum time between two writes to the same monitor feature.
 ///
 /// DDC/CI writes take tens of milliseconds. Waiting between them keeps a
@@ -64,6 +67,8 @@ pub enum Command {
     Configure {
         auto_detect: bool,
         software_dimming: bool,
+        hdr_sdr_brightness: bool,
+        usb_monitors: bool,
     },
     /// Write whatever is still queued, then exit the worker thread.
     Shutdown,
@@ -159,6 +164,10 @@ pub struct WorkerOptions {
     pub auto_detect: bool,
     /// Dim screens without hardware control in software.
     pub software_dimming: bool,
+    /// Read and change Windows' SDR content brightness while HDR is on.
+    pub hdr_sdr_brightness: bool,
+    /// Enumerate and control USB HID monitors.
+    pub usb_monitors: bool,
     /// Use the in-memory software backend (tests and `--fake` runs).
     pub fake_software_dimming: bool,
     /// Probe results carried over from the settings file.
@@ -179,6 +188,8 @@ impl Default for WorkerOptions {
         Self {
             auto_detect: false,
             software_dimming: false,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
             fake_software_dimming: true,
             probe_cache: BTreeMap::new(),
             quirk_db: QuirkDb::builtin(),
@@ -194,6 +205,8 @@ impl WorkerOptions {
         Self {
             auto_detect: features::is_enabled(config, Feature::AutoDetect),
             software_dimming: features::is_enabled(config, Feature::SoftwareDimming),
+            hdr_sdr_brightness: features::is_enabled(config, Feature::HdrSdrBrightness),
+            usb_monitors: features::is_enabled(config, Feature::UsbMonitors),
             fake_software_dimming,
             probe_cache: config.probe.clone(),
             quirk_db: quirks::loaded_db(),
@@ -425,6 +438,11 @@ impl Worker {
                         id: id.clone(),
                         error: Error::NotFound(id),
                     });
+                } else if !self.options.hdr_sdr_brightness {
+                    self.emit(Event::HdrState {
+                        id,
+                        state: HdrState::default(),
+                    });
                 } else {
                     let state = self.options.hdr.hdr_state(&id);
                     self.emit(Event::HdrState { id, state });
@@ -435,6 +453,11 @@ impl Worker {
                     self.emit(Event::HdrError {
                         id: id.clone(),
                         error: Error::NotFound(id),
+                    });
+                } else if !self.options.hdr_sdr_brightness {
+                    self.emit(Event::HdrError {
+                        id,
+                        error: Error::Refused("HDR SDR brightness is turned off"),
                     });
                 } else {
                     match self.options.hdr.set_sdr_level(&id, level) {
@@ -449,15 +472,21 @@ impl Worker {
             Command::Configure {
                 auto_detect,
                 software_dimming,
+                hdr_sdr_brightness,
+                usb_monitors,
             } => {
                 let auto_changed = self.options.auto_detect != auto_detect;
                 let software_changed = self.options.software_dimming != software_dimming;
+                let hdr_changed = self.options.hdr_sdr_brightness != hdr_sdr_brightness;
+                let usb_changed = self.options.usb_monitors != usb_monitors;
                 self.options.auto_detect = auto_detect;
                 self.options.software_dimming = software_dimming;
+                self.options.hdr_sdr_brightness = hdr_sdr_brightness;
+                self.options.usb_monitors = usb_monitors;
                 if software_changed && !software_dimming {
                     self.restore_software();
                 }
-                if auto_changed || software_changed {
+                if auto_changed || software_changed || hdr_changed || usb_changed {
                     self.refresh();
                 }
             }
@@ -471,6 +500,11 @@ impl Worker {
         let mut found: Vec<(usize, MonitorInfo)> = Vec::new();
         self.owners.clear();
         for (index, backend) in self.backends.iter_mut().enumerate() {
+            // Turning USB monitors off skips the HID backend entirely, so no
+            // USB device is enumerated or opened.
+            if backend.kind() == BackendKind::Usb && !self.options.usb_monitors {
+                continue;
+            }
             // A backend that can't be listed right now has no monitors this time.
             let Ok(infos) = call_with_retry(backend.as_mut(), |b| b.enumerate()) else {
                 continue;
@@ -487,7 +521,11 @@ impl Worker {
         let mut monitors = Vec::with_capacity(found.len());
         for (base_index, info) in found {
             if let Some(mut state) = self.build_monitor(base_index, info) {
-                state.hdr = self.options.hdr.hdr_state(&state.info.id);
+                state.hdr = if self.options.hdr_sdr_brightness {
+                    self.options.hdr.hdr_state(&state.info.id)
+                } else {
+                    HdrState::default()
+                };
                 monitors.push(state);
             }
         }
@@ -551,6 +589,32 @@ impl Worker {
             .cloned();
         if let Some(name) = quirk.as_ref().and_then(|quirk| quirk.display_name.clone()) {
             info.name = name;
+        }
+
+        // USB HID monitors are brightness-only: they have no MCCS capabilities
+        // and no extra controls to probe. Never route them through DDC/CI or
+        // software fallback.
+        if info.kind == BackendKind::Usb {
+            self.silent.remove(&id);
+            self.remove_software(&id);
+            self.software_brightness.remove(&id);
+            self.owners.insert(id.clone(), Owner::Base(base_index));
+            let brightness = self.read_brightness(base_index, &id);
+            return Some(MonitorState {
+                info,
+                brightness,
+                caps_text: None,
+                caps: None,
+                values: BTreeMap::new(),
+                value_maps: BTreeMap::new(),
+                picture_controls: Vec::new(),
+                note: USB_NOTE.to_owned(),
+                connection,
+                quirk,
+                probe: None,
+                software_brightness: false,
+                hdr: HdrState::default(),
+            });
         }
 
         let mut raw_caps = None;
@@ -1163,7 +1227,7 @@ enum WriteKind {
 mod tests {
     use std::error::Error as StdError;
     use std::sync::MutexGuard;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1224,6 +1288,48 @@ mod tests {
         fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
             self.with(|fake| fake.set_vcp(id, code, value))
         }
+    }
+
+    /// A fake USB HID backend that reports [`BackendKind::Usb`] and counts how
+    /// often it was enumerated.
+    struct UsbFake {
+        fake: SharedFake,
+        enumerations: Arc<AtomicUsize>,
+    }
+
+    impl Backend for UsbFake {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Usb
+        }
+
+        fn enumerate(&mut self) -> Result<Vec<MonitorInfo>> {
+            self.enumerations.fetch_add(1, Ordering::SeqCst);
+            self.fake.enumerate()
+        }
+
+        fn capabilities(&mut self, id: &MonitorId) -> Result<Option<String>> {
+            self.fake.capabilities(id)
+        }
+
+        fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
+            self.fake.get_vcp(id, code)
+        }
+
+        fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
+            self.fake.set_vcp(id, code, value)
+        }
+    }
+
+    /// A fake USB monitor: brightness only, no capabilities string.
+    fn usb_monitor() -> FakeMonitor {
+        let mut monitor = FakeMonitor::laptop_panel();
+        monitor.info = MonitorInfo {
+            id: MonitorId(r"USB\VID_05AC&PID_1114\FAKE".into()),
+            name: "Apple Studio Display".into(),
+            kind: BackendKind::Usb,
+        };
+        monitor.values.insert(vcp::BRIGHTNESS, brightness(30));
+        monitor
     }
 
     /// A backend with no monitors that records when it is dropped. That
@@ -2397,6 +2503,8 @@ mod tests {
         handle.send(Command::Configure {
             auto_detect: true,
             software_dimming: false,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let off = collect_monitors(&handle)?;
         let off_state = off
@@ -2415,6 +2523,8 @@ mod tests {
         handle.send(Command::Configure {
             auto_detect: true,
             software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let on = collect_monitors(&handle)?;
         let on_state = on
@@ -2466,6 +2576,8 @@ mod tests {
         handle.send(Command::Configure {
             auto_detect: true,
             software_dimming: false,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let off = collect_monitors(&handle)?;
         let off_state = off
@@ -2505,6 +2617,8 @@ mod tests {
         handle.send(Command::Configure {
             auto_detect: false,
             software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let off = collect_monitors(&handle)?;
         assert!(off.probes.is_empty(), "auto-detect off must not probe");
@@ -2524,6 +2638,8 @@ mod tests {
         handle.send(Command::Configure {
             auto_detect: true,
             software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let again = collect_monitors(&handle)?;
         assert!(
@@ -2668,6 +2784,8 @@ software_brightness = true
         handle.send(Command::Configure {
             auto_detect: true,
             software_dimming: false,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
         })?;
         let off = collect_monitors(&handle)?;
         let off_state = off
@@ -3107,6 +3225,190 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
             }
         ));
         assert_eq!(fake_hdr.writes().len(), writes_before);
+        Ok(())
+    }
+
+    #[test]
+    fn usb_monitors_are_brightness_only_and_stop_enumerating_when_switched_off() -> TestResult {
+        let inner = shared_fake(FakeBackend::new(vec![usb_monitor()]));
+        let enumerations = Arc::new(AtomicUsize::new(0));
+        let usb = UsbFake {
+            fake: inner.clone(),
+            enumerations: Arc::clone(&enumerations),
+        };
+        let handle = Worker::spawn_configured(vec![Box::new(usb)], configured_options());
+
+        let first = refresh_collect(&handle)?;
+        assert_eq!(enumerations.load(Ordering::SeqCst), 1);
+        let state = first.monitors.first().ok_or("the USB monitor is missing")?;
+        assert_eq!(state.info.kind, BackendKind::Usb);
+        assert_eq!(state.info.name, "Apple Studio Display");
+        assert_eq!(state.brightness, Some(brightness(30)));
+        assert!(state.caps.is_none());
+        assert!(state.caps_text.is_none());
+        assert!(state.values.is_empty());
+        assert!(state.picture_controls.is_empty());
+        assert_eq!(state.note, USB_NOTE);
+        assert_eq!(state.note, "USB monitor");
+        assert!(
+            inner.lock()?.writes.is_empty(),
+            "USB cards must not be probed or written on refresh"
+        );
+
+        let card = crate::controls::card(state);
+        assert_eq!(card.badge, "USB");
+        assert_eq!(card.note, "USB monitor");
+        assert_eq!(card.brightness, Some(brightness(30)));
+        assert!(card.contrast.is_none());
+        assert!(card.presets.is_empty());
+        assert!(card.gains.is_none());
+        assert!(card.inputs.is_empty());
+        assert!(!card.can_power_off);
+
+        // Profiles save and apply brightness on USB monitors.
+        let profile = crate::profiles::capture("USB", false, std::slice::from_ref(state));
+        let commands = crate::profiles::commands(&profile, std::slice::from_ref(state));
+        assert_eq!(
+            commands,
+            vec![Command::SetBrightness {
+                id: state.info.id.clone(),
+                value: 30,
+            }]
+        );
+        for command in &commands {
+            handle.send(command.clone())?;
+        }
+        assert_eq!(
+            next_value(&handle)?,
+            (state.info.id.clone(), vcp::BRIGHTNESS, brightness(30))
+        );
+        assert_eq!(
+            inner.lock()?.writes,
+            vec![(state.info.id.clone(), vcp::BRIGHTNESS, 30)]
+        );
+
+        // Tray scroll, linked brightness, auto brightness and idle dimming
+        // all use the same brightness state.
+        assert_eq!(
+            crate::tray_scroll::target_monitors(
+                crate::tray_scroll::ScrollTarget::All,
+                &first.monitors,
+                None,
+            ),
+            vec![state.info.id.clone()]
+        );
+
+        // Switching USB monitors off stops enumeration and removes the card.
+        let before_off = enumerations.load(Ordering::SeqCst);
+        handle.send(Command::Configure {
+            auto_detect: true,
+            software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: false,
+        })?;
+        let off = collect_monitors(&handle)?;
+        assert!(off.monitors.is_empty());
+        assert_eq!(enumerations.load(Ordering::SeqCst), before_off);
+        handle.send(Command::SetBrightness {
+            id: state.info.id.clone(),
+            value: 50,
+        })?;
+        let (id, code, error) = next_error(&handle)?;
+        assert_eq!(id, state.info.id);
+        assert_eq!(code, vcp::BRIGHTNESS);
+        assert!(matches!(error, Error::NotFound(_)));
+
+        // Switching it back on enumerates USB again.
+        handle.send(Command::Configure {
+            auto_detect: true,
+            software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
+        })?;
+        let again = collect_monitors(&handle)?;
+        assert_eq!(again.monitors.len(), 1);
+        assert_eq!(enumerations.load(Ordering::SeqCst), before_off + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn feature_switches_configure_the_worker_options() {
+        let mut config = Config::default();
+        features::set_enabled(&mut config, Feature::HdrSdrBrightness, false);
+        features::set_enabled(&mut config, Feature::UsbMonitors, false);
+
+        let options = WorkerOptions::from_config(&config, true);
+
+        assert!(!options.hdr_sdr_brightness);
+        assert!(!options.usb_monitors);
+        assert!(WorkerOptions::default().hdr_sdr_brightness);
+        assert!(WorkerOptions::default().usb_monitors);
+    }
+
+    #[test]
+    fn hdr_switch_off_hides_hdr_state_and_refuses_writes_without_calling_hdr() -> TestResult {
+        let id = MonitorId(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
+        );
+        let monitor = fixture_monitor(
+            &id.0,
+            "MSI PRO MP251",
+            crate::monitors::fake::MSI_MP251_CAPS,
+        )?;
+        let fake = shared_fake(FakeBackend::new(vec![monitor]));
+        let fake_hdr = FakeHdr::with_displays(vec![hdr_display(true, true, Some(3500))]);
+        let mut options = configured_options();
+        options.hdr = Hdr::with_platform(fake_hdr.clone());
+        let handle = Worker::spawn_configured(vec![Box::new(fake)], options);
+
+        let first = refresh_collect(&handle)?;
+        let state = first.monitors.first().ok_or("the screen is missing")?;
+        assert!(state.hdr.enabled);
+        assert_eq!(state.hdr.sdr_level, Some(50));
+
+        handle.send(Command::Configure {
+            auto_detect: true,
+            software_dimming: true,
+            hdr_sdr_brightness: false,
+            usb_monitors: true,
+        })?;
+        let off = collect_monitors(&handle)?;
+        let off_state = off.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(off_state.hdr, HdrState::default());
+
+        handle.send(Command::SetSdrLevel {
+            id: id.clone(),
+            level: 40,
+        })?;
+        assert!(matches!(
+            next_event(&handle)?,
+            Event::HdrError {
+                error: Error::Refused(_),
+                ..
+            }
+        ));
+        assert_eq!(fake_hdr.attempts(), 0);
+        assert!(fake_hdr.writes().is_empty());
+
+        handle.send(Command::GetHdrState { id: id.clone() })?;
+        assert_eq!(
+            next_event(&handle)?,
+            Event::HdrState {
+                id: id.clone(),
+                state: HdrState::default(),
+            }
+        );
+
+        handle.send(Command::Configure {
+            auto_detect: true,
+            software_dimming: true,
+            hdr_sdr_brightness: true,
+            usb_monitors: true,
+        })?;
+        let on = collect_monitors(&handle)?;
+        let on_state = on.monitors.first().ok_or("the screen is missing")?;
+        assert!(on_state.hdr.enabled);
+        assert_eq!(on_state.hdr.sdr_level, Some(50));
         Ok(())
     }
 

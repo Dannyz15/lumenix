@@ -4,6 +4,7 @@
 //! one monitor card, and keeps the rules for colour presets and RGB gains in
 //! one testable place. No I/O happens here.
 
+use crate::monitors::hdr::HdrState;
 use crate::monitors::{MonitorId, VcpCode, VcpValue, inputs, vcp};
 use crate::worker::{Command, MonitorState};
 
@@ -54,6 +55,20 @@ pub struct Card {
     pub note: String,
     /// Whether the card should offer the "Report this monitor" link.
     pub report_problem: bool,
+    /// Windows HDR state and SDR content brightness for this screen.
+    pub hdr: HdrState,
+}
+
+impl Card {
+    /// The SDR brightness slider appears only while Windows HDR is on.
+    pub fn hdr_slider_visible(&self) -> bool {
+        self.hdr.enabled
+    }
+
+    /// The Windows HDR settings link appears when HDR is on but read-only.
+    pub fn hdr_settings_link_visible(&self) -> bool {
+        self.hdr.enabled && !self.hdr.writable
+    }
 }
 
 /// Build a card from the worker's view of a monitor.
@@ -118,6 +133,7 @@ pub fn card(state: &MonitorState) -> Card {
         can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
         note: state.note.clone(),
         report_problem: crate::monitors_page::has_problem(state),
+        hdr: state.hdr,
     }
 }
 
@@ -487,5 +503,37 @@ mod tests {
         assert_eq!(preset_detail(0x08), "9300K");
         assert_eq!(preset_detail(0x0B), "R/G/B");
         assert_eq!(preset_detail(0x0E), "");
+    }
+
+    #[test]
+    fn hdr_slider_shows_only_with_hdr_on_and_link_when_read_only() -> TestResult {
+        let mut state = msi_state()?;
+
+        // No HDR: no slider and no settings link.
+        let plain = card(&state);
+        assert!(!plain.hdr_slider_visible());
+        assert!(!plain.hdr_settings_link_visible());
+
+        // HDR on and writable: slider only.
+        state.hdr = HdrState {
+            supported: true,
+            enabled: true,
+            sdr_level: Some(50),
+            writable: true,
+        };
+        let writable = card(&state);
+        assert!(writable.hdr_slider_visible());
+        assert!(!writable.hdr_settings_link_visible());
+        assert_eq!(writable.hdr.sdr_level, Some(50));
+        assert!(writable.hdr.writable);
+
+        // HDR on but Windows refuses writes: read-only slider plus link.
+        state.hdr.writable = false;
+        let read_only = card(&state);
+        assert!(read_only.hdr_slider_visible());
+        assert!(read_only.hdr_settings_link_visible());
+        assert!(!read_only.hdr.writable);
+        assert_eq!(read_only.hdr.sdr_level, Some(50));
+        Ok(())
     }
 }
