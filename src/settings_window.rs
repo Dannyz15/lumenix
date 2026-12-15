@@ -1,13 +1,19 @@
 //! Helpers for the Settings window.
 //!
 //! The window itself is declared in `ui/settings.slint`. This module keeps the
-//! small, pure decisions about what Settings → General says about updates and
+//! small, pure decisions about what Settings → About says about updates and
 //! how Settings → Auto brightness writes the location date, so they can be
 //! tested without a window or a network.
 
 use crate::schedule::LocalDateTime;
 
-/// The line under the update setting in Settings → General.
+/// The Lumenix version shown on Settings → About.
+///
+/// Cargo sets `CARGO_PKG_VERSION` from `Cargo.toml`, so About always shows the
+/// version that was built.
+pub const ABOUT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The line under the update setting in Settings → About.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSummary {
     /// The text shown on the row.
@@ -186,6 +192,21 @@ mod tests {
             last_check: None,
             now: 1_800_000_000,
         }
+    }
+
+    #[test]
+    fn about_version_matches_cargo_toml() -> Result<(), Box<dyn std::error::Error>> {
+        let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+        let manifest: toml::Value = toml::from_str(&cargo)?;
+        let version = manifest
+            .get("package")
+            .and_then(|package| package.get("version"))
+            .and_then(toml::Value::as_str)
+            .ok_or("Cargo.toml has no package version")?;
+
+        assert_eq!(ABOUT_VERSION, version);
+        assert!(!ABOUT_VERSION.is_empty());
+        Ok(())
     }
 
     #[test]

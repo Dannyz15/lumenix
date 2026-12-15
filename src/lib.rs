@@ -7,6 +7,7 @@ pub mod app;
 pub mod app_watch;
 pub mod arbiter;
 pub mod autostart;
+pub mod changelog;
 pub mod cli;
 pub mod config;
 pub mod controls;

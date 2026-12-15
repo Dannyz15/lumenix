@@ -1,19 +1,83 @@
-// Settings → About: app details, links and the Slint attribution.
+// Settings → About: app details, update check, built-in release notes, links
+// and the Slint attribution.
 
-import { AboutSlint, Palette } from "std-widgets.slint";
+import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
     LinkRow,
     PageHeader,
     SectionHeader,
+    SettingRow,
     SettingsCard,
     SettingsDivider,
+    ThemeButton,
+    ToggleRow,
 } from "components.slint";
+
+// One line of the built-in changelog. Kinds: 0 = version heading,
+// 1 = subsection heading, 2 = bullet, 3 = paragraph.
+export struct ChangelogLineData {
+    kind: int,
+    text: string,
+}
+
+component ChangelogLineView inherits VerticalLayout {
+    in property <int> kind;
+    in property <string> line-text;
+
+    spacing: 0;
+    padding-top: root.kind == 0 ? 6px : 0px;
+
+    if (root.kind == 0) : Text {
+        text: root.line-text;
+        font-size: 14px;
+        font-weight: 600;
+        color: Palette.foreground;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+
+    if (root.kind == 1) : Text {
+        text: root.line-text;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.accent-text;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+
+    if (root.kind == 2) : Text {
+        text: "•  " + root.line-text;
+        font-size: 12px;
+        color: Palette.foreground;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    if (root.kind == 3) : Text {
+        text: root.line-text;
+        font-size: 12px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
 
 export component AboutPage inherits VerticalLayout {
     in property <string> version;
+    in-out property <bool> update-check-automatic;
+    in property <string> update-status;
+    in property <bool> update-error;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    in property <string> update-version;
+    in property <[ChangelogLineData]> changelog-lines: [];
+
     callback open-url(url: string);
+    callback update-check-toggled(checked: bool);
+    callback check-now;
+    callback install-update;
 
     vertical-stretch: 0;
     spacing: 18px;
@@ -52,7 +116,7 @@ export component AboutPage inherits VerticalLayout {
                     text: "Version " + root.version;
                     font-size: 12px;
                     color: Theme.secondary-text;
-                    accessible-role: none;
+                    accessible-role: text;
                 }
 
                 Text {
@@ -61,6 +125,81 @@ export component AboutPage inherits VerticalLayout {
                     color: Theme.secondary-text;
                     wrap: word-wrap;
                     accessible-role: none;
+                }
+            }
+        }
+    }
+
+    SectionHeader { text: "Updates"; }
+
+    SettingsCard {
+        ToggleRow {
+            title: "Check for updates automatically";
+            description: "Look for a new version at startup and every 24 hours.";
+            checked: root.update-check-automatic;
+            toggled(checked) => { root.update-check-toggled(checked); }
+        }
+
+        SettingsDivider { }
+
+        SettingRow {
+            title: "Update status";
+            description: root.update-status;
+            description-error: root.update-error;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+
+                ThemeButton {
+                    text: "Check for updates";
+                    enabled: !root.update-busy;
+                    clicked => { root.check-now(); }
+                }
+
+                if (root.update-available) : ThemeButton {
+                    text: root.update-version == "" ? "Install" : "Install " + root.update-version;
+                    primary: true;
+                    enabled: !root.update-busy;
+                    clicked => { root.install-update(); }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Updates are always checked for a valid Lumenix signature before they are installed.";
+        font-size: 11px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    SectionHeader { text: "What's new"; }
+
+    SettingsCard {
+        changelog-scroll := ScrollView {
+            width: 100%;
+            height: 260px;
+
+            VerticalLayout {
+                width: changelog-scroll.visible-width;
+                height: max(self.preferred-height, changelog-scroll.visible-height);
+                alignment: start;
+                padding: 16px;
+                spacing: 6px;
+
+                if (root.changelog-lines.length == 0) : Text {
+                    text: "No release notes are available.";
+                    font-size: 12px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                for line[index] in root.changelog-lines : ChangelogLineView {
+                    kind: line.kind;
+                    line-text: line.text;
                 }
             }
         }

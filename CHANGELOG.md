@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Updates and release notes together:** the update check and its automatic switch moved to **Settings → About**, which also shows the release notes built into Lumenix under **What's new**.
+
 ## [0.4.0] - 2026-12-16
 
 ### New
