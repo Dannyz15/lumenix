@@ -405,6 +405,10 @@ mod tests {
         FakeMonitor::laptop_panel().info.id
     }
 
+    fn picture_id() -> MonitorId {
+        FakeMonitor::picture_monitor().info.id
+    }
+
     #[test]
     fn the_defaults_are_all_screens_and_five_percent() {
         let config = TrayScrollConfig::default();
@@ -509,11 +513,11 @@ mod tests {
 
         assert_eq!(
             target_monitors(ScrollTarget::All, &monitors, None),
-            vec![msi_id(), laptop_id()]
+            vec![msi_id(), laptop_id(), picture_id()]
         );
         assert_eq!(
             target_monitors(ScrollTarget::All, &monitors, Some(&laptop_id())),
-            vec![msi_id(), laptop_id()]
+            vec![msi_id(), laptop_id(), picture_id()]
         );
     }
 
@@ -534,7 +538,7 @@ mod tests {
 
         assert_eq!(
             target_monitors(ScrollTarget::Taskbar, &monitors, None),
-            vec![msi_id(), laptop_id()]
+            vec![msi_id(), laptop_id(), picture_id()]
         );
     }
 

@@ -39,6 +39,7 @@ pub const BUILTIN_FILES: &[(&str, &str)] = &[
     ("asus.toml", include_str!("../../quirks/asus.toml")),
     ("benq.toml", include_str!("../../quirks/benq.toml")),
     ("aoc.toml", include_str!("../../quirks/aoc.toml")),
+    ("fake.toml", include_str!("../../quirks/fake.toml")),
 ];
 
 /// EDID identification of a monitor: three-letter manufacturer ID and product

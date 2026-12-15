@@ -73,7 +73,7 @@ git clone https://github.com/Dannyz15/lumenix
 cd lumenix
 cargo run                # start in the notification area
 cargo run -- --show      # start with the flyout open
-cargo run -- --fake --show  # try it with two simulated monitors
+cargo run -- --fake --show  # try it with three simulated monitors
 ```
 
 You need [Rust](https://rustup.rs) (stable, MSVC toolchain).
