@@ -82,6 +82,20 @@ impl EdidId {
     }
 }
 
+/// One brand-specific picture control (VCP `0xE0`-`0xFF`) declared by a quirk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorCode {
+    /// Friendly label shown on the card, e.g. `Blue light`.
+    pub label: String,
+    /// Named values for a list control. Empty means a continuous range.
+    pub values: BTreeMap<u16, String>,
+}
+
+/// Whether a VCP code is in the manufacturer-specific range `0xE0`-`0xFF`.
+pub fn is_vendor_code(code: VcpCode) -> bool {
+    (0xE0..=0xFF).contains(&code.0)
+}
+
 /// Why a quirks file could not be read or did not match the schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuirkError(String);
@@ -113,6 +127,8 @@ pub struct Quirk {
     pub add_codes: Vec<VcpCode>,
     /// Friendly names for VCP values: `code -> (value -> label)`.
     pub value_maps: BTreeMap<VcpCode, BTreeMap<u16, String>>,
+    /// Brand-specific picture controls (`0xE0`-`0xFF`) this model offers.
+    pub vendor_codes: BTreeMap<VcpCode, VendorCode>,
     /// Per-code maximum overrides: `code -> max`.
     pub max_overrides: BTreeMap<VcpCode, u16>,
     /// Delay needed between writes, in milliseconds.
@@ -176,6 +192,8 @@ pub struct EffectiveControls {
     pub display_name: Option<String>,
     /// Friendly names for VCP values, when set.
     pub value_maps: BTreeMap<VcpCode, BTreeMap<u16, String>>,
+    /// Brand-specific picture controls (`0xE0`-`0xFF`), when set.
+    pub vendor_codes: BTreeMap<VcpCode, VendorCode>,
     /// Per-code maximum overrides, when set.
     pub max_overrides: BTreeMap<VcpCode, u16>,
     /// Delay needed between writes, in milliseconds, when set.
@@ -219,6 +237,17 @@ impl EffectiveControls {
 pub fn apply(caps: &Capabilities, quirk: &Quirk) -> EffectiveControls {
     let mut capabilities = caps.clone();
 
+    // Vendor codes declared by the quirk add the code when the capabilities
+    // string forgot it, and supply the allowed values for the control's list.
+    for (&code, vendor) in &quirk.vendor_codes {
+        if code == vcp::FACTORY_RESET || !is_vendor_code(code) {
+            continue;
+        }
+        let entry = capabilities.vcp.entry(code).or_default();
+        if entry.is_empty() && !vendor.values.is_empty() {
+            *entry = vendor.values.keys().copied().collect();
+        }
+    }
     for &code in &quirk.add_codes {
         if code != vcp::FACTORY_RESET {
             capabilities.vcp.entry(code).or_default();
@@ -228,10 +257,19 @@ pub fn apply(caps: &Capabilities, quirk: &Quirk) -> EffectiveControls {
         capabilities.vcp.remove(&code);
     }
 
+    let mut value_maps = quirk.value_maps.clone();
+    for (&code, vendor) in &quirk.vendor_codes {
+        let names = value_maps.entry(code).or_default();
+        for (&value, label) in &vendor.values {
+            names.entry(value).or_insert_with(|| label.clone());
+        }
+    }
+
     EffectiveControls {
         capabilities,
         display_name: quirk.display_name.clone(),
-        value_maps: quirk.value_maps.clone(),
+        value_maps,
+        vendor_codes: quirk.vendor_codes.clone(),
         max_overrides: quirk.max_overrides.clone(),
         write_delay_ms: quirk.write_delay_ms,
         software_brightness: quirk.software_brightness,
@@ -417,11 +455,21 @@ struct RawQuirk {
     #[serde(default)]
     value_maps: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
+    vendor_codes: BTreeMap<String, RawVendorCode>,
+    #[serde(default)]
     max_overrides: BTreeMap<String, u16>,
     write_delay_ms: Option<u32>,
     #[serde(default)]
     software_brightness: bool,
     notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVendorCode {
+    label: String,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
 }
 
 impl RawQuirk {
@@ -461,6 +509,7 @@ impl RawQuirk {
             hide_codes: Vec::new(),
             add_codes: Vec::new(),
             value_maps: BTreeMap::new(),
+            vendor_codes: BTreeMap::new(),
             max_overrides: BTreeMap::new(),
             write_delay_ms: self.write_delay_ms,
             software_brightness: self.software_brightness,
@@ -503,6 +552,47 @@ impl RawQuirk {
                 map.insert(value, label.to_owned());
             }
             quirk.value_maps.insert(code, map);
+        }
+
+        for (code_text, raw) in self.vendor_codes {
+            let code = parse_vcp_code(&code_text)
+                .map_err(|error| QuirkError(format!("entry {number}: vendor_codes: {error}")))?;
+            if !is_vendor_code(code) {
+                return Err(QuirkError(format!(
+                    "entry {number}: vendor_codes: code {code} is outside 0xE0-0xFF"
+                )));
+            }
+            let label = raw.label.trim();
+            if label.is_empty() {
+                return Err(QuirkError(format!(
+                    "entry {number}: vendor_codes for {code}: empty label"
+                )));
+            }
+            let mut values = BTreeMap::new();
+            for (value_text, value_label) in raw.values {
+                let value = parse_hex_u16(&value_text).map_err(|error| {
+                    QuirkError(format!("entry {number}: vendor_codes for {code}: {error}"))
+                })?;
+                if value > 255 {
+                    return Err(QuirkError(format!(
+                        "entry {number}: vendor_codes for {code}: value 0x{value:X} is outside 0-255"
+                    )));
+                }
+                let value_label = value_label.trim();
+                if value_label.is_empty() {
+                    return Err(QuirkError(format!(
+                        "entry {number}: vendor_codes for {code}: empty label for value 0x{value:02X}"
+                    )));
+                }
+                values.insert(value, value_label.to_owned());
+            }
+            quirk.vendor_codes.insert(
+                code,
+                VendorCode {
+                    label: label.to_owned(),
+                    values,
+                },
+            );
         }
 
         for (code_text, max) in self.max_overrides {
@@ -698,6 +788,17 @@ software_brightness = true
                     assert!(!label.trim().is_empty(), "{code} has an empty label");
                 }
             }
+            for (code, vendor) in &quirk.vendor_codes {
+                assert!(
+                    is_vendor_code(*code),
+                    "vendor code {code} is outside 0xE0-0xFF"
+                );
+                assert!(!vendor.label.trim().is_empty(), "{code} has an empty label");
+                for (&value, label) in &vendor.values {
+                    assert!(value <= 255, "{code} value 0x{value:X} is outside 0-255");
+                    assert!(!label.trim().is_empty(), "{code} has an empty label");
+                }
+            }
         }
         assert!(models.len() >= 7, "expected the MSI and six brand entries");
 
@@ -858,6 +959,72 @@ notes = "Needs a pause between writes."
             Some("Needs a pause between writes.")
         );
         Ok(())
+    }
+
+    #[test]
+    fn vendor_codes_parse_add_codes_and_values() -> TestResult {
+        let quirk = parse(
+            r#"
+[[quirks]]
+model = "Vendor Monitor"
+
+[quirks.vendor_codes."0xE3"]
+label = "Blue light"
+values = { 0 = "Off", 1 = "Low", 2 = "High" }
+
+[quirks.vendor_codes."0xE4"]
+label = "Overdrive"
+"#,
+        )?
+        .into_iter()
+        .next()
+        .ok_or("quirk should parse")?;
+
+        assert_eq!(
+            quirk.vendor_codes.get(&VcpCode(0xE3)),
+            Some(&VendorCode {
+                label: "Blue light".into(),
+                values: BTreeMap::from([
+                    (0, "Off".to_owned()),
+                    (1, "Low".to_owned()),
+                    (2, "High".to_owned()),
+                ]),
+            })
+        );
+        assert_eq!(
+            quirk.vendor_codes.get(&VcpCode(0xE4)),
+            Some(&VendorCode {
+                label: "Overdrive".into(),
+                values: BTreeMap::new(),
+            })
+        );
+
+        let effective = apply(&Capabilities::default(), &quirk);
+        assert!(effective.supports(VcpCode(0xE3)));
+        assert!(effective.supports(VcpCode(0xE4)));
+        assert_eq!(
+            effective.allowed_values(VcpCode(0xE3)),
+            Some(&[0u16, 1, 2][..])
+        );
+        assert_eq!(effective.allowed_values(VcpCode(0xE4)), None);
+        assert_eq!(effective.value_name(VcpCode(0xE3), 1), Some("Low"));
+        Ok(())
+    }
+
+    #[test]
+    fn vendor_codes_reject_bad_codes_labels_and_values() {
+        for bad in [
+            "[[quirks]]\nmodel = \"X\"\n[quirks.vendor_codes.\"0xDC\"]\nlabel = \"Nope\"\n",
+            "[[quirks]]\nmodel = \"X\"\n[quirks.vendor_codes.\"0xE3\"]\nlabel = \"  \"\n",
+            "[[quirks]]\nmodel = \"X\"\n[quirks.vendor_codes.\"0xE3\"]\nlabel = \"X\"\nvalues = { 0 = \"  \" }\n",
+            "[[quirks]]\nmodel = \"X\"\n[quirks.vendor_codes.\"0xE3\"]\nlabel = \"X\"\nvalues = { \"0x100\" = \"Too high\" }\n",
+            "[[quirks]]\nmodel = \"X\"\n[quirks.vendor_codes.\"0xE3\"]\nlabel = \"X\"\nunknown = true\n",
+        ] {
+            assert!(
+                parse_file(bad).is_err(),
+                "bad vendor code quirk should be rejected: {bad}"
+            );
+        }
     }
 
     #[test]

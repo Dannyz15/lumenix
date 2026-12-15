@@ -378,6 +378,10 @@ pub struct MonitorValues {
     pub green: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blue: Option<u16>,
+    /// Picture controls saved with colour settings, keyed by VCP code text
+    /// such as `"0xDC"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub picture_controls: BTreeMap<String, u16>,
 }
 
 /// Path of the settings file, e.g. `%APPDATA%\Lumenix\config.toml`.
@@ -585,6 +589,10 @@ mod tests {
                     red: Some(40),
                     green: Some(41),
                     blue: Some(42),
+                    picture_controls: BTreeMap::from([
+                        ("0x72".to_owned(), 2),
+                        ("0xDC".to_owned(), 0x05),
+                    ]),
                 },
             )]),
         });
@@ -642,6 +650,39 @@ contrast = 80
                 ..MonitorValues::default()
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn config_from_before_picture_controls_still_loads_profiles() -> TestResult {
+        let dir = TempDir::new("old-profile-pictures")?;
+        let path = dir.config_path();
+        fs::write(
+            &path,
+            r#"
+version = 1
+
+[[profiles]]
+name = "Evening"
+include_colour = true
+
+[profiles.monitors.'DISPLAY\CND60D2\TEST']
+brightness = 30
+contrast = 70
+preset = 5
+"#,
+        )?;
+
+        let config = load_from(&path);
+        let profile = config.profiles.first().ok_or("profile missing")?;
+        assert!(profile.include_colour);
+        let values = profile
+            .monitors
+            .get(&monitor_id().0)
+            .ok_or("profile monitor missing")?;
+        assert_eq!(values.brightness, Some(30));
+        assert_eq!(values.contrast, Some(70));
+        assert!(values.picture_controls.is_empty());
         Ok(())
     }
 
@@ -1285,6 +1326,7 @@ future_value = 99
                 red: Some(40),
                 green: Some(50),
                 blue: Some(60),
+                picture_controls: BTreeMap::new(),
             })
         );
     }
@@ -1506,7 +1548,7 @@ autostart = true
         assert!(text.contains("[probe.CND60D2]"));
         assert!(text.contains("working"));
         assert!(text.contains("probed_at = 1700000000"));
-        assert!(text.contains("version = 2"));
+        assert!(text.contains(&format!("version = {PROBE_VERSION}")));
         assert_eq!(load_from(&path), config);
         assert!(load_from(&path).cached_probe("CND60D2").is_some());
         Ok(())

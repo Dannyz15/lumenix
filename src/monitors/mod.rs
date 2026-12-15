@@ -15,6 +15,7 @@ pub mod probe;
 pub mod quirks;
 pub mod software_dim;
 pub mod usb_hid;
+pub mod vendor;
 pub mod wmi;
 
 use std::fmt;
@@ -92,6 +93,8 @@ pub mod vcp {
     pub const GREEN_GAIN: VcpCode = VcpCode(0x18);
     pub const BLUE_GAIN: VcpCode = VcpCode(0x1A);
     pub const INPUT_SOURCE: VcpCode = VcpCode(0x60);
+    pub const GAMMA: VcpCode = VcpCode(0x72);
+    pub const SHARPNESS: VcpCode = VcpCode(0x87);
     pub const POWER_MODE: VcpCode = VcpCode(0xD6);
     pub const DISPLAY_MODE: VcpCode = VcpCode(0xDC);
 

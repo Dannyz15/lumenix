@@ -2,9 +2,10 @@
 //!
 //! A profile stores the values the worker last reported for each monitor,
 //! keyed by [`MonitorId`] text. Applying a profile only writes values that are
-//! safe and supported: brightness through [`Command::SetBrightness`], and
-//! contrast, colour preset and RGB gains only when the monitor lists them in
-//! its capabilities. A monitor that is not connected now is skipped.
+//! safe and supported: brightness through [`Command::SetBrightness`], contrast,
+//! colour preset, RGB gains and present picture controls only when the monitor
+//! lists them in its capabilities, with picture controls applied after colour
+//! settings. A monitor that is not connected now is skipped.
 //!
 //! This module is logic and storage only. The flyout and tray UI that saves and
 //! applies profiles lives in [`crate::app`] and [`crate::tray`].
@@ -15,6 +16,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::MonitorValues;
+use crate::monitors::vendor::{self, PictureControl};
 use crate::monitors::{MonitorId, VcpCode, VcpValue, vcp};
 use crate::worker::{Command, MonitorState};
 
@@ -70,9 +72,9 @@ impl std::error::Error for NameError {}
 
 /// Build a profile from the worker's current monitor states.
 ///
-/// Brightness is always saved when the monitor reports it. Colour values are
-/// saved only when `include_colour` is set; values the monitor didn't report
-/// stay `None`.
+/// Brightness is always saved when the monitor reports it. Colour values and
+/// the monitor's present picture controls are saved only when `include_colour`
+/// is set; values the monitor didn't report stay `None`.
 pub fn capture(
     name: impl Into<String>,
     include_colour: bool,
@@ -91,6 +93,11 @@ pub fn capture(
                 values.red = current(&state.values, vcp::RED_GAIN);
                 values.green = current(&state.values, vcp::GREEN_GAIN);
                 values.blue = current(&state.values, vcp::BLUE_GAIN);
+                for control in present_picture_controls(state) {
+                    values
+                        .picture_controls
+                        .insert(control.code.to_string(), control.current);
+                }
             }
             (state.info.id.0.clone(), values)
         })
@@ -102,6 +109,23 @@ pub fn capture(
     }
 }
 
+/// The picture controls a monitor state currently offers.
+fn present_picture_controls(state: &MonitorState) -> Vec<PictureControl> {
+    if !state.picture_controls.is_empty() {
+        return state.picture_controls.clone();
+    }
+    let Some(caps) = state.caps.as_ref() else {
+        return Vec::new();
+    };
+    vendor::controls_from_parts(
+        caps,
+        state.quirk.as_ref(),
+        &state.value_maps,
+        state.probe.as_ref(),
+        &state.values,
+    )
+}
+
 fn current(values: &BTreeMap<VcpCode, VcpValue>, code: VcpCode) -> Option<u16> {
     values.get(&code).map(|value| value.current)
 }
@@ -110,9 +134,11 @@ fn current(values: &BTreeMap<VcpCode, VcpValue>, code: VcpCode) -> Option<u16> {
 ///
 /// Monitors saved in the profile that are not connected are skipped, as are
 /// connected monitors that the profile doesn't contain. Brightness is written
-/// first, then the colour settings in the order preset, contrast and RGB gains.
-/// Gains are only written when the saved preset is User ([`vcp::PRESET_USER_1`]),
-/// because they have no effect in another preset.
+/// first, then the colour settings in the order preset, contrast and RGB gains,
+/// and finally the present picture controls. Gains are only written when the
+/// saved preset is User ([`vcp::PRESET_USER_1`]), because they have no effect
+/// in another preset. Picture list controls only accept listed values and
+/// continuous controls are clamped to their maximum.
 pub fn commands(profile: &Profile, monitors: &[MonitorState]) -> Vec<Command> {
     let mut commands = Vec::new();
 
@@ -154,6 +180,25 @@ pub fn commands(profile: &Profile, monitors: &[MonitorState]) -> Vec<Command> {
                     push_vcp(&mut commands, state, &id, code, value);
                 }
             }
+        }
+
+        // Picture controls are applied after the colour settings.
+        let controls = present_picture_controls(state);
+        for (code_text, value) in &saved.picture_controls {
+            let Some(code) = vendor::parse_code_key(code_text) else {
+                continue;
+            };
+            let Some(control) = controls.iter().find(|control| control.code == code) else {
+                continue;
+            };
+            let Ok(value) = vendor::checked_write(control, *value) else {
+                continue;
+            };
+            commands.push(Command::SetVcp {
+                id: id.clone(),
+                code,
+                value,
+            });
         }
     }
 
@@ -330,6 +375,7 @@ mod tests {
     use std::error::Error as StdError;
 
     use super::*;
+    use crate::monitors::vendor::{PictureControl, PictureKind, PictureValue};
     use crate::monitors::{
         caps::{self, Capabilities},
         fake::{FakeMonitor, MSI_MP251_CAPS},
@@ -370,6 +416,7 @@ mod tests {
                 (vcp::BLUE_GAIN, value(50, 100)),
             ]),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: crate::monitors::connection::ConnectionInfo::direct(),
             quirk: None,
@@ -387,6 +434,7 @@ mod tests {
             caps: None,
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: crate::monitors::connection::ConnectionInfo::direct(),
             quirk: None,
@@ -456,6 +504,7 @@ mod tests {
                 red: Some(50),
                 green: Some(50),
                 blue: Some(50),
+                ..MonitorValues::default()
             }
         );
 
@@ -496,6 +545,157 @@ mod tests {
         Ok(())
     }
 
+    fn picture_state() -> MonitorState {
+        let mut state = msi_state();
+        let mut caps = msi_caps();
+        for code in [vcp::DISPLAY_MODE, vcp::SHARPNESS, vcp::GAMMA] {
+            caps.vcp.insert(code, Vec::new());
+        }
+        caps.vcp.insert(vcp::DISPLAY_MODE, vec![0x01, 0x03, 0x05]);
+        state.caps = Some(caps);
+        state.values.insert(vcp::DISPLAY_MODE, value(0x05, 0x0F));
+        state.values.insert(vcp::SHARPNESS, value(60, 100));
+        state.values.insert(vcp::GAMMA, value(2, 5));
+        state.picture_controls = vec![
+            PictureControl {
+                code: vcp::DISPLAY_MODE,
+                label: "Display mode".into(),
+                kind: PictureKind::List(vec![
+                    PictureValue {
+                        value: 0x01,
+                        label: "Productivity".into(),
+                    },
+                    PictureValue {
+                        value: 0x03,
+                        label: "Movie".into(),
+                    },
+                    PictureValue {
+                        value: 0x05,
+                        label: "Games".into(),
+                    },
+                ]),
+                current: 0x05,
+            },
+            PictureControl {
+                code: vcp::SHARPNESS,
+                label: "Sharpness".into(),
+                kind: PictureKind::Range { min: 0, max: 100 },
+                current: 60,
+            },
+            PictureControl {
+                code: vcp::GAMMA,
+                label: "Gamma".into(),
+                kind: PictureKind::Range { min: 0, max: 5 },
+                current: 2,
+            },
+        ];
+        state
+    }
+
+    #[test]
+    fn capture_with_colour_saves_present_picture_controls() -> TestResult {
+        let state = picture_state();
+        let profile = capture("Pictures", true, std::slice::from_ref(&state));
+
+        let values = profile
+            .monitors
+            .get(&msi_id().0)
+            .ok_or("the MSI values are missing")?;
+        assert_eq!(
+            values.picture_controls,
+            BTreeMap::from([
+                ("0x72".to_owned(), 2),
+                ("0x87".to_owned(), 60),
+                ("0xDC".to_owned(), 0x05),
+            ])
+        );
+
+        let without_colour = capture("Brightness only", false, &[state]);
+        let values = without_colour
+            .monitors
+            .get(&msi_id().0)
+            .ok_or("the MSI values are missing")?;
+        assert!(values.picture_controls.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn commands_apply_picture_controls_after_colour_and_check_values() -> TestResult {
+        let state = picture_state();
+        let profile = profile(
+            "Picture profile",
+            true,
+            MonitorValues {
+                brightness: Some(40),
+                contrast: Some(60),
+                preset: Some(0x05),
+                picture_controls: BTreeMap::from([
+                    ("0x72".to_owned(), 9),
+                    ("0x87".to_owned(), 500),
+                    ("0xDC".to_owned(), 0x03),
+                    ("0xE3".to_owned(), 1),
+                ]),
+                ..MonitorValues::default()
+            },
+        );
+        let id = msi_id();
+
+        assert_eq!(
+            commands(&profile, &[state]),
+            vec![
+                Command::SetBrightness {
+                    id: id.clone(),
+                    value: 40,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::COLOR_PRESET,
+                    value: 0x05,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::CONTRAST,
+                    value: 60,
+                },
+                // Gamma is clamped to its max 5.
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::GAMMA,
+                    value: 5,
+                },
+                // Sharpness is clamped to its max 100.
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::SHARPNESS,
+                    value: 100,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::DISPLAY_MODE,
+                    value: 0x03,
+                },
+                // 0xE3 is not present on this monitor, so it is skipped.
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn commands_refuse_unlisted_picture_list_values() -> TestResult {
+        let state = picture_state();
+        let profile = profile(
+            "Unlisted",
+            true,
+            MonitorValues {
+                picture_controls: BTreeMap::from([("0xDC".to_owned(), 0x02)]),
+                ..MonitorValues::default()
+            },
+        );
+
+        assert!(commands(&profile, &[state]).is_empty());
+        Ok(())
+    }
+
     #[test]
     fn commands_write_brightness_then_preset_contrast_and_gains() -> TestResult {
         let profile = profile(
@@ -508,6 +708,7 @@ mod tests {
                 red: Some(10),
                 green: Some(20),
                 blue: Some(30),
+                ..MonitorValues::default()
             },
         );
         let id = msi_id();
@@ -623,6 +824,7 @@ mod tests {
                     red: Some(10),
                     green: Some(20),
                     blue: Some(30),
+                    ..MonitorValues::default()
                 },
             )]),
         };
@@ -735,6 +937,7 @@ mod tests {
                 red: Some(500),
                 green: Some(500),
                 blue: Some(500),
+                ..MonitorValues::default()
             },
         );
         let id = msi_id();
@@ -821,6 +1024,7 @@ mod tests {
                 red: Some(10),
                 green: Some(20),
                 blue: Some(30),
+                ..MonitorValues::default()
             },
         );
 

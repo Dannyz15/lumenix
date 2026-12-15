@@ -13,6 +13,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **Monitor quirks:** a built-in database of per-model fixes and friendly names is compiled into Lumenix, and your own entries in `%APPDATA%\Lumenix\quirks.toml` override them. The monitor cards use it to hide, add and rename controls.
 - **Software dimming:** screens that can't change brightness themselves are dimmed with the display's gamma ramp first, with a dark click-through overlay when Windows refuses the ramp. The screen never dims below 20 % so it stays readable, and the original gamma ramp is always put back when Lumenix exits, the feature is turned off or a previous run crashed. A screen without DDC/CI gets a tip to turn it on in its menu.
 - **Monitors page and monitor reports:** **Settings → Monitors** shows each screen's connection, backend, working controls and quirks entry, with **Probe again** and a **Report my monitor** preview. **Copy** copies the report and **Open GitHub issue** pre-fills a GitHub issue; serial numbers are stripped and Lumenix never uploads anything. Cards with a problem also show a **Report this monitor** link.
+- **Picture controls:** monitors that offer display mode, sharpness, gamma or brand-specific picture codes from a quirk are detected, named and saved with colour settings in profiles. Writes only use values the monitor lists and never send factory reset.
 
 ### Improved
 

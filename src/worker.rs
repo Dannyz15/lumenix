@@ -27,6 +27,7 @@ use crate::monitors::{
     quirks::{self, EdidId, Quirk, QuirkDb},
     software_dim::SoftwareDimBackend,
     vcp,
+    vendor::{self, PictureControl},
 };
 
 /// Tip shown on a screen that has no DDC/CI control at all.
@@ -113,6 +114,9 @@ pub struct MonitorState {
     pub values: BTreeMap<VcpCode, VcpValue>,
     /// Friendly names for VCP values from the monitor's quirk.
     pub value_maps: BTreeMap<VcpCode, BTreeMap<u16, String>>,
+    /// Picture controls the monitor lists and the probe confirmed, with their
+    /// current values. Empty when the monitor offers none.
+    pub picture_controls: Vec<PictureControl>,
     /// Short card note: a connection limitation or the DDC/CI tip.
     pub note: String,
     /// How Windows says the monitor is connected.
@@ -271,6 +275,9 @@ pub struct Worker {
     /// Monitors that didn't answer DDC/CI on the last refresh. Each refresh
     /// re-checks them with a single brightness read and never caches them.
     silent: HashSet<MonitorId>,
+    /// Picture controls from the last refresh, so writes can be checked
+    /// against the monitor's lists and maxima before reaching the backend.
+    picture_controls: BTreeMap<MonitorId, Vec<PictureControl>>,
     options: WorkerOptions,
     /// Writes the UI asked for that haven't reached a monitor yet.
     queue: WriteQueue,
@@ -320,6 +327,7 @@ impl Worker {
             software: BTreeMap::new(),
             software_brightness: BTreeMap::new(),
             silent: HashSet::new(),
+            picture_controls: BTreeMap::new(),
             options,
             queue: WriteQueue::new(write_interval),
             events,
@@ -382,13 +390,27 @@ impl Worker {
                 let result = self.with_vcp_backend(&id, code, |backend| backend.get_vcp(&id, code));
                 self.report(id, code, result);
             }
-            Command::SetVcp { id, code, value } => self.queue.push(
-                (id, code),
-                PendingWrite {
-                    kind: WriteKind::Vcp,
-                    value,
-                },
-            ),
+            Command::SetVcp { id, code, value } => {
+                let value = if vendor::is_picture_code(code) {
+                    match self.check_picture_write(&id, code, value) {
+                        None => value,
+                        Some(Ok(value)) => value,
+                        Some(Err(error)) => {
+                            self.report(id, code, Err(error));
+                            return;
+                        }
+                    }
+                } else {
+                    value
+                };
+                self.queue.push(
+                    (id, code),
+                    PendingWrite {
+                        kind: WriteKind::Vcp,
+                        value,
+                    },
+                );
+            }
             Command::SetBrightness { id, value } => self.queue.push(
                 (id, vcp::BRIGHTNESS),
                 PendingWrite {
@@ -483,8 +505,30 @@ impl Worker {
         }
         self.software_brightness.retain(|id, _| listed.contains(id));
         self.silent.retain(|id| listed.contains(id));
+        self.picture_controls = monitors
+            .iter()
+            .map(|state| (state.info.id.clone(), state.picture_controls.clone()))
+            .collect();
 
         self.emit(Event::Monitors(monitors));
+    }
+
+    /// Check a picture write against the monitor's last reported controls.
+    ///
+    /// `None` leaves the write for the normal backend path (not a picture code,
+    /// or no monitor list yet). `Some(Err(_))` means the monitor doesn't offer
+    /// that control or the value is not allowed.
+    fn check_picture_write(
+        &self,
+        id: &MonitorId,
+        code: VcpCode,
+        value: u16,
+    ) -> Option<Result<u16>> {
+        let controls = self.picture_controls.get(id)?;
+        Some(match controls.iter().find(|control| control.code == code) {
+            Some(control) => vendor::checked_write(control, value),
+            None => Err(Error::Unsupported(code)),
+        })
     }
 
     /// Read a monitor's brightness from its base backend.
@@ -554,7 +598,7 @@ impl Worker {
 
         let base_controls = parsed_caps.clone().unwrap_or_default();
         let no_quirk = Quirk::default();
-        let effective = quirks::apply(&base_controls, quirk.as_ref().unwrap_or(&no_quirk));
+        let mut effective = quirks::apply(&base_controls, quirk.as_ref().unwrap_or(&no_quirk));
         let value_maps = effective.value_maps.clone();
         let max_overrides = effective.max_overrides.clone();
         let software_brightness_quirk = effective.software_brightness;
@@ -591,6 +635,7 @@ impl Worker {
                 caps: None,
                 values: BTreeMap::new(),
                 value_maps: BTreeMap::new(),
+                picture_controls: Vec::new(),
                 note: card_note(&connection, no_caps_answer),
                 connection,
                 quirk,
@@ -603,7 +648,7 @@ impl Worker {
         self.silent.remove(&id);
         self.owners.insert(id.clone(), Owner::Base(base_index));
 
-        let mut controls = effective.capabilities;
+        let mut controls = effective.capabilities.clone();
         let mut probe_result = cached_probe.clone();
         if self.options.auto_detect {
             let key = probe_key;
@@ -649,6 +694,7 @@ impl Worker {
             }
             probe_result = Some(result);
         }
+        effective.capabilities = controls.clone();
 
         // A software_brightness quirk sends only brightness through software;
         // the rest of the card stays on the monitor's DDC/CI controls.
@@ -676,10 +722,18 @@ impl Worker {
                     value
                 })
         };
+        let picture_codes = vendor::candidate_codes(&effective, probe_result.as_ref());
         let values = {
             let backend = self.backends.get_mut(base_index)?;
-            read_card_values(backend.as_mut(), &id, &controls, &max_overrides)
+            read_card_values(
+                backend.as_mut(),
+                &id,
+                &controls,
+                &max_overrides,
+                &picture_codes,
+            )
         };
+        let picture_controls = vendor::picture_controls(&effective, probe_result.as_ref(), &values);
         let caps = (!controls.vcp.is_empty()).then_some(controls);
 
         Some(MonitorState {
@@ -689,6 +743,7 @@ impl Worker {
             caps,
             values,
             value_maps,
+            picture_controls,
             note: card_note(&connection, no_caps_answer),
             connection,
             quirk,
@@ -739,6 +794,7 @@ impl Worker {
             caps: None,
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: card_note(connection, no_caps_answer),
             connection: connection.clone(),
             quirk,
@@ -985,18 +1041,21 @@ fn read_card_values(
     id: &MonitorId,
     caps: &Capabilities,
     max_overrides: &BTreeMap<VcpCode, u16>,
+    picture_codes: &[VcpCode],
 ) -> BTreeMap<VcpCode, VcpValue> {
     CARD_CODES
         .iter()
-        .filter(|code| caps.supports(**code))
+        .copied()
+        .chain(picture_codes.iter().copied())
+        .filter(|code| caps.supports(*code))
         .filter_map(|code| {
-            call_with_retry(backend, |b| b.get_vcp(id, *code))
+            call_with_retry(backend, |b| b.get_vcp(id, code))
                 .ok()
                 .map(|mut value| {
-                    if let Some(&max) = max_overrides.get(code) {
+                    if let Some(&max) = max_overrides.get(&code) {
                         value.max = max;
                     }
-                    (*code, value)
+                    (code, value)
                 })
         })
         .collect()
@@ -1297,6 +1356,7 @@ mod tests {
             caps: Some(msi_caps()),
             values: msi_values(),
             value_maps: msi_value_maps(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: ConnectionInfo::direct(),
             quirk: quirks::lookup(Some(EdidId::new("CND", 0x60D2)), "MSI PRO MP251").cloned(),
@@ -1314,6 +1374,7 @@ mod tests {
             caps: None,
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
+            picture_controls: Vec::new(),
             note: String::new(),
             connection: ConnectionInfo::direct(),
             quirk: None,
@@ -2794,6 +2855,152 @@ software_brightness = true
         Ok(())
     }
 
+    #[test]
+    fn picture_controls_are_loaded_probed_and_checked_before_writing() -> TestResult {
+        let caps_text = "type(LCD)model(PIC)vcp(10 12 DC(01 05) 87 72)";
+        let id = MonitorId(r"DISPLAY\TST0107\TEST".into());
+        let mut monitor = fixture_monitor(&id.0, "Picture Monitor", caps_text)?;
+        monitor.values.insert(
+            vcp::DISPLAY_MODE,
+            VcpValue {
+                current: 0x05,
+                max: 0x0F,
+            },
+        );
+        monitor.values.insert(
+            vcp::SHARPNESS,
+            VcpValue {
+                current: 60,
+                max: 100,
+            },
+        );
+        monitor
+            .values
+            .insert(vcp::GAMMA, VcpValue { current: 2, max: 5 });
+        monitor
+            .values
+            .insert(VcpCode(0xE3), VcpValue { current: 1, max: 2 });
+        let fake = shared_fake(FakeBackend::new(vec![monitor]));
+        let mut options = configured_options();
+        options.quirk_db = QuirkDb::new(crate::monitors::quirks::parse_file(
+            r#"
+[[quirks]]
+model = "Picture Monitor"
+
+[quirks.vendor_codes."0xE3"]
+label = "Blue light"
+values = { 0 = "Off", 1 = "Low", 2 = "High" }
+"#,
+        )?);
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], options);
+
+        let outcome = refresh_collect(&handle)?;
+        let state = outcome
+            .monitors
+            .first()
+            .ok_or("the picture monitor is missing")?;
+        assert_eq!(
+            state
+                .picture_controls
+                .iter()
+                .map(|control| control.code)
+                .collect::<Vec<_>>(),
+            [vcp::DISPLAY_MODE, vcp::SHARPNESS, vcp::GAMMA, VcpCode(0xE3),]
+        );
+        assert_eq!(
+            state
+                .picture_controls
+                .iter()
+                .map(|control| control.current)
+                .collect::<Vec<_>>(),
+            [0x05, 60, 2, 1]
+        );
+        assert_eq!(state.picture_controls[3].label, "Blue light");
+        let writes = fake.lock()?.writes.clone();
+        assert!(
+            writes.iter().all(|(_, code, _)| *code != vcp::DISPLAY_MODE
+                && *code != VcpCode(0xE3)
+                && *code != vcp::FACTORY_RESET),
+            "display mode and vendor picture codes must not be test-written"
+        );
+        assert!(
+            writes
+                .iter()
+                .any(|(_, code, value)| *code == vcp::SHARPNESS && *value == 60),
+            "sharpness should be test-written with its current value"
+        );
+        assert!(
+            writes
+                .iter()
+                .any(|(_, code, value)| *code == vcp::GAMMA && *value == 2),
+            "gamma should be test-written with its current value"
+        );
+
+        // An unlisted list value is refused without reaching the monitor.
+        fake.lock()?.writes.clear();
+        handle.send(Command::SetVcp {
+            id: id.clone(),
+            code: vcp::DISPLAY_MODE,
+            value: 0x03,
+        })?;
+        assert_eq!(
+            next_error(&handle)?,
+            (
+                id.clone(),
+                vcp::DISPLAY_MODE,
+                Error::NotAllowed {
+                    code: vcp::DISPLAY_MODE,
+                    value: 0x03,
+                }
+            )
+        );
+        assert!(fake.lock()?.writes.is_empty());
+
+        // A listed value is written; continuous values are clamped to max.
+        handle.send(Command::SetVcp {
+            id: id.clone(),
+            code: vcp::DISPLAY_MODE,
+            value: 0x01,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (
+                id.clone(),
+                vcp::DISPLAY_MODE,
+                VcpValue {
+                    current: 0x01,
+                    max: 0x0F,
+                }
+            )
+        );
+        handle.send(Command::SetVcp {
+            id: id.clone(),
+            code: vcp::SHARPNESS,
+            value: 500,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (
+                id.clone(),
+                vcp::SHARPNESS,
+                VcpValue {
+                    current: 100,
+                    max: 100,
+                }
+            )
+        );
+        handle.send(Command::SetVcp {
+            id: id.clone(),
+            code: VcpCode(0xE3),
+            value: 2,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (id, VcpCode(0xE3), VcpValue { current: 2, max: 2 })
+        );
+        Ok(())
+    }
+
     fn hdr_display(supported: bool, enabled: bool, white_level: Option<u32>) -> DisplayHdr {
         DisplayHdr {
             monitor_path:
@@ -2900,6 +3107,28 @@ software_brightness = true
             }
         ));
         assert_eq!(fake_hdr.writes().len(), writes_before);
+        Ok(())
+    }
+
+    #[test]
+    fn msi_card_has_no_picture_controls_and_probe_writes_nothing_new() -> TestResult {
+        let fake = shared_fake(FakeBackend::new(vec![FakeMonitor::msi_mp251()]));
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], configured_options());
+        let outcome = refresh_collect(&handle)?;
+        let state = outcome
+            .monitors
+            .first()
+            .ok_or("the MSI monitor is missing")?;
+        assert_eq!(state.info.id, msi_id());
+        assert!(state.picture_controls.is_empty());
+        assert_eq!(fake.lock()?.writes.len(), 3);
+        assert!(
+            fake.lock()?
+                .writes
+                .iter()
+                .all(|(_, code, _)| !crate::monitors::vendor::is_picture_code(*code)),
+            "the MSI caps list no picture controls, so none should be written"
+        );
         Ok(())
     }
 
