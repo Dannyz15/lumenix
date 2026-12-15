@@ -9,7 +9,9 @@
 //! - coalesces rapid slider updates: for each `(monitor, code)` only the newest
 //!   value is written, and at most one write every [`DEFAULT_WRITE_INTERVAL`],
 //! - retries once when a monitor doesn't answer (common with DDC/CI),
-//! - reports every value it reads back, and every error, to the UI.
+//! - reports every value it reads back, and every error, to the UI,
+//! - forwards brightness changes made outside Lumenix (such as Windows' own
+//!   slider) without writing them back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, TryRecvError};
@@ -19,7 +21,8 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::features::{self, Feature};
 use crate::monitors::{
-    Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
+    Backend, BackendKind, BrightnessChange, Error, MonitorId, MonitorInfo, Result, VcpCode,
+    VcpValue,
     caps::{self, Capabilities},
     connection::{self, Connection, ConnectionInfo},
     hdr::{Hdr, HdrState},
@@ -42,6 +45,10 @@ pub const USB_NOTE: &str = "USB monitor";
 /// moving slider smooth, while the newest value is always the one written.
 pub const DEFAULT_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 
+/// How often the worker checks backends for brightness changes made outside
+/// Lumenix while one of them is listening for them.
+const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
 /// A request from the UI to the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -57,6 +64,8 @@ pub enum Command {
     },
     /// Set the brightness (also on backends without VCP, such as laptop panels).
     SetBrightness { id: MonitorId, value: u16 },
+    /// Read every screen's brightness again, e.g. when the flyout opens.
+    RefreshBrightness,
     /// Probe one monitor again, always talking to it, and refresh its card.
     Probe { id: MonitorId },
     /// Read the HDR state of one monitor (on the worker thread).
@@ -85,6 +94,10 @@ pub enum Event {
         code: VcpCode,
         value: VcpValue,
     },
+    /// A brightness the screen changed outside Lumenix, for example from
+    /// Windows Quick Settings or the laptop's brightness keys. The UI updates
+    /// the card and remembered value without writing anything back.
+    ExternalBrightness { id: MonitorId, value: VcpValue },
     /// A command failed.
     Error {
         id: MonitorId,
@@ -292,6 +305,9 @@ pub struct Worker {
     /// Picture controls from the last refresh, so writes can be checked
     /// against the monitor's lists and maxima before reaching the backend.
     picture_controls: BTreeMap<MonitorId, Vec<PictureControl>>,
+    /// Brightness last known for each monitor. It filters echoes of Lumenix's
+    /// own writes out of external brightness events.
+    brightness: BTreeMap<MonitorId, VcpValue>,
     options: WorkerOptions,
     /// Writes the UI asked for that haven't reached a monitor yet.
     queue: WriteQueue,
@@ -342,6 +358,7 @@ impl Worker {
             software_brightness: BTreeMap::new(),
             silent: HashSet::new(),
             picture_controls: BTreeMap::new(),
+            brightness: BTreeMap::new(),
             options,
             queue: WriteQueue::new(write_interval),
             events,
@@ -362,9 +379,10 @@ impl Worker {
     fn run(mut self, commands: &Receiver<Command>) {
         while self.running {
             self.write_due();
+            self.poll_external_brightness();
             match self.wait_for_command(commands) {
                 Wakeup::Command(command) => self.handle(command),
-                Wakeup::WriteDue => {}
+                Wakeup::WriteDue | Wakeup::ExternalPoll => {}
                 Wakeup::Disconnected => self.running = false,
             }
             // A slider can queue many updates while the worker is busy. Take
@@ -380,17 +398,40 @@ impl Worker {
         self.write_all();
     }
 
-    /// Sleep until a command arrives or a queued write is due.
+    /// Sleep until a command arrives, a queued write is due or a backend may
+    /// have an external brightness change.
     fn wait_for_command(&self, commands: &Receiver<Command>) -> Wakeup {
-        let Some(deadline) = self.queue.next_deadline() else {
+        let now = Instant::now();
+        let poll_deadline = self
+            .backends
+            .iter()
+            .any(|backend| backend.watches_brightness())
+            .then(|| now + EXTERNAL_POLL_INTERVAL);
+        let deadline = match (self.queue.next_deadline(), poll_deadline) {
+            (Some(write), Some(poll)) => Some(write.min(poll)),
+            (Some(write), None) => Some(write),
+            (None, Some(poll)) => Some(poll),
+            (None, None) => None,
+        };
+        let Some(deadline) = deadline else {
             return match commands.recv() {
                 Ok(command) => Wakeup::Command(command),
                 Err(_) => Wakeup::Disconnected,
             };
         };
-        match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match commands.recv_timeout(deadline.saturating_duration_since(now)) {
             Ok(command) => Wakeup::Command(command),
-            Err(RecvTimeoutError::Timeout) => Wakeup::WriteDue,
+            Err(RecvTimeoutError::Timeout) => {
+                if self
+                    .queue
+                    .next_deadline()
+                    .is_some_and(|due| due <= Instant::now())
+                {
+                    Wakeup::WriteDue
+                } else {
+                    Wakeup::ExternalPoll
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => Wakeup::Disconnected,
         }
     }
@@ -432,6 +473,7 @@ impl Worker {
                     value,
                 },
             ),
+            Command::RefreshBrightness => self.refresh_brightness(),
             Command::Probe { id } => self.probe(&id),
             Command::GetHdrState { id } => {
                 if !self.owners.contains_key(&id) {
@@ -551,8 +593,65 @@ impl Worker {
             .iter()
             .map(|state| (state.info.id.clone(), state.picture_controls.clone()))
             .collect();
+        self.brightness = monitors
+            .iter()
+            .filter_map(|state| state.brightness.map(|value| (state.info.id.clone(), value)))
+            .collect();
 
         self.emit(Event::Monitors(monitors));
+    }
+
+    /// Read every screen's brightness again and report the ones that changed.
+    ///
+    /// The flyout asks for this when it opens, so a monitor changed with its
+    /// own buttons shows the right value. Failed reads keep the last value.
+    fn refresh_brightness(&mut self) {
+        let ids: Vec<MonitorId> = self.brightness.keys().cloned().collect();
+        for id in ids {
+            let result = self.with_brightness_backend(&id, |backend| backend.get_brightness(&id));
+            if let Ok(value) = result {
+                self.accept_external_brightness(id, value);
+            }
+        }
+    }
+
+    /// Collect brightness changes the backends noticed from Windows and pass
+    /// the new values to the UI.
+    fn poll_external_brightness(&mut self) {
+        let mut changes: Vec<(usize, BrightnessChange)> = Vec::new();
+        for (index, backend) in self.backends.iter_mut().enumerate() {
+            if !backend.watches_brightness() {
+                continue;
+            }
+            for change in backend.take_external_brightness() {
+                changes.push((index, change));
+            }
+        }
+        for (index, change) in changes {
+            if self.owners.get(&change.id) != Some(&Owner::Base(index)) {
+                continue;
+            }
+            self.accept_external_brightness(change.id, change.value);
+        }
+    }
+
+    /// Update the worker's brightness record and tell the UI about a change
+    /// that didn't come from a Lumenix write.
+    fn accept_external_brightness(&mut self, id: MonitorId, value: VcpValue) {
+        if value.max == 0 {
+            return;
+        }
+        let value = VcpValue {
+            current: value.current.min(value.max),
+            max: value.max,
+        };
+        // Ignore echoes of the value Lumenix just wrote or read; a real
+        // Windows change always differs from the last known value.
+        if self.brightness.get(&id) == Some(&value) {
+            return;
+        }
+        self.brightness.insert(id.clone(), value);
+        self.emit(Event::ExternalBrightness { id, value });
     }
 
     /// Check a picture write against the monitor's last reported controls.
@@ -1058,7 +1157,12 @@ impl Worker {
     }
 
     /// Send the event matching a result to the UI.
-    fn report(&self, id: MonitorId, code: VcpCode, result: Result<VcpValue>) {
+    fn report(&mut self, id: MonitorId, code: VcpCode, result: Result<VcpValue>) {
+        if let Ok(value) = &result
+            && code == vcp::BRIGHTNESS
+        {
+            self.brightness.insert(id.clone(), *value);
+        }
         let event = match result {
             Ok(value) => Event::Value { id, code, value },
             Err(error) => Event::Error { id, code, error },
@@ -1134,6 +1238,8 @@ enum Wakeup {
     Command(Command),
     /// A queued write is due now.
     WriteDue,
+    /// It is time to check backends for external brightness changes.
+    ExternalPoll,
     /// Every command sender is gone: the UI has shut down.
     Disconnected,
 }
@@ -1291,6 +1397,17 @@ mod tests {
 
         fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
             self.with(|fake| fake.set_vcp(id, code, value))
+        }
+
+        fn watches_brightness(&self) -> bool {
+            true
+        }
+
+        fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+            match self.0.lock() {
+                Ok(mut fake) => fake.take_external_brightness(),
+                Err(_) => Vec::new(),
+            }
         }
     }
 
@@ -1732,6 +1849,99 @@ mod tests {
                 (picture.id, picture.name, Some(brightness(65))),
                 (usb.id, usb.name, Some(brightness(60))),
             ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_external_brightness_change_is_reported_without_a_write() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let laptop_id = laptop().id;
+        fake.lock()?.change_brightness_externally(&laptop_id, 35)?;
+
+        match next_event(&handle)? {
+            Event::ExternalBrightness { id, value } => {
+                assert_eq!(id, laptop_id);
+                assert_eq!(value, brightness(35));
+            }
+            other => {
+                return Err(format!("expected an external brightness event, got {other:?}").into());
+            }
+        }
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "an external change must not be written back"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_echo_of_lumenixs_own_write_is_not_reported_back() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let laptop_id = laptop().id;
+
+        handle.send(Command::SetBrightness {
+            id: laptop_id.clone(),
+            value: 30,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (laptop_id.clone(), vcp::BRIGHTNESS, brightness(30))
+        );
+        // The WMI event for our own write reports the same value, followed by
+        // a real change made in Windows.
+        fake.lock()?.change_brightness_externally(&laptop_id, 30)?;
+        fake.lock()?.change_brightness_externally(&laptop_id, 31)?;
+
+        match next_event(&handle)? {
+            Event::ExternalBrightness { id, value } => {
+                assert_eq!(id, laptop_id);
+                assert_eq!(value, brightness(31));
+            }
+            other => {
+                return Err(format!("expected the real external change, got {other:?}").into());
+            }
+        }
+        assert_eq!(fake.lock()?.writes, vec![(laptop_id, vcp::BRIGHTNESS, 30)]);
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_brightness_rereads_every_screen_without_writing() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let laptop_id = laptop().id;
+        let msi_id = msi_id();
+        {
+            let mut fake = fake.lock()?;
+            fake.set_brightness(&laptop_id, 25)?;
+            fake.set_brightness(&msi_id, 65)?;
+            fake.writes.clear();
+        }
+
+        handle.send(Command::RefreshBrightness)?;
+        let mut changes = Vec::new();
+        while changes.len() < 2 {
+            match next_event(&handle)? {
+                Event::ExternalBrightness { id, value } => changes.push((id, value)),
+                Event::Monitors(_) => {}
+                other => {
+                    return Err(format!("expected a brightness refresh, got {other:?}").into());
+                }
+            }
+        }
+        changes.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = vec![
+            (laptop_id.clone(), brightness(25)),
+            (msi_id.clone(), brightness(65)),
+        ];
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(changes, expected);
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "re-reading brightness must not write to any screen"
         );
         Ok(())
     }

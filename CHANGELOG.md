@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Fixed
+
+- Lumenix now follows brightness changes made in Windows, such as the Quick Settings slider, laptop brightness keys or adaptive brightness: the laptop card updates straight away without writing the value back, showing a popup, pausing auto brightness or marking a profile as Custom. Reopening the flyout also re-reads every screen's brightness so changes made with a monitor's own buttons show up.
+
 ## [0.4.0] - 2026-12-16
 
 ### New

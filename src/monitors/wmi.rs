@@ -10,19 +10,25 @@
 //! form the DDC/CI backend uses, so a monitor keeps one ID whichever backend
 //! lists it.
 //!
+//! A background thread subscribes to `WmiMonitorBrightnessEvent`, so changes
+//! made with Windows' own brightness slider or keys reach the UI without
+//! Lumenix writing anything back.
+//!
 //! On other operating systems the backend is a stub that lists no monitors.
 
 /// The real backend, talking to Windows.
 #[cfg(windows)]
 mod imp {
     use std::fmt;
+    use std::sync::mpsc::{self, Receiver};
+    use std::thread;
 
     use serde::{Deserialize, Serialize};
     use wmi::{WMIConnection, quote_and_escape_wql_str};
 
     use crate::monitors::{
-        Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
-        check_write, vcp,
+        Backend, BackendKind, BrightnessChange, Error, MonitorId, MonitorInfo, Result, VcpCode,
+        VcpValue, check_write, vcp,
     };
 
     /// Laptop panel brightness is a percentage, so its maximum is always 100.
@@ -48,6 +54,16 @@ mod imp {
 
         /// Writes the brightness of a panel, in the range `0..=100`.
         fn set_brightness(&mut self, panel: &Panel, value: u16) -> Result<()>;
+
+        /// Whether the transport has a background brightness event listener.
+        fn watches_brightness(&self) -> bool {
+            false
+        }
+
+        /// Brightness changes made outside Lumenix since the last call.
+        fn brightness_events(&mut self) -> Vec<(MonitorId, u16)> {
+            Vec::new()
+        }
     }
 
     /// One panel, as reported by WMI.
@@ -153,14 +169,57 @@ mod imp {
             let panel = find(&self.panels, id)?;
             self.transport.set_brightness(panel, value)
         }
+
+        fn watches_brightness(&self) -> bool {
+            self.transport.watches_brightness()
+        }
+
+        fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+            let events = self.transport.brightness_events();
+            let panels = &self.panels;
+            events
+                .into_iter()
+                .filter_map(|(id, current)| {
+                    panels
+                        .iter()
+                        .any(|panel| panel.id == id)
+                        .then(|| BrightnessChange {
+                            id,
+                            value: VcpValue {
+                                current: current.min(MAX_BRIGHTNESS),
+                                max: MAX_BRIGHTNESS,
+                            },
+                        })
+                })
+                .collect()
+        }
     }
 
     /// The real [`Transport`]: queries `root\wmi` through WMI.
-    #[derive(Debug, Default)]
-    struct Win32;
+    #[derive(Default)]
+    struct Win32 {
+        /// Brightness events from the background WMI listener.
+        events: Option<Receiver<PanelBrightnessEvent>>,
+        /// A failed subscription is not retried on every enumeration.
+        listener_unavailable: bool,
+    }
+
+    impl Win32 {
+        /// Start listening for Windows-side brightness changes once.
+        fn ensure_listener(&mut self) {
+            if self.events.is_some() || self.listener_unavailable {
+                return;
+            }
+            match start_event_listener() {
+                Some(receiver) => self.events = Some(receiver),
+                None => self.listener_unavailable = true,
+            }
+        }
+    }
 
     impl Transport for Win32 {
         fn panels(&mut self) -> Result<Vec<Panel>> {
+            self.ensure_listener();
             let rows = brightness_rows()?;
             Ok(rows
                 .into_iter()
@@ -201,6 +260,25 @@ mod imp {
                 .map_err(wmi_error)?;
             Ok(())
         }
+
+        fn watches_brightness(&self) -> bool {
+            self.events.is_some()
+        }
+
+        fn brightness_events(&mut self) -> Vec<(MonitorId, u16)> {
+            let Some(events) = self.events.as_ref() else {
+                return Vec::new();
+            };
+            events
+                .try_iter()
+                .map(|event| {
+                    (
+                        device_interface_path(&event.instance_name),
+                        event.brightness,
+                    )
+                })
+                .collect()
+        }
     }
 
     /// WMI backend for laptop panels.
@@ -212,7 +290,7 @@ mod imp {
     impl WmiBackend {
         /// Creates a backend that talks to the real laptop panel.
         pub fn new() -> Self {
-            Self(Inner::new(Win32))
+            Self(Inner::new(Win32::default()))
         }
     }
 
@@ -256,6 +334,14 @@ mod imp {
         fn set_brightness(&mut self, id: &MonitorId, value: u16) -> Result<()> {
             self.0.set_brightness(id, value)
         }
+
+        fn watches_brightness(&self) -> bool {
+            self.0.watches_brightness()
+        }
+
+        fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+            self.0.take_external_brightness()
+        }
     }
 
     /// One row of `WmiMonitorBrightness`.
@@ -283,6 +369,23 @@ mod imp {
         brightness: u8,
     }
 
+    /// One `WmiMonitorBrightnessEvent` from the WMI event subscription.
+    #[derive(Deserialize)]
+    #[serde(rename = "WmiMonitorBrightnessEvent")]
+    #[serde(rename_all = "PascalCase")]
+    struct BrightnessEvent {
+        instance_name: String,
+        brightness: u32,
+    }
+
+    /// A brightness event ready to hand from the listener thread to the
+    /// backend.
+    #[derive(Debug, Clone)]
+    struct PanelBrightnessEvent {
+        instance_name: String,
+        brightness: u16,
+    }
+
     /// Opens a connection to the monitor namespace.
     ///
     /// A connection is made for each call instead of being kept: the WMI crate
@@ -290,6 +393,64 @@ mod imp {
     /// `Send` to live on the worker thread.
     fn connection() -> Result<WMIConnection> {
         WMIConnection::with_namespace_path(WMI_NAMESPACE).map_err(wmi_error)
+    }
+
+    /// Start the background thread that listens for Windows-side brightness
+    /// changes through `WmiMonitorBrightnessEvent`.
+    ///
+    /// WMI connections are tied to the thread that created them, so the
+    /// listener opens its own connection and forwards only small events. A
+    /// missing event provider is logged once and simply leaves the backend
+    /// without notifications.
+    fn start_event_listener() -> Option<Receiver<PanelBrightnessEvent>> {
+        let (sender, receiver) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("lumenix-wmi-events".into())
+            .spawn(move || listen_brightness_events(sender));
+        match spawned {
+            Ok(_) => Some(receiver),
+            Err(error) => {
+                eprintln!("lumenix: cannot start the laptop brightness listener: {error}");
+                None
+            }
+        }
+    }
+
+    /// Subscribe to `WmiMonitorBrightnessEvent` and forward every event until
+    /// the backend is gone.
+    fn listen_brightness_events(sender: mpsc::Sender<PanelBrightnessEvent>) {
+        let connection = match WMIConnection::with_namespace_path(WMI_NAMESPACE) {
+            Ok(connection) => connection,
+            Err(error) => {
+                eprintln!("lumenix: cannot listen for laptop brightness changes: WMI: {error}");
+                return;
+            }
+        };
+        let events = match connection
+            .raw_notification::<BrightnessEvent>("SELECT * FROM WmiMonitorBrightnessEvent")
+        {
+            Ok(events) => events,
+            Err(error) => {
+                eprintln!("lumenix: cannot subscribe to laptop brightness changes: WMI: {error}");
+                return;
+            }
+        };
+        for event in events {
+            match event {
+                Ok(event) => {
+                    let change = PanelBrightnessEvent {
+                        instance_name: event.instance_name,
+                        brightness: narrow_brightness(event.brightness),
+                    };
+                    if sender.send(change).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("lumenix: laptop brightness event failed: WMI: {error}");
+                }
+            }
+        }
     }
 
     /// Reads the brightness of every panel WMI knows about.
@@ -339,6 +500,10 @@ mod imp {
             /// How many upcoming reads and writes fail.
             fail_gets: u32,
             fail_sets: u32,
+            /// Whether the fake has a live brightness event listener.
+            watches: bool,
+            /// Brightness events waiting for the next poll.
+            events: Vec<(MonitorId, u16)>,
             /// Every call, in order.
             log: Vec<String>,
         }
@@ -422,6 +587,16 @@ mod imp {
                     .ok_or_else(|| Error::NotFound(panel.id.clone()))?;
                 simulated.current = value;
                 Ok(())
+            }
+
+            fn watches_brightness(&self) -> bool {
+                self.lock().watches
+            }
+
+            fn brightness_events(&mut self) -> Vec<(MonitorId, u16)> {
+                let mut script = self.lock();
+                script.log.push("events".into());
+                std::mem::take(&mut script.events)
             }
         }
 
@@ -623,6 +798,44 @@ mod imp {
                 backend.set_brightness(&id(LAPTOP), 30),
                 Err(Error::Os("injected write failure".into()))
             );
+            Ok(())
+        }
+
+        #[test]
+        fn external_brightness_events_are_reported_for_listed_panels() -> Result<()> {
+            let fake = Fake::new([panel(LAPTOP, true, 40)]);
+            {
+                let mut script = fake.lock();
+                script.watches = true;
+                script.events.push((id(LAPTOP), 65));
+                script.events.push((id(LAPTOP), 150));
+                script.events.push((id(r"DISPLAY\GONE\1&2&3&UID4_0"), 20));
+            }
+            let mut backend = fake.backend();
+            backend.enumerate()?;
+
+            assert!(backend.watches_brightness());
+            assert_eq!(
+                backend.take_external_brightness(),
+                [
+                    BrightnessChange {
+                        id: id(LAPTOP),
+                        value: VcpValue {
+                            current: 65,
+                            max: 100
+                        }
+                    },
+                    BrightnessChange {
+                        id: id(LAPTOP),
+                        value: VcpValue {
+                            current: 100,
+                            max: 100
+                        }
+                    },
+                ]
+            );
+            // The events were drained.
+            assert!(backend.take_external_brightness().is_empty());
             Ok(())
         }
 
