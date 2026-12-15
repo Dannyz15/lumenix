@@ -210,6 +210,7 @@ impl Feature {
                 | Self::PerAppProfiles
                 | Self::InputPower
                 | Self::SoftwareDimming
+                | Self::PictureModes
                 | Self::AutoDetect
         )
     }
@@ -440,6 +441,7 @@ mod tests {
                     | Feature::PerAppProfiles
                     | Feature::InputPower
                     | Feature::SoftwareDimming
+                    | Feature::PictureModes
                     | Feature::AutoDetect
             );
             assert_eq!(

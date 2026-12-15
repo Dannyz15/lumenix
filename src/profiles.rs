@@ -111,19 +111,7 @@ pub fn capture(
 
 /// The picture controls a monitor state currently offers.
 fn present_picture_controls(state: &MonitorState) -> Vec<PictureControl> {
-    if !state.picture_controls.is_empty() {
-        return state.picture_controls.clone();
-    }
-    let Some(caps) = state.caps.as_ref() else {
-        return Vec::new();
-    };
-    vendor::controls_from_parts(
-        caps,
-        state.quirk.as_ref(),
-        &state.value_maps,
-        state.probe.as_ref(),
-        &state.values,
-    )
+    vendor::state_picture_controls(state)
 }
 
 fn current(values: &BTreeMap<VcpCode, VcpValue>, code: VcpCode) -> Option<u16> {

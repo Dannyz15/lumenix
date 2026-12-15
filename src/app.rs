@@ -30,6 +30,7 @@ use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
 use crate::input_power::{self, ConfirmKind, WakeOnInput};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitor_report::{self, ReportData};
+use crate::monitors::vendor::{self, PictureControl, PictureKind};
 use crate::monitors::{Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::monitors_page;
 use crate::osd::{self, Osd, OsdSource};
@@ -55,7 +56,8 @@ pub(crate) mod ui {
 
 use ui::{
     AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
-    Palette as UiPalette, PerAppRuleData, ProfileRowData, SettingsWindow, Theme as UiTheme,
+    Palette as UiPalette, PerAppRuleData, PictureControlData, ProfileRowData, SettingsWindow,
+    Theme as UiTheme,
 };
 
 /// How often the UI checks for events from the worker thread.
@@ -1041,10 +1043,11 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
     }
 
     let cards = cards.borrow();
-    let page = monitors_page::build_page(
+    let page = monitors_page::build_page_with_picture(
         &cards.states,
         env!("CARGO_PKG_VERSION"),
         &monitor_report::windows_version(),
+        cards.picture_enabled,
     );
 
     let rows = page
@@ -1057,14 +1060,26 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
             controls: row.controls_text.as_str().into(),
             quirk: row.quirk_entry.as_deref().unwrap_or("").into(),
             issue: row.problem_text.as_str().into(),
+            picture_controls: ModelRc::from(Rc::new(VecModel::from(
+                row.picture_controls
+                    .iter()
+                    .map(|line| SharedString::from(line.as_str()))
+                    .collect::<Vec<_>>(),
+            ))),
         })
         .collect::<Vec<_>>();
     let signature = rows
         .iter()
         .map(|row| {
+            let pictures = row
+                .picture_controls
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\u{1c}");
             format!(
-                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
-                row.name, row.connection, row.backend, row.controls, row.quirk, row.issue
+                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
+                row.name, row.connection, row.backend, row.controls, row.quirk, row.issue, pictures
             )
         })
         .collect::<Vec<_>>()
@@ -3592,6 +3607,11 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
             if feature == Feature::Osd {
                 feature_osd.set_enabled(checked);
             }
+            if feature == Feature::PictureModes {
+                let mut cards = feature_cards.borrow_mut();
+                cards.picture_enabled = checked;
+                set_all_rows(&feature_model, &cards);
+            }
             if matches!(feature, Feature::SoftwareDimming | Feature::AutoDetect) {
                 let (auto_detect, software_dimming) = {
                     let settings = feature_settings.borrow();
@@ -4212,6 +4232,44 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
             if changed && let Some(window) = weak.upgrade() {
                 mark_profile_custom(&window, &profile_settings);
             }
+        }
+    });
+
+    let handle = Rc::clone(worker);
+    let state = Rc::clone(cards);
+    let profile_settings = Rc::clone(settings);
+    let weak = window.as_weak();
+    window.on_picture_changed(move |index, code, value| {
+        if !features::is_enabled(&profile_settings.borrow().config, Feature::PictureModes) {
+            return;
+        }
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let Ok(code) = u8::try_from(code) else {
+            return;
+        };
+        let command = {
+            let cards = state.borrow();
+            let Some(card) = cards.data.get(index) else {
+                return;
+            };
+            let Some(monitor) = cards
+                .states
+                .iter()
+                .find(|monitor| monitor.info.id == card.id)
+            else {
+                return;
+            };
+            vendor::write_command(monitor, VcpCode(code), vcp_value(value))
+        };
+        let Ok(command) = command else {
+            return;
+        };
+        if handle.send(command).is_ok()
+            && let Some(window) = weak.upgrade()
+        {
+            mark_profile_custom(&window, &profile_settings);
         }
     });
 
@@ -5008,6 +5066,8 @@ struct Cards {
     errors: Vec<Option<CardError>>,
     /// The worker's latest state, kept current for capture and profile writes.
     states: Vec<MonitorState>,
+    /// Whether the Picture modes feature shows picture controls on the cards.
+    picture_enabled: bool,
 }
 
 impl Cards {
@@ -5019,6 +5079,7 @@ impl Cards {
             data,
             errors,
             states: states.to_vec(),
+            picture_enabled: true,
         }
     }
 
@@ -5036,6 +5097,13 @@ impl Cards {
             state.brightness = Some(value);
         } else {
             state.values.insert(code, value);
+        }
+        if let Some(control) = state
+            .picture_controls
+            .iter_mut()
+            .find(|control| control.code == code)
+        {
+            control.current = value.current;
         }
     }
 
@@ -5056,10 +5124,17 @@ impl Cards {
                     }
                 }
                 Command::SetVcp { id, code, value } => {
-                    if let Some(state) = self.states.iter_mut().find(|state| &state.info.id == id)
-                        && let Some(saved) = state.values.get_mut(code)
-                    {
-                        saved.current = *value;
+                    if let Some(state) = self.states.iter_mut().find(|state| &state.info.id == id) {
+                        if let Some(saved) = state.values.get_mut(code) {
+                            saved.current = *value;
+                        }
+                        if let Some(control) = state
+                            .picture_controls
+                            .iter_mut()
+                            .find(|control| control.code == *code)
+                        {
+                            control.current = *value;
+                        }
                     }
                     if let Some(card) = self.data.iter_mut().find(|card| &card.id == id) {
                         set_card_value(card, *code, *value);
@@ -5115,7 +5190,15 @@ fn set_card_value(card: &mut Card, code: VcpCode, value: u16) {
         vcp::GREEN_GAIN => set_gain_current(card, 1, value),
         vcp::BLUE_GAIN => set_gain_current(card, 2, value),
         vcp::INPUT_SOURCE => card.input = Some(value),
-        _ => {}
+        _ => {
+            if let Some(control) = card
+                .picture_controls
+                .iter_mut()
+                .find(|control| control.code == code)
+            {
+                control.current = value;
+            }
+        }
     }
 }
 
@@ -5636,6 +5719,8 @@ fn drain_events(
             Event::Monitors(states) => {
                 osd.set_monitors(states.iter().map(|state| &state.info));
                 *cards = Cards::from_states(&states);
+                cards.picture_enabled =
+                    features::is_enabled(&settings.borrow().config, Feature::PictureModes);
                 set_all_rows(model, &cards);
 
                 if features::is_enabled(&settings.borrow().config, Feature::LinkedBrightness) {
@@ -5985,7 +6070,7 @@ fn set_all_rows(model: &VecModel<CardData>, cards: &Cards) {
         .data
         .iter()
         .enumerate()
-        .map(|(row, card)| card_data(card, cards.error(row)))
+        .map(|(row, card)| card_data(card, cards.error(row), cards.picture_enabled))
         .collect::<Vec<_>>();
     model.set_vec(rows);
 }
@@ -5995,14 +6080,19 @@ fn set_row(model: &VecModel<CardData>, cards: &Cards, row: usize) {
     if row < model.row_count()
         && let Some(card) = cards.data.get(row)
     {
-        model.set_row_data(row, card_data(card, cards.error(row)));
+        model.set_row_data(
+            row,
+            card_data(card, cards.error(row), cards.picture_enabled),
+        );
     }
 }
 
 /// Convert a monitor card into the data the flyout draws.
 ///
 /// `error` is the short message shown under the card, or an empty string.
-fn card_data(card: &Card, error: &str) -> CardData {
+/// `picture_enabled` is the Picture modes feature switch; when off, picture
+/// controls are left out so the card hides the section.
+fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
     let (brightness, brightness_max) = pair(card.brightness);
     let (contrast, contrast_max) = pair(card.contrast);
     let (red, green, blue, gain_max) = match card.gains {
@@ -6055,6 +6145,14 @@ fn card_data(card: &Card, error: &str) -> CardData {
                 .unwrap_or_else(|| crate::monitors::inputs::name(value))
         })
         .unwrap_or_default();
+    let picture_controls = if picture_enabled {
+        card.picture_controls
+            .iter()
+            .map(picture_control_data)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
 
     CardData {
         name: card.name.as_str().into(),
@@ -6080,6 +6178,39 @@ fn card_data(card: &Card, error: &str) -> CardData {
         note: card.note.as_str().into(),
         error: error.into(),
         report_problem: card.report_problem,
+        picture_controls: ModelRc::from(Rc::new(VecModel::from(picture_controls))),
+    }
+}
+
+/// Convert one picture control into the data the card draws.
+fn picture_control_data(control: &PictureControl) -> PictureControlData {
+    let mut choices = Vec::new();
+    let mut choice_values = Vec::new();
+    let mut selected_index = -1;
+    let (minimum, maximum) = match &control.kind {
+        PictureKind::List(values) => {
+            for (index, choice) in values.iter().enumerate() {
+                choices.push(SharedString::from(choice.label.as_str()));
+                choice_values.push(i32::from(choice.value));
+                if choice.value == control.current {
+                    selected_index = i32::try_from(index).unwrap_or(-1);
+                }
+            }
+            (0, i32::from(control.max()))
+        }
+        PictureKind::Range { min, max } => (i32::from(*min), i32::from(*max)),
+    };
+    PictureControlData {
+        code: i32::from(control.code.0),
+        label: control.label.as_str().into(),
+        is_list: control.kind.is_list(),
+        current: i32::from(control.current),
+        current_label: control.current_label().into(),
+        minimum,
+        maximum,
+        choices: ModelRc::from(Rc::new(VecModel::from(choices))),
+        choice_values: ModelRc::from(Rc::new(VecModel::from(choice_values))),
+        selected_index,
     }
 }
 
@@ -6112,6 +6243,7 @@ mod tests {
     use crate::controls::{InputSource, Preset};
     use crate::monitors::caps::{self, Capabilities};
     use crate::monitors::fake::{FakeBackend, FakeMonitor, MSI_MP251_CAPS};
+    use crate::monitors::vendor::{PictureControl, PictureKind, PictureValue};
 
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -6165,6 +6297,7 @@ mod tests {
             can_power_off: true,
             note: String::new(),
             report_problem: false,
+            picture_controls: Vec::new(),
         }
     }
 
@@ -6184,6 +6317,7 @@ mod tests {
             can_power_off: false,
             note: String::new(),
             report_problem: false,
+            picture_controls: Vec::new(),
         }
     }
 
@@ -6289,6 +6423,51 @@ mod tests {
         model.row_data(row).map(|data| data.brightness)
     }
 
+    fn model_strings(model: &ModelRc<SharedString>) -> Vec<String> {
+        (0..model.row_count())
+            .filter_map(|index| model.row_data(index))
+            .map(|text| text.to_string())
+            .collect()
+    }
+
+    fn model_ints(model: &ModelRc<i32>) -> Vec<i32> {
+        (0..model.row_count())
+            .filter_map(|index| model.row_data(index))
+            .collect()
+    }
+
+    fn picture_card() -> Card {
+        let mut card = msi_card();
+        card.picture_controls = vec![
+            PictureControl {
+                code: vcp::DISPLAY_MODE,
+                label: "Display mode".into(),
+                kind: PictureKind::List(vec![
+                    PictureValue {
+                        value: 0x01,
+                        label: "Productivity".into(),
+                    },
+                    PictureValue {
+                        value: 0x03,
+                        label: "Movie".into(),
+                    },
+                    PictureValue {
+                        value: 0x05,
+                        label: "Games".into(),
+                    },
+                ]),
+                current: 0x05,
+            },
+            PictureControl {
+                code: vcp::SHARPNESS,
+                label: "Sharpness".into(),
+                kind: PictureKind::Range { min: 0, max: 100 },
+                current: 60,
+            },
+        ];
+        card
+    }
+
     fn profile(name: &str, include_colour: bool, values: MonitorValues) -> Profile {
         Profile {
             name: name.into(),
@@ -6326,7 +6505,7 @@ mod tests {
 
     #[test]
     fn card_data_maps_brightness_contrast_presets_and_gains() {
-        let data = card_data(&msi_card(), "");
+        let data = card_data(&msi_card(), "", true);
 
         assert_eq!(data.name.as_str(), "MSI PRO MP251");
         assert_eq!(data.badge.as_str(), "DDC");
@@ -6356,19 +6535,19 @@ mod tests {
         let mut card = msi_card();
         card.preset = None;
 
-        let data = card_data(&card, "");
+        let data = card_data(&card, "", true);
 
         assert_eq!(data.preset_index, -1);
 
         // A current value the monitor doesn't offer is not in the picker either.
         card.preset = Some(0x06);
-        let data = card_data(&card, "");
+        let data = card_data(&card, "", true);
         assert_eq!(data.preset_index, -1);
     }
 
     #[test]
     fn card_data_shows_brightness_only_for_a_laptop_panel() {
-        let data = card_data(&laptop_card(), "");
+        let data = card_data(&laptop_card(), "", true);
 
         assert_eq!(data.name.as_str(), "Laptop screen");
         assert_eq!(data.badge.as_str(), "Laptop");
@@ -6392,7 +6571,7 @@ mod tests {
 
     #[test]
     fn card_data_carries_the_error_text() {
-        let data = card_data(&msi_card(), "0x10: no response from the monitor");
+        let data = card_data(&msi_card(), "0x10: no response from the monitor", true);
 
         assert_eq!(data.error.as_str(), "0x10: no response from the monitor");
     }
@@ -6406,7 +6585,7 @@ mod tests {
             name: "HDMI".into(),
         }];
 
-        let data = card_data(&card, "");
+        let data = card_data(&card, "", true);
 
         assert_eq!(data.note.as_str(), "Connected through an MST hub.");
         assert_eq!(data.input_name.as_str(), "HDMI");
@@ -6429,9 +6608,10 @@ mod tests {
             can_power_off: false,
             note: crate::worker::DDC_TIP.into(),
             report_problem: true,
+            picture_controls: Vec::new(),
         };
 
-        let data = card_data(&card, "");
+        let data = card_data(&card, "", true);
 
         assert_eq!(data.name.as_str(), "No DDC screen");
         assert_eq!(data.badge.as_str(), "Software");
@@ -6439,6 +6619,142 @@ mod tests {
         assert_eq!(data.brightness_max, 100);
         assert!(!data.has_colour);
         assert_eq!(data.note.as_str(), crate::worker::DDC_TIP);
+    }
+
+    #[test]
+    fn card_data_maps_picture_controls_for_list_and_range() -> TestResult {
+        let data = card_data(&picture_card(), "", true);
+
+        assert_eq!(data.picture_controls.row_count(), 2);
+
+        let mode = data
+            .picture_controls
+            .row_data(0)
+            .ok_or("display mode should map")?;
+        assert_eq!(mode.code, 0xDC);
+        assert_eq!(mode.label.as_str(), "Display mode");
+        assert!(mode.is_list);
+        assert_eq!(mode.current, 0x05);
+        assert_eq!(mode.current_label.as_str(), "Games");
+        assert_eq!(mode.selected_index, 2);
+        assert_eq!(
+            model_strings(&mode.choices),
+            ["Productivity", "Movie", "Games"]
+        );
+        assert_eq!(model_ints(&mode.choice_values), [0x01, 0x03, 0x05]);
+
+        let sharpness = data
+            .picture_controls
+            .row_data(1)
+            .ok_or("sharpness should map")?;
+        assert_eq!(sharpness.code, 0x87);
+        assert_eq!(sharpness.label.as_str(), "Sharpness");
+        assert!(!sharpness.is_list);
+        assert_eq!(sharpness.current, 60);
+        assert_eq!(sharpness.current_label.as_str(), "60");
+        assert_eq!((sharpness.minimum, sharpness.maximum), (0, 100));
+        assert!(model_strings(&sharpness.choices).is_empty());
+        assert!(model_ints(&sharpness.choice_values).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn card_data_hides_picture_controls_when_none_or_the_feature_is_off() -> TestResult {
+        assert_eq!(
+            card_data(&msi_card(), "", true)
+                .picture_controls
+                .row_count(),
+            0
+        );
+        assert_eq!(
+            card_data(&laptop_card(), "", true)
+                .picture_controls
+                .row_count(),
+            0
+        );
+
+        let shown = card_data(&picture_card(), "", true);
+        assert_eq!(shown.picture_controls.row_count(), 2);
+
+        let hidden = card_data(&picture_card(), "", false);
+        assert_eq!(hidden.picture_controls.row_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn picture_controls_from_a_fake_monitor_reach_the_card_and_worker_writes() -> TestResult {
+        let caps_text = "type(LCD)model(PIC)vcp(10 DC(01 03 05) 87 72)";
+        let id = MonitorId(r"DISPLAY\TST0110\FAKE".into());
+        let monitor = FakeMonitor {
+            info: crate::monitors::MonitorInfo {
+                id: id.clone(),
+                name: "Picture monitor".into(),
+                kind: crate::monitors::BackendKind::Fake,
+            },
+            caps: Some(caps_text.into()),
+            values: std::collections::HashMap::from([
+                (vcp::BRIGHTNESS, value(50, 100)),
+                (vcp::DISPLAY_MODE, value(0x01, 0x0F)),
+                (vcp::SHARPNESS, value(60, 100)),
+                (vcp::GAMMA, value(2, 5)),
+            ]),
+            lying: std::collections::BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
+        };
+        let handle = Worker::spawn(vec![Box::new(FakeBackend::new(vec![monitor]))]);
+        handle.send(Command::Refresh)?;
+        let states = loop {
+            if let Event::Monitors(states) = handle.events().recv_timeout(Duration::from_secs(5))? {
+                break states;
+            }
+        };
+        let card = controls::card(&states[0]);
+        let data = card_data(&card, "", true);
+
+        assert_eq!(data.picture_controls.row_count(), 3);
+        let labels = (0..data.picture_controls.row_count())
+            .filter_map(|index| data.picture_controls.row_data(index))
+            .map(|control| control.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Display mode", "Sharpness", "Gamma"]);
+
+        let mode = data
+            .picture_controls
+            .row_data(0)
+            .ok_or("display mode should map")?;
+        assert_eq!(mode.current_label.as_str(), "Productivity");
+        assert_eq!(
+            model_strings(&mode.choices),
+            ["Productivity", "Movie", "Games"]
+        );
+
+        // A listed picture write is validated and sent through the worker.
+        let command = vendor::write_command(&states[0], vcp::DISPLAY_MODE, 0x03)?;
+        handle.send(command)?;
+        loop {
+            if let Event::Value {
+                id: event_id,
+                code,
+                value: result,
+            } = handle.events().recv_timeout(Duration::from_secs(5))?
+                && event_id == id
+                && code == vcp::DISPLAY_MODE
+            {
+                assert_eq!(result.current, 0x03);
+                break;
+            }
+        }
+
+        // A value the monitor doesn't list never becomes a command.
+        assert_eq!(
+            vendor::write_command(&states[0], vcp::DISPLAY_MODE, 0x02),
+            Err(crate::monitors::Error::NotAllowed {
+                code: vcp::DISPLAY_MODE,
+                value: 0x02,
+            })
+        );
+        Ok(())
     }
 
     #[test]
