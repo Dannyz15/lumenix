@@ -2,7 +2,7 @@
 
 Lumenix is a Windows tray app written in Rust with a Slint UI. All logic lives in the library crate (`src/lib.rs`) so it can be unit-tested; `src/main.rs` only chooses between the tray app and the command line. This page is for contributors who want to find their way around the code.
 
-<!-- screenshot: flyout with two monitor cards and the Settings window open to Monitors -->
+![Settings → Monitors](media/settings-monitors.png)
 
 ## Module map
 

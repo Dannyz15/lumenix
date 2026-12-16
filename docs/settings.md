@@ -4,7 +4,7 @@ Open **Settings** with the gear button in the flyout header, or with **Settingsâ
 
 Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it. **Esc** leaves it open.
 
-<!-- screenshot: Settings window showing the sidebar and the Features page -->
+![The Settings window on the Features page](media/settings-features.png)
 
 ## General
 

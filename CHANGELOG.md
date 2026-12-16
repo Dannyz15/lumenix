@@ -4,6 +4,25 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-16
+
+The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
+
+### New
+
+- **User guide:** step-by-step pages for getting started, troubleshooting (DDC/CI, the Software badge, USB hubs and docks, HDR), supported monitors, colour and picture, profiles and per-app rules, auto brightness and idle dimming, hotkeys, every setting, and an FAQ with privacy details. Start at [docs/README.md](https://github.com/Dannyz15/lumenix/blob/main/docs/README.md).
+- **Screenshots** of the flyout and the Settings window in the README and the guide.
+- **Developer guide:** [docs/architecture.md](https://github.com/Dannyz15/lumenix/blob/main/docs/architecture.md) explains how Lumenix is built, for anyone who wants to contribute.
+
+### Good to know
+
+- Coming from 0.2.0, 0.3.0 or 0.4.0? Lumenix offers this update by itself; click **Install**. Your settings, profiles and hotkeys stay as they are.
+- Found a monitor or hub that doesn't work well? Use **Report my monitor** or **Report my hub** in **Settings → Monitors**.
+
+### Download
+
+Get **`lumenix_1.0.0_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
+
 ## [0.4.0] - 2026-12-16
 
 ### New

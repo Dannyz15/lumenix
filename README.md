@@ -6,11 +6,11 @@
 
 Lumenix is a display control app for Windows. It controls brightness, colour, input and HDR for monitors of any brand, from a small Windows 11 style tray flyout.
 
+<p align="center"><img src="docs/media/flyout.png" alt="The Lumenix flyout with an MSI monitor and a laptop screen" width="360"></p>
+
 Read the [User guide](docs/README.md) for installing, using and troubleshooting Lumenix.
 
-> **Early version (0.x).** `v0.2.0` adds profiles, hotkeys, auto brightness and signed in-app updates. More features arrive milestone by milestone until `v1.0.0`.
-
-## What works now (v0.4.0)
+## Features
 
 - **Brightness for every screen:** external monitors over DDC/CI, laptop panels and USB monitors, from a Windows 11 style flyout in the taskbar corner. Brightness changes made in Windows (Quick Settings, laptop brightness keys, adaptive brightness) show on the laptop card straight away without writing them back, and opening the flyout re-reads every screen's brightness
 - **HDR SDR brightness:** when Windows HDR is on, a card has an **SDR brightness** slider; if Windows makes it read-only, a link opens Windows HDR settings
@@ -295,7 +295,7 @@ When more than one thing wants to set brightness, one arbiter decides per monito
 
 ## Updates
 
-Lumenix checks for a new version once at startup and then every 24 hours. When one is ready, a slim notice at the top of the flyout says **Lumenix v0.x.y is available**, with **Install**, **Later** and a **What's new** link to the release page. Nothing is downloaded or installed until you click **Install**; Lumenix then downloads the release, checks its signature and restarts on the new version.
+Lumenix checks for a new version once at startup and then every 24 hours. When one is ready, a slim notice at the top of the flyout says **Lumenix vX.Y.Z is available**, with **Install**, **Later** and a **What's new** link to the release page. Nothing is downloaded or installed until you click **Install**; Lumenix then downloads the release, checks its signature and restarts on the new version.
 
 - **Later** hides the notice until the next check.
 - **Skip this version** stops that version from being offered again; a later release is still offered.

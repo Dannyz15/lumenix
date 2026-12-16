@@ -2,7 +2,7 @@
 
 Lumenix is a display control app for monitors of any brand. It runs in the notification area and controls brightness, colour, picture, input and HDR for your screens from a small Windows 11 style flyout. This guide covers installing and using the app, fixing common problems and adding support for your monitors.
 
-<!-- screenshot: flyout with two monitor cards -->
+![The Lumenix flyout with two monitor cards](media/flyout.png)
 
 ## Get started
 
