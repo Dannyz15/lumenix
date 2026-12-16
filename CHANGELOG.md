@@ -6,6 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### Improved
 
+- **Updates and release notes together:** the update check and its automatic switch moved to **Settings → About**, which also shows the release notes built into Lumenix under **What's new**.
 - The flyout is tidier: auto brightness is set up and switched on or off only in **Settings → Auto brightness**, and linked brightness moved to a **Link screens** switch with the **All screens** slider at the bottom of the flyout, below the screen cards.
 
 ### Fixed

@@ -21,6 +21,7 @@ use slint::{
 use crate::app_watch::{self, AppWatch, RestorePoint, RuleAction, RuleState};
 use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
+use crate::changelog;
 use crate::cli;
 use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, ThemeMode};
 use crate::controls::{self, Card};
@@ -38,7 +39,7 @@ use crate::profiles::{self, NameError, Profile};
 use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
 };
-use crate::settings_window::{self, UpdateState, UpdateSummary};
+use crate::settings_window::{self, ABOUT_VERSION, UpdateState, UpdateSummary};
 use crate::system_events::{self, RestoreState, SystemEvents};
 use crate::theme;
 use crate::tray::{Action as TrayAction, Tray};
@@ -55,7 +56,7 @@ pub(crate) mod ui {
 }
 
 use ui::{
-    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
+    AutoPointData, CardData, ChangelogLineData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
     Palette as UiPalette, PerAppRuleData, PictureControlData, ProfileRowData, SettingsWindow,
     Theme as UiTheme,
 };
@@ -199,7 +200,8 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let state = Rc::new(FlyoutState::default());
     let settings_state = Rc::new(SettingsState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
-    settings_window.set_version(env!("CARGO_PKG_VERSION").into());
+    settings_window.set_version(ABOUT_VERSION.into());
+    sync_changelog(&settings_window);
     apply_theme(
         &window,
         &settings_window,
@@ -963,7 +965,7 @@ fn sync_settings_window(
     window.set_tray_scroll_step(config.tray_scroll.step.index());
     window.set_idle_minutes(i32::from(config.idle.minutes));
     window.set_idle_level(i32::from(config.idle.level));
-    window.set_version(env!("CARGO_PKG_VERSION").into());
+    window.set_version(ABOUT_VERSION.into());
     window.set_hotkeys_enabled(features::is_enabled(config, Feature::Hotkeys));
 
     sync_hotkey_rows(window, settings, state);
@@ -1005,6 +1007,18 @@ fn sync_settings_window(
     {
         resume_hotkeys(config, hotkeys, state);
     }
+}
+
+/// Send the release notes compiled into the app to Settings → About.
+fn sync_changelog(window: &SettingsWindow) {
+    let lines = changelog::about_lines()
+        .into_iter()
+        .map(|line| ChangelogLineData {
+            kind: line.kind.index(),
+            text: line.text.into(),
+        })
+        .collect::<Vec<_>>();
+    window.set_changelog_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
 }
 
 /// Build and send the Monitors page rows and report preview.
@@ -5343,7 +5357,7 @@ struct UpdateCheck {
     notice: Notice,
     /// A short status line such as "Lumenix is up to date".
     message: Option<UpdateMessage>,
-    /// The last manual check, kept on the General page after the flyout line
+    /// The last manual check, kept on the About page after the flyout line
     /// has gone.
     settings_result: Option<CheckSummary>,
 }
@@ -5562,7 +5576,7 @@ impl UpdateCheck {
         self.show_message("This version won't be offered again", false);
     }
 
-    /// The line shown on Settings → General.
+    /// The line shown on Settings → About.
     fn settings_summary(&self, last_check: Option<u64>) -> UpdateSummary {
         let install_status = self
             .install

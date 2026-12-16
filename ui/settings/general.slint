@@ -1,4 +1,4 @@
-// Settings → General: startup behaviour and update checks.
+// Settings → General: appearance and startup behaviour.
 
 import { Theme } from "../theme.slint";
 import {
@@ -6,41 +6,30 @@ import {
     ChoiceRow,
     PageHeader,
     SectionHeader,
-    SettingRow,
     SettingsCard,
     SettingsDivider,
-    ThemeButton,
     ToggleRow,
 } from "components.slint";
 
 export component GeneralPage inherits VerticalLayout {
     in-out property <bool> start-with-windows;
     in-out property <bool> start-hidden;
-    in-out property <bool> update-check-automatic;
     // 0 = Follow Windows, 1 = Light, 2 = Dark.
     in-out property <int> theme-mode: 0;
     // 0 = Lumenix violet, 1 = Windows accent.
     in-out property <int> accent-choice: 0;
-    in property <string> update-status;
-    in property <bool> update-error;
-    in property <bool> update-available;
-    in property <bool> update-busy;
-    in property <string> update-version;
 
     callback start-with-windows-toggled(checked: bool);
     callback start-hidden-toggled(checked: bool);
-    callback update-check-toggled(checked: bool);
     callback theme-mode-selected(mode: int);
     callback accent-selected(accent: int);
-    callback check-now;
-    callback install-update;
 
     vertical-stretch: 0;
     spacing: 18px;
 
     PageHeader {
         title: "General";
-        description: "How Lumenix looks, starts and keeps itself up to date.";
+        description: "How Lumenix looks and starts.";
     }
 
     SectionHeader { text: "Appearance"; }
@@ -126,50 +115,5 @@ export component GeneralPage inherits VerticalLayout {
             checked: root.start-hidden;
             toggled(checked) => { root.start-hidden-toggled(checked); }
         }
-    }
-
-    SectionHeader { text: "Updates"; }
-
-    SettingsCard {
-        ToggleRow {
-            title: "Check for updates automatically";
-            description: "Look for a new version at startup and every 24 hours.";
-            checked: root.update-check-automatic;
-            toggled(checked) => { root.update-check-toggled(checked); }
-        }
-
-        SettingsDivider { }
-
-        SettingRow {
-            title: "Update status";
-            description: root.update-status;
-            description-error: root.update-error;
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: center;
-
-                ThemeButton {
-                    text: "Check now";
-                    enabled: !root.update-busy;
-                    clicked => { root.check-now(); }
-                }
-
-                if (root.update-available) : ThemeButton {
-                    text: root.update-version == "" ? "Install" : "Install " + root.update-version;
-                    primary: true;
-                    enabled: !root.update-busy;
-                    clicked => { root.install-update(); }
-                }
-            }
-        }
-    }
-
-    Text {
-        text: "Updates are always checked for a valid Lumenix signature before they are installed.";
-        font-size: 11px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: none;
     }
 }
