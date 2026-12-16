@@ -4,10 +4,6 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-### Improved
-
-- **Link screens** is only offered when every screen has hardware brightness control; it is hidden while a screen uses software dimming.
-
 ## [0.4.0] - 2026-12-16
 
 ### New
@@ -24,6 +20,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **Tidier flyout:** auto brightness is now set up and switched on or off only in **Settings → Auto brightness**. Linked brightness has moved to a **Link screens** switch at the bottom of the flyout; when it's on, an **All screens** slider there moves every screen and keeps the differences between them.
 - **Updates and release notes in one place:** **Settings → About** now has **Check for updates**, the automatic update switch, and a **What's new** list with these release notes built in.
+- **Link screens** is only offered when every screen has hardware brightness control. It is hidden while a screen uses software dimming, and comes back by itself when every screen can change its own brightness again.
 
 ### Fixed
 
