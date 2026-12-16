@@ -53,6 +53,8 @@ export struct CardData {
     error: string,
     // Whether the card should show the "Report this monitor" link.
     report-problem: bool,
+    // Whether the card should show the hub links instead of "Report this monitor".
+    hub-links: bool,
     // Windows HDR "SDR brightness" slider, shown only while HDR is on.
     hdr-enabled: bool,
     sdr-brightness: int,
@@ -1457,6 +1459,8 @@ component MonitorCard inherits VerticalLayout {
     callback input-selected(value: int);
     callback power-off-clicked;
     callback report-clicked;
+    callback hubs-clicked;
+    callback report-hub-clicked;
     callback picture-changed(code: int, value: int);
 
     property <bool> colour-open: false;
@@ -1676,7 +1680,22 @@ component MonitorCard inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    if (root.card.report-problem) : HorizontalLayout {
+    if (root.card.hub-links) : HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+
+        LinkButton {
+            text: "Hubs that work";
+            clicked => { root.hubs-clicked(); }
+        }
+
+        LinkButton {
+            text: "Report my hub";
+            clicked => { root.report-hub-clicked(); }
+        }
+    }
+
+    if (!root.card.hub-links && root.card.report-problem) : HorizontalLayout {
         alignment: start;
 
         LinkButton {
@@ -1837,6 +1856,7 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hub-links: false,
             hdr-enabled: false,
             sdr-brightness: 0,
             sdr-brightness-max: 100,
@@ -1867,6 +1887,7 @@ export component Flyout inherits Window {
             note: "",
             error: "",
             report-problem: false,
+            hub-links: false,
             hdr-enabled: false,
             sdr-brightness: 0,
             sdr-brightness-max: 100,
@@ -1886,6 +1907,8 @@ export component Flyout inherits Window {
     callback input-selected(index: int, value: int);
     callback power-off-clicked(index: int);
     callback report-monitor(index: int);
+    callback report-hub(index: int);
+    callback open-hubs;
     callback picture-changed(index: int, code: int, value: int);
     callback settings-clicked;
     // The gear opens the Settings window from the header.
@@ -2244,6 +2267,8 @@ export component Flyout inherits Window {
                         input-selected(value) => { root.input-selected(index, value); }
                         power-off-clicked => { root.power-off-clicked(index); }
                         report-clicked => { root.report-monitor(index); }
+                        hubs-clicked => { root.open-hubs(); }
+                        report-hub-clicked => { root.report-hub(index); }
                         picture-changed(code, value) => { root.picture-changed(index, code, value); }
                     }
 

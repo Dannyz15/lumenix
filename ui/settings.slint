@@ -225,6 +225,7 @@ export component SettingsWindow inherits Window {
 
     callback monitor-probe-again(index: int);
     callback monitor-report-requested(index: int);
+    callback monitor-report-hub-requested(index: int);
     callback monitor-report-closed;
     callback monitor-report-open-issue;
     callback monitor-report-copy;
@@ -481,6 +482,9 @@ export component SettingsWindow inherits Window {
                             report-requested(index) => {
                                 root.monitor-report-requested(index);
                             }
+                            report-hub-requested(index) => {
+                                root.monitor-report-hub-requested(index);
+                            }
                             report-closed => {
                                 root.monitor-report-closed();
                             }
@@ -489,6 +493,9 @@ export component SettingsWindow inherits Window {
                             }
                             copy-report => {
                                 root.monitor-report-copy();
+                            }
+                            open-url(url) => {
+                                root.open-url(url);
                             }
                         }
 

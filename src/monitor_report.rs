@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::monitors::connection::{Connection, ConnectionInfo};
+use crate::monitors::connection::{Connection, ConnectionInfo, OutputTechnology};
 use crate::monitors::probe::ProbeResult;
 use crate::monitors::quirks::EdidId;
 use crate::monitors::{BackendKind, VcpCode, vcp};
@@ -23,6 +23,34 @@ pub const ISSUE_TEMPLATE: &str = "monitor-report.yml";
 /// Base of the pre-filled monitor report issue.
 pub const ISSUE_URL_PREFIX: &str =
     "https://github.com/Dannyz15/lumenix/issues/new?template=monitor-report.yml";
+
+/// The GitHub issue form for hub reports.
+pub const HUB_ISSUE_TEMPLATE: &str = "hub-report.yml";
+
+/// Base of the pre-filled hub report issue.
+pub const HUB_ISSUE_URL_PREFIX: &str =
+    "https://github.com/Dannyz15/lumenix/issues/new?template=hub-report.yml";
+
+/// Public list of USB hubs and docks that pass DDC/CI through.
+pub const HUBS_URL: &str = "https://github.com/Dannyz15/lumenix/blob/main/docs/hubs.md";
+
+/// The exact port dropdown options in the hub report issue form.
+pub const HUB_PORT_OPTIONS: [&str; 5] = [
+    "HDMI",
+    "DisplayPort",
+    "USB-C / Thunderbolt",
+    "VGA",
+    "Other / not sure",
+];
+
+/// Hub report result when DDC/CI answers through the hub.
+pub const HUB_RESULT_WORKS: &str = "Hardware control works through the hub (DDC/CI passes)";
+
+/// Hub report result when DDC/CI is blocked through the hub.
+pub const HUB_RESULT_BLOCKED: &str = "DDC/CI is blocked (Lumenix uses software dimming)";
+
+/// The optional result shown by the hub form when the user isn't sure.
+pub const HUB_RESULT_NOT_SURE: &str = "Not sure";
 
 /// Above about this many characters the full report is left out of the link
 /// and copied to the clipboard instead.
@@ -56,6 +84,10 @@ pub struct ReportData {
     pub connection: Connection,
     /// Short connection label, e.g. `Direct (HDMI)`.
     pub connection_label: String,
+    /// Connector type Windows reported for the display output.
+    pub output_technology: OutputTechnology,
+    /// Whether DDC/CI answered for this screen at all.
+    pub ddc_answers: bool,
     /// Which backend controls the screen.
     pub backend: BackendKind,
     /// Name of the quirks entry used, when one matched.
@@ -66,6 +98,72 @@ pub struct ReportData {
     pub lumenix_version: String,
     /// Windows version shown in the report.
     pub windows_version: String,
+}
+
+/// One present USB hub, Billboard or DisplayLink device in a hub report.
+///
+/// Only the friendly name and the extracted VID/PID are kept: instance paths,
+/// serial numbers and location IDs never enter a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbHubDevice {
+    /// Friendly name Windows reports for the device.
+    pub name: String,
+    /// Only the vendor and product IDs, e.g. `VID_05E3&PID_0610`.
+    pub vid_pid: String,
+}
+
+/// Everything one hub report shows, built from the monitor report data plus
+/// the present USB hub-related devices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubReportData {
+    /// Monitor brand and model, e.g. `MSI PRO MP251`.
+    pub model: String,
+    /// EDID manufacturer and product code, when the ID has them.
+    pub edid: Option<EdidId>,
+    /// How the monitor is connected.
+    pub connection: Connection,
+    /// Short connection label, e.g. `Direct (HDMI)`.
+    pub connection_label: String,
+    /// Connector type Windows reported for the display output.
+    pub output_technology: OutputTechnology,
+    /// Whether DDC/CI answers for this screen.
+    pub ddc_answers: bool,
+    /// Which backend controls the screen.
+    pub backend: BackendKind,
+    /// Lumenix version shown in the report.
+    pub lumenix_version: String,
+    /// Windows version shown in the report.
+    pub windows_version: String,
+    /// Present USB hub-related devices found on the PC.
+    pub usb_devices: Vec<UsbHubDevice>,
+}
+
+impl HubReportData {
+    /// Build the hub report from the monitor's report data and USB devices.
+    pub fn from_report(report: &ReportData, usb_devices: Vec<UsbHubDevice>) -> Self {
+        Self {
+            model: report.model.clone(),
+            edid: report.edid.clone(),
+            connection: report.connection,
+            connection_label: report.connection_label.clone(),
+            output_technology: report.output_technology,
+            ddc_answers: report.ddc_answers,
+            backend: report.backend,
+            lumenix_version: report.lumenix_version.clone(),
+            windows_version: report.windows_version.clone(),
+            usb_devices,
+        }
+    }
+
+    /// The hub form port option for this monitor's connector.
+    pub fn port_option(&self) -> &'static str {
+        hub_port_option(self.output_technology, self.connection)
+    }
+
+    /// The hub form result option for whether DDC/CI answers.
+    pub fn result_option(&self) -> &'static str {
+        hub_result_option(self.ddc_answers)
+    }
 }
 
 /// The pre-filled GitHub issue link.
@@ -247,6 +345,453 @@ pub fn issue_url(data: &ReportData, report: &str) -> IssueLink {
             report_in_url: false,
         }
     }
+}
+
+/// Human label for the Windows output connector type.
+pub fn output_technology_label(technology: OutputTechnology) -> &'static str {
+    match technology {
+        OutputTechnology::Internal => "Internal",
+        OutputTechnology::DisplayPortExternal => "DisplayPort (external)",
+        OutputTechnology::DisplayPortEmbedded => "DisplayPort (embedded)",
+        OutputTechnology::DisplayPortUsbTunnel => "DisplayPort over USB-C tunnel",
+        OutputTechnology::Hdmi => "HDMI",
+        OutputTechnology::Dvi => "DVI",
+        OutputTechnology::Vga => "VGA",
+        OutputTechnology::Lvds => "LVDS",
+        OutputTechnology::Other => "Other",
+        OutputTechnology::Unknown => "Unknown",
+    }
+}
+
+/// The exact hub form port dropdown option for a connector.
+pub fn hub_port_option(
+    output_technology: OutputTechnology,
+    connection: Connection,
+) -> &'static str {
+    match output_technology {
+        OutputTechnology::Hdmi => "HDMI",
+        OutputTechnology::DisplayPortExternal | OutputTechnology::DisplayPortEmbedded => {
+            "DisplayPort"
+        }
+        OutputTechnology::DisplayPortUsbTunnel => "USB-C / Thunderbolt",
+        OutputTechnology::Vga => "VGA",
+        _ => match connection {
+            Connection::UsbC | Connection::Thunderbolt => "USB-C / Thunderbolt",
+            _ => "Other / not sure",
+        },
+    }
+}
+
+/// The exact hub form result dropdown option for whether DDC/CI answers.
+pub fn hub_result_option(ddc_answers: bool) -> &'static str {
+    if ddc_answers {
+        HUB_RESULT_WORKS
+    } else {
+        HUB_RESULT_BLOCKED
+    }
+}
+
+/// Extract only `VID_xxxx&PID_yyyy` from a USB instance or hardware ID.
+///
+/// Example: `USB\VID_05E3&PID_0610\5&1B517E09&0&13` becomes
+/// `VID_05E3&PID_0610`. Any serial number, location or instance suffix is
+/// dropped.
+pub fn usb_vid_pid(instance_id: &str) -> Option<String> {
+    let upper = instance_id.to_ascii_uppercase();
+    let vid_start = upper.find("VID_")?;
+    if vid_start > 0 {
+        let previous = upper.as_bytes()[vid_start - 1];
+        if previous.is_ascii_alphanumeric() || previous == b'_' {
+            return None;
+        }
+    }
+    let vid = upper.get(vid_start + 4..vid_start + 8)?;
+    if !vid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rest = upper.get(vid_start + 8..)?.strip_prefix('&')?;
+    let rest = rest.strip_prefix("PID_")?;
+    let pid = rest.get(..4)?;
+    if !pid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    if rest
+        .as_bytes()
+        .get(4)
+        .is_some_and(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(format!("VID_{vid}&PID_{pid}"))
+}
+
+/// Whether an ID string contains a USB class code such as `Class_09`.
+fn has_usb_class(text: &str, code: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    let mut rest = upper.as_str();
+    while let Some(position) = rest.find("CLASS_") {
+        let after = &rest[position + "CLASS_".len()..];
+        if after
+            .get(..2)
+            .is_some_and(|found| found.eq_ignore_ascii_case(code))
+        {
+            let boundary = after
+                .as_bytes()
+                .get(2)
+                .is_none_or(|byte| !byte.is_ascii_hexdigit());
+            if boundary {
+                return true;
+            }
+        }
+        rest = &after[1..];
+    }
+    false
+}
+
+/// Whether a USB device is a hub (class 0x09), a USB Billboard device
+/// (USB-C alternate mode, class 0x11) or a DisplayLink device (VID 0x17E9).
+pub fn is_usb_hub_related(
+    instance_id: &str,
+    hardware_ids: &[String],
+    compatible_ids: &[String],
+) -> bool {
+    let displaylink = usb_vid_pid(instance_id).is_some_and(|id| id.starts_with("VID_17E9&"))
+        || hardware_ids
+            .iter()
+            .any(|id| usb_vid_pid(id).is_some_and(|id| id.starts_with("VID_17E9&")));
+    displaylink
+        || hardware_ids
+            .iter()
+            .chain(compatible_ids.iter())
+            .any(|id| has_usb_class(id, "09") || has_usb_class(id, "11") || is_usb_hub_id(id))
+}
+
+/// Whether an ID is Windows' generic hub ID, such as `USB\USB20_HUB` or
+/// `USB\USB30_HUB`. Hubs driven by the inbox hub driver report these compatible
+/// IDs instead of a `Class_09` code.
+fn is_usb_hub_id(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    upper
+        .strip_prefix("USB\\USB")
+        .is_some_and(|rest| rest.ends_with("_HUB"))
+}
+
+/// Build the report entry for one USB device when it is hub-related.
+///
+/// Only the cleaned friendly name and extracted VID/PID are kept.
+pub fn usb_hub_device(
+    name: &str,
+    instance_id: &str,
+    hardware_ids: &[String],
+    compatible_ids: &[String],
+) -> Option<UsbHubDevice> {
+    if !is_usb_hub_related(instance_id, hardware_ids, compatible_ids) {
+        return None;
+    }
+    let vid_pid =
+        usb_vid_pid(instance_id).or_else(|| hardware_ids.iter().find_map(|id| usb_vid_pid(id)))?;
+    let name = clean(name);
+    let name = if name.is_empty() {
+        "USB device".to_owned()
+    } else {
+        name
+    };
+    Some(UsbHubDevice { name, vid_pid })
+}
+
+/// Format the plain-text hub report shown in the preview and copied by Copy.
+///
+/// The report contains the monitor identity, connection and output technology,
+/// whether DDC/CI answers, the backend, versions, and only the friendly names
+/// and VID/PID pairs of present hub-related USB devices. Serial numbers,
+/// user names and device instance paths are never included.
+pub fn format_hub_report(data: &HubReportData) -> String {
+    let model = clean(&data.model);
+    let mut text = String::new();
+    text.push_str("Hub report\n\n");
+    let _ = writeln!(text, "Monitor: {model}");
+    match &data.edid {
+        Some(edid) => {
+            let _ = writeln!(
+                text,
+                "EDID: {} 0x{:04X}",
+                clean(&edid.manufacturer),
+                edid.product
+            );
+        }
+        None => text.push_str("EDID: not reported\n"),
+    }
+    let _ = writeln!(text, "Connection: {}", clean(&data.connection_label));
+    let _ = writeln!(
+        text,
+        "Windows output technology: {}",
+        output_technology_label(data.output_technology)
+    );
+    let _ = writeln!(
+        text,
+        "DDC/CI answers: {}",
+        if data.ddc_answers { "yes" } else { "no" }
+    );
+    let _ = writeln!(text, "Backend: {}", backend_label(data.backend));
+    let _ = writeln!(text, "Lumenix version: {}", clean(&data.lumenix_version));
+    let _ = writeln!(text, "Windows version: {}", clean(&data.windows_version));
+
+    text.push_str("\nUSB hub-related devices:\n");
+    if data.usb_devices.is_empty() {
+        text.push_str("- None found\n");
+    } else {
+        for device in &data.usb_devices {
+            let name = clean(&device.name);
+            let name = if name.is_empty() {
+                "USB device"
+            } else {
+                name.as_str()
+            };
+            let vid_pid = clean(&device.vid_pid);
+            let _ = writeln!(text, "- {name} ({vid_pid})");
+        }
+    }
+    strip_serials(&text)
+}
+
+/// Build the pre-filled GitHub hub report issue link.
+///
+/// Uses the same length limit and fallback as [`issue_url`]: when the full URL
+/// would exceed [`MAX_ISSUE_URL_LENGTH`], the `report` field is left out and
+/// the caller copies the report to the clipboard.
+pub fn hub_issue_url(data: &HubReportData, report: &str) -> IssueLink {
+    let model = clean(&data.model);
+    let title = format!("Hub report: {model}");
+    let result = data.result_option();
+    // The `hub`, `port` and `direct` fields stay empty for the user to fill
+    // in. Windows only knows the computer side of the link (a hub with an
+    // HDMI port often shows as DisplayPort over USB-C), so the hub's own port
+    // can't be guessed; the report text still lists what Windows reports.
+    let prefix = format!(
+        "{}&title={}&hub=&monitor={}&port=&result={}&direct=",
+        HUB_ISSUE_URL_PREFIX,
+        url_encode(&title),
+        url_encode(&model),
+        url_encode(result),
+    );
+    let full = format!("{prefix}&report={}", url_encode(report));
+    if full.len() <= MAX_ISSUE_URL_LENGTH {
+        IssueLink {
+            url: full,
+            report_in_url: true,
+        }
+    } else {
+        IssueLink {
+            url: prefix,
+            report_in_url: false,
+        }
+    }
+}
+
+/// Enumerate present USB hub-related devices for a hub report.
+///
+/// This calls SetupAPI and can take a little while, so run it on a background
+/// thread, never on the UI thread.
+#[cfg(windows)]
+pub fn list_usb_hub_devices() -> Vec<UsbHubDevice> {
+    use std::mem::size_of;
+
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_ALLCLASSES, DIGCF_PRESENT, HDEVINFO, SP_DEVINFO_DATA, SPDRP_COMPATIBLEIDS,
+        SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+    };
+    use windows::core::PCWSTR;
+
+    struct DeviceInfoSet(HDEVINFO);
+    impl Drop for DeviceInfoSet {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from SetupDiGetClassDevsW and is
+            // destroyed exactly once here.
+            let _ = unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+        }
+    }
+
+    // SAFETY: the class GUID filter is null (all classes) and the enumerator
+    // and parent window are null/static. The flags only select present devices.
+    let Ok(info_set) = (unsafe {
+        SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
+    }) else {
+        return Vec::new();
+    };
+    let info_set = DeviceInfoSet(info_set);
+
+    let mut devices = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info_set` is live and `info` is a valid output struct with
+        // its size set.
+        if unsafe { SetupDiEnumDeviceInfo(info_set.0, index, &mut info) }.is_err() {
+            break;
+        }
+        index += 1;
+        let Some(instance_id) = device_instance_id(info_set.0, &info) else {
+            continue;
+        };
+        if !instance_id.to_ascii_uppercase().starts_with("USB\\") {
+            continue;
+        }
+        let hardware_ids = registry_multi_string(info_set.0, &info, SPDRP_HARDWAREID);
+        let compatible_ids = registry_multi_string(info_set.0, &info, SPDRP_COMPATIBLEIDS);
+        if !is_usb_hub_related(&instance_id, &hardware_ids, &compatible_ids) {
+            continue;
+        }
+        let name = registry_string(info_set.0, &info, SPDRP_FRIENDLYNAME)
+            .or_else(|| registry_string(info_set.0, &info, SPDRP_DEVICEDESC))
+            .unwrap_or_default();
+        if let Some(device) = usb_hub_device(&name, &instance_id, &hardware_ids, &compatible_ids) {
+            devices.push(device);
+        }
+    }
+    devices.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.vid_pid.cmp(&right.vid_pid))
+    });
+    devices
+}
+
+/// There is no USB hub enumeration outside Windows.
+#[cfg(not(windows))]
+pub fn list_usb_hub_devices() -> Vec<UsbHubDevice> {
+    Vec::new()
+}
+
+/// Read one device's instance ID (used only to find its class and VID/PID;
+/// the ID itself is never put in a report).
+#[cfg(windows)]
+fn device_instance_id(
+    info_set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    info: &windows::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+) -> Option<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDeviceInstanceIdW;
+
+    let mut required = 0u32;
+    // SAFETY: `info_set` and `info` are valid; no buffer is passed, only the
+    // out-pointer for the required size.
+    let _ = unsafe { SetupDiGetDeviceInstanceIdW(info_set, info, None, Some(&mut required)) };
+    if required == 0 || required > 1024 {
+        return None;
+    }
+    let mut buffer = vec![0u16; required as usize];
+    // SAFETY: `buffer` has `required` UTF-16 units and is valid for the call.
+    unsafe { SetupDiGetDeviceInstanceIdW(info_set, info, Some(&mut buffer), None) }.ok()?;
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// Read one REG_SZ/REG_MULTI_SZ registry property as raw bytes.
+#[cfg(windows)]
+fn registry_property_bytes(
+    info_set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    info: &windows::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+    property: windows::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_REGISTRY_PROPERTY,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDeviceRegistryPropertyW;
+
+    let mut required = 0u32;
+    // SAFETY: `info_set` and `info` are valid; no buffer is passed, only the
+    // out-pointer for the required size.
+    let _ = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(info_set, info, property, None, None, Some(&mut required))
+    };
+    if required == 0 || required > 64 * 1024 {
+        return None;
+    }
+    let mut buffer = vec![0u8; required as usize];
+    // SAFETY: `buffer` has `required` bytes and is valid for the call.
+    let result = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(
+            info_set,
+            info,
+            property,
+            None,
+            Some(buffer.as_mut_slice()),
+            None,
+        )
+    };
+    result.ok()?;
+    Some(buffer)
+}
+
+/// Decode UTF-16 bytes into a single trimmed string.
+#[cfg(windows)]
+fn decode_utf16_single(bytes: &[u8]) -> String {
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = chunks
+        .iter()
+        .map(|chunk| u16::from_ne_bytes(*chunk))
+        .collect();
+    let end = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end]).trim().to_owned()
+}
+
+/// Decode a REG_MULTI_SZ property into trimmed non-empty strings.
+#[cfg(windows)]
+fn decode_utf16_multi(bytes: &[u8]) -> Vec<String> {
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = chunks
+        .iter()
+        .map(|chunk| u16::from_ne_bytes(*chunk))
+        .collect();
+    let mut strings = Vec::new();
+    let mut start = 0usize;
+    while start < units.len() {
+        let end = units[start..]
+            .iter()
+            .position(|&unit| unit == 0)
+            .map(|offset| start + offset)
+            .unwrap_or(units.len());
+        if end == start {
+            break;
+        }
+        let text = String::from_utf16_lossy(&units[start..end]);
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            strings.push(trimmed.to_owned());
+        }
+        start = end + 1;
+    }
+    strings
+}
+
+/// Read one single-string device registry property.
+#[cfg(windows)]
+fn registry_string(
+    info_set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    info: &windows::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+    property: windows::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_REGISTRY_PROPERTY,
+) -> Option<String> {
+    let bytes = registry_property_bytes(info_set, info, property)?;
+    let text = decode_utf16_single(&bytes);
+    (!text.is_empty()).then_some(text)
+}
+
+/// Read one multi-string device registry property.
+#[cfg(windows)]
+fn registry_multi_string(
+    info_set: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    info: &windows::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+    property: windows::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_REGISTRY_PROPERTY,
+) -> Vec<String> {
+    registry_property_bytes(info_set, info, property)
+        .map(|bytes| decode_utf16_multi(&bytes))
+        .unwrap_or_default()
 }
 
 /// Percent-encode one URL query value, leaving only RFC 3986 unreserved bytes.
@@ -577,6 +1122,8 @@ mod tests {
             }),
             connection: Connection::Direct,
             connection_label: "Direct (HDMI)".to_owned(),
+            output_technology: OutputTechnology::Hdmi,
+            ddc_answers: true,
             backend: BackendKind::Ddc,
             quirk_entry: Some("MSI PRO MP251".to_owned()),
             works: "Working: Brightness, Contrast, Input".to_owned(),
@@ -738,6 +1285,7 @@ mod tests {
                 connection: Connection::Direct,
                 label: "Direct (HDMI)",
                 explanation: None,
+                output_technology: OutputTechnology::Hdmi,
             }),
             "HDMI (direct)"
         );
@@ -777,6 +1325,280 @@ mod tests {
         assert!(link.report_in_url);
         assert!(link.url.ends_with(&format!("&report={report}")));
         assert_eq!(link.url.len(), MAX_ISSUE_URL_LENGTH);
+    }
+
+    fn sample_hub_report() -> HubReportData {
+        let mut report = sample_report();
+        report.model = "MSI PRO MP251".to_owned();
+        report.connection = Connection::UsbC;
+        report.connection_label = "USB-C".to_owned();
+        report.output_technology = OutputTechnology::Hdmi;
+        report.ddc_answers = false;
+        report.backend = BackendKind::Software;
+        let hardware_ids = vec![r"USB\VID_05E3&PID_0610&REV_0610".to_owned()];
+        let compatible_ids = vec![
+            r"USB\Class_09&SubClass_00&Prot_02".to_owned(),
+            r"USB\Class_09".to_owned(),
+        ];
+        let device = usb_hub_device(
+            "Generic USB Hub",
+            r"USB\VID_05E3&PID_0610\5&1B517E09&0&13",
+            &hardware_ids,
+            &compatible_ids,
+        )
+        .unwrap_or_else(|| panic!("the sample hub should be recognized"));
+        HubReportData::from_report(&report, vec![device])
+    }
+
+    #[test]
+    fn hub_report_text_lists_clean_fields_and_usb_ids_only() {
+        let data = sample_hub_report();
+        let text = format_hub_report(&data);
+
+        assert!(text.contains("Hub report"));
+        assert!(text.contains("Monitor: MSI PRO MP251"));
+        assert!(text.contains("EDID: CND 0x60D2"));
+        assert!(text.contains("Connection: USB-C"));
+        assert!(text.contains("Windows output technology: HDMI"));
+        assert!(text.contains("DDC/CI answers: no"));
+        assert!(text.contains("Backend: Software"));
+        assert!(text.contains("Lumenix version: 0.3.0"));
+        assert!(text.contains("Windows version: Windows 11 10.0.26100"));
+        assert!(text.contains("USB hub-related devices:"));
+        assert!(text.contains("- Generic USB Hub (VID_05E3&PID_0610)"));
+        assert!(!text.contains("5&1B517E09&0&13"));
+        assert!(!text.contains(r"USB\VID_05E3"));
+        assert!(!text.contains("SN12345678"));
+        assert!(!text.contains("SECRET9876"));
+
+        let mut working = data.clone();
+        working.ddc_answers = true;
+        working.backend = BackendKind::Ddc;
+        working.usb_devices.clear();
+        let text = format_hub_report(&working);
+        assert!(text.contains("DDC/CI answers: yes"));
+        assert!(text.contains("Backend: DDC/CI"));
+        assert!(text.contains("- None found"));
+    }
+
+    #[test]
+    fn hub_issue_url_uses_form_ids_encoding_and_result_text() {
+        let data = sample_hub_report();
+        let report = format_hub_report(&data);
+        let link = hub_issue_url(&data, &report);
+
+        assert!(link.report_in_url);
+        assert!(link.url.starts_with(HUB_ISSUE_URL_PREFIX));
+        assert!(link.url.contains("?template=hub-report.yml"));
+        assert!(
+            link.url
+                .contains("&title=Hub%20report%3A%20MSI%20PRO%20MP251")
+        );
+        assert!(link.url.contains("&hub=&monitor=MSI%20PRO%20MP251"));
+        assert!(link.url.contains("&port=&result="));
+        assert!(link.url.contains(
+            "&result=DDC%2FCI%20is%20blocked%20%28Lumenix%20uses%20software%20dimming%29"
+        ));
+        assert!(link.url.contains("&direct=&report=Hub%20report%0A"));
+        assert!(!link.url.contains("monitor-report.yml"));
+        assert!(link.url.len() <= MAX_ISSUE_URL_LENGTH);
+
+        let mut working = data.clone();
+        working.model = "Dell U2723QE & Co".to_owned();
+        working.ddc_answers = true;
+        let link = hub_issue_url(&working, "report");
+        assert!(
+            link.url
+                .contains("&title=Hub%20report%3A%20Dell%20U2723QE%20%26%20Co")
+        );
+        assert!(link.url.contains("&monitor=Dell%20U2723QE%20%26%20Co"));
+        assert!(link.url.contains(
+            "&result=Hardware%20control%20works%20through%20the%20hub%20%28DDC%2FCI%20passes%29"
+        ));
+    }
+
+    #[test]
+    fn a_long_hub_report_is_left_out_of_the_link() {
+        let data = sample_hub_report();
+        let report = "x".repeat(MAX_ISSUE_URL_LENGTH);
+        let link = hub_issue_url(&data, &report);
+
+        assert!(!link.report_in_url);
+        assert!(!link.url.contains("&report="));
+        assert!(link.url.starts_with(HUB_ISSUE_URL_PREFIX));
+        assert!(link.url.contains("&port=&result="));
+        assert!(link.url.len() <= MAX_ISSUE_URL_LENGTH);
+    }
+
+    #[test]
+    fn generic_windows_hub_ids_count_as_hubs() {
+        let device = usb_hub_device(
+            "Generic SuperSpeed USB Hub",
+            r"USB\VID_05E3&PID_0626\6&FE1817A&1&3",
+            &[
+                r"USB\VID_05E3&PID_0626&REV_0663".to_owned(),
+                r"USB\VID_05E3&PID_0626".to_owned(),
+            ],
+            &[r"USB\USB30_HUB".to_owned()],
+        );
+        assert_eq!(
+            device,
+            Some(UsbHubDevice {
+                name: "Generic SuperSpeed USB Hub".to_owned(),
+                vid_pid: "VID_05E3&PID_0626".to_owned(),
+            })
+        );
+        assert!(is_usb_hub_related(
+            r"USB\VID_05E3&PID_0610\5&1B517E09&0&13",
+            &[],
+            &[r"USB\USB20_HUB".to_owned()]
+        ));
+        assert!(!is_usb_hub_related(
+            r"USB\VID_04F2&PID_B802\1",
+            &[],
+            &[r"USB\COMPOSITE".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn hub_port_options_match_the_form_dropdown() {
+        let cases = [
+            (OutputTechnology::Hdmi, Connection::Direct, "HDMI"),
+            (
+                OutputTechnology::DisplayPortExternal,
+                Connection::Direct,
+                "DisplayPort",
+            ),
+            (
+                OutputTechnology::DisplayPortUsbTunnel,
+                Connection::UsbC,
+                "USB-C / Thunderbolt",
+            ),
+            (OutputTechnology::Vga, Connection::Direct, "VGA"),
+            (
+                OutputTechnology::Dvi,
+                Connection::Direct,
+                "Other / not sure",
+            ),
+            (
+                OutputTechnology::Unknown,
+                Connection::UsbC,
+                "USB-C / Thunderbolt",
+            ),
+            (
+                OutputTechnology::Unknown,
+                Connection::Unknown,
+                "Other / not sure",
+            ),
+        ];
+        for (technology, connection, expected) in cases {
+            let option = hub_port_option(technology, connection);
+            assert!(HUB_PORT_OPTIONS.contains(&option));
+            assert_eq!(option, expected);
+        }
+        assert_eq!(
+            hub_result_option(true),
+            "Hardware control works through the hub (DDC/CI passes)"
+        );
+        assert_eq!(
+            hub_result_option(false),
+            "DDC/CI is blocked (Lumenix uses software dimming)"
+        );
+        assert_eq!(HUB_RESULT_WORKS, hub_result_option(true));
+        assert_eq!(HUB_RESULT_BLOCKED, hub_result_option(false));
+        assert_eq!(HUB_RESULT_NOT_SURE, "Not sure");
+    }
+
+    #[test]
+    fn usb_vid_pid_keeps_only_the_vendor_and_product_ids() {
+        assert_eq!(
+            usb_vid_pid(r"USB\VID_05E3&PID_0610\5&1B517E09&0&13"),
+            Some("VID_05E3&PID_0610".to_owned())
+        );
+        assert_eq!(
+            usb_vid_pid(r"usb\vid_17e9&pid_4301\5&2"),
+            Some("VID_17E9&PID_4301".to_owned())
+        );
+        assert_eq!(usb_vid_pid(r"USB\ROOT_HUB30\4&1234"), None);
+        assert_eq!(usb_vid_pid(r"USB\VID_05E3\5&1234"), None);
+        assert_eq!(usb_vid_pid("not a usb id"), None);
+    }
+
+    #[test]
+    fn hub_related_usb_devices_follow_hub_billboard_and_displaylink_rules() {
+        let instance = r"USB\VID_05E3&PID_0610\5&1B517E09&0&13";
+        let hardware = vec![r"USB\VID_05E3&PID_0610&REV_0610".to_owned()];
+        let hub_compatible = vec![
+            r"USB\Class_09&SubClass_00&Prot_02".to_owned(),
+            r"USB\Class_09".to_owned(),
+        ];
+        assert!(is_usb_hub_related(instance, &hardware, &hub_compatible));
+        let Some(device) = usb_hub_device("Generic USB Hub", instance, &hardware, &hub_compatible)
+        else {
+            panic!("the generic hub should be included");
+        };
+        assert_eq!(
+            device,
+            UsbHubDevice {
+                name: "Generic USB Hub".to_owned(),
+                vid_pid: "VID_05E3&PID_0610".to_owned(),
+            }
+        );
+
+        let billboard_compatible = vec![r"USB\Class_11&SubClass_00&Prot_00".to_owned()];
+        assert!(is_usb_hub_related(
+            r"USB\VID_05E3&PID_0626\5&1B517E09&0&14",
+            &[],
+            &billboard_compatible
+        ));
+
+        let displaylink = r"USB\VID_17E9&PID_4301\5&3";
+        let displaylink_hardware = vec![r"USB\VID_17E9&PID_4301".to_owned()];
+        assert!(is_usb_hub_related(displaylink, &[], &[]));
+        assert!(is_usb_hub_related(displaylink, &displaylink_hardware, &[]));
+        let Some(link) = usb_hub_device(
+            "DisplayLink USB Device",
+            displaylink,
+            &displaylink_hardware,
+            &[],
+        ) else {
+            panic!("the DisplayLink device should be included");
+        };
+        assert_eq!(link.vid_pid, "VID_17E9&PID_4301");
+
+        let unrelated = vec![r"USB\Class_08&SubClass_06&Prot_50".to_owned()];
+        assert!(!is_usb_hub_related(
+            r"USB\VID_1234&PID_5678\5&4",
+            &[],
+            &unrelated
+        ));
+        assert_eq!(
+            usb_hub_device(
+                "Mass storage",
+                r"USB\VID_1234&PID_5678\5&4",
+                &[],
+                &unrelated
+            ),
+            None
+        );
+        // A serial suffix that looks like a class code is ignored: class
+        // codes only come from the hardware/compatible ID properties.
+        assert!(!is_usb_hub_related(
+            r"USB\VID_1234&PID_5678\Class_09",
+            &[],
+            &[]
+        ));
+        // Hub-related devices without a VID/PID can't be reduced to the
+        // report's VID/PID only format.
+        assert_eq!(
+            usb_hub_device(
+                "USB Root Hub",
+                r"USB\ROOT_HUB30\4&1234",
+                &[],
+                &hub_compatible
+            ),
+            None
+        );
     }
 
     #[test]

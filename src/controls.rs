@@ -57,6 +57,9 @@ pub struct Card {
     pub note: String,
     /// Whether the card should offer the "Report this monitor" link.
     pub report_problem: bool,
+    /// Whether the card should offer the hub links ("Hubs that work" and
+    /// "Report my hub") instead of "Report this monitor".
+    pub hub_links: bool,
     /// Windows HDR state and SDR content brightness for this screen.
     pub hdr: HdrState,
     /// Whether this is a built-in panel, where Windows uses the normal
@@ -133,6 +136,8 @@ pub fn card(state: &MonitorState) -> Card {
         .map(|value| value.current);
     let internal = state.info.kind == BackendKind::Laptop
         || state.connection.connection == Connection::Internal;
+    let hub_links = state.connection.connection == Connection::DisplayLink
+        || state.note == crate::worker::DDC_TIP;
 
     Card {
         id: state.info.id.clone(),
@@ -149,6 +154,7 @@ pub fn card(state: &MonitorState) -> Card {
         can_power_off: inputs::power_off_value(state.caps.as_ref()).is_some(),
         note: state.note.clone(),
         report_problem: crate::monitors_page::has_problem(state),
+        hub_links,
         hdr: state.hdr,
         internal,
         picture_controls: crate::monitors::vendor::state_picture_controls(state),

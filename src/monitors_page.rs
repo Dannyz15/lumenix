@@ -128,6 +128,8 @@ fn page_row(
         probe: state.probe.clone(),
         connection,
         connection_label: connection_label.clone(),
+        output_technology: state.connection.output_technology,
+        ddc_answers: ddc_answers(state),
         backend: backend_kind,
         quirk_entry: quirk_entry.clone(),
         works,
@@ -151,6 +153,19 @@ fn page_row(
         picture_controls,
         report,
     }
+}
+
+/// Whether DDC/CI answered for this screen at all.
+///
+/// Software-dimmed screens, silent screens and DisplayLink docks don't have a
+/// DDC/CI answer. A `software_brightness` quirk still answers DDC/CI for the
+/// rest of its controls, so it counts as answering.
+fn ddc_answers(state: &MonitorState) -> bool {
+    matches!(state.info.kind, BackendKind::Ddc | BackendKind::Fake)
+        && !state.info.silent
+        && state.connection.connection != crate::monitors::connection::Connection::DisplayLink
+        && state.note != crate::worker::DDC_TIP
+        && (state.caps_text.is_some() || state.brightness.is_some() || !state.values.is_empty())
 }
 
 fn model_name(state: &MonitorState) -> String {
@@ -401,6 +416,8 @@ mod tests {
             Some(0x60D2)
         );
         assert_eq!(msi_row.report.connection, connection::Connection::Direct);
+        assert_eq!(msi_row.report.output_technology, OutputTechnology::Hdmi);
+        assert!(msi_row.report.ddc_answers);
         assert_eq!(msi_row.report.backend, BackendKind::Fake);
 
         let laptop_row = &page.rows[1];
