@@ -2,7 +2,7 @@
 
 Lumenix is a Windows app that runs in the notification area. There is no account and no setup wizard: install it, find the tray icon and your screens appear in the flyout.
 
-<!-- screenshot: flyout with two monitor cards -->
+![The Lumenix flyout with two monitor cards](media/flyout.png)
 
 ## Download and install
 
@@ -67,6 +67,8 @@ The **Start hidden in the tray** switch in **Settings → General** keeps the fl
 Lumenix checks for a new version once at startup and then every 24 hours. When one is ready, a slim notice at the top of the flyout says **Lumenix vX.Y.Z is available** with **Install**, **Later**, **Skip this version** and **What's new**. Nothing is downloaded or installed until you click **Install**. Lumenix checks the release signature before installing and refuses a tampered or unsigned update.
 
 **Settings → About** shows the version and update status. Use **Check for updates** to check yourself, even when automatic checks are off, and switch **Check for updates automatically** on or off. When a new version is ready, **Install** appears there too. **Check for updates** reports **Lumenix is up to date** when there is nothing new. The built-in **What's new** section shows the release notes compiled into the app. **Check for updates** and **Install update v...** are also in the tray menu.
+
+![Settings → About with the update check and What's new](media/settings-about.png)
 
 ## Uninstall
 

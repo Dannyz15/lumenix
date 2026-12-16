@@ -7,7 +7,7 @@ If a screen is missing or a control doesn't appear, start with **Settings → Mo
 ## A monitor is missing or has no brightness slider
 
 - Check that the monitor is on, connected and visible in Windows display settings. Lumenix lists the screens Windows reports as active.
-- For an external monitor, Lumenix needs **DDC/CI** enabled in the monitor's own on-screen menu. See [Turn on DDC/CI in the monitor menu](#turn-on-ddc-ci-in-the-monitor-menu).
+- For an external monitor, Lumenix needs **DDC/CI** enabled in the monitor's own on-screen menu. See [Turn on DDC/CI in the monitor menu](#turn-on-ddcci-in-the-monitor-menu).
 - If **DDC/CI** is off or blocked, the screen can still appear with a **Software** badge and a brightness slider while **Software dimming** is on. It is on by default; check **Settings → Features → Software dimming**.
 - If the screen is connected through a USB-C hub, dock or adapter, the hub may be blocking DDC/CI. See [USB-C hubs, docks and DisplayLink](#usb-c-hubs-docks-and-displaylink) and [USB hubs, docks and adapters](hubs.md).
 - In **Settings → Monitors**, click **Probe again** on a hardware-controlled screen to re-check its controls without restarting Lumenix. If the screen is currently shown as **Software**, it has no hardware controls to probe; unplug and reconnect it or restart Lumenix so it is scanned again.
@@ -73,6 +73,8 @@ It waits about two seconds for the burst of Windows messages to settle, then ret
 The probe reads brightness, contrast, colour preset, sharpness and gamma, writes back the value it just read and reads it again. Input, power mode, display mode and brand-specific picture codes are read only. Factory reset is never sent, and any value that changed during the probe is put back. Controls that fail are hidden.
 
 **Probe again** needs a hardware-controlled screen. A screen shown as **Software** has no hardware controls to check.
+
+![Settings → Monitors with Probe again, Report my monitor and Report my hub](media/settings-monitors.png)
 
 ## Report my monitor
 
