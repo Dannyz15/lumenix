@@ -1,0 +1,57 @@
+name: Hub or dock report
+description: Tell us whether brightness control works through your USB hub, dock or adapter
+labels: [hub-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Lumenix's **Report my hub** button fills in most of this for you. Your report is added to the [list of USB hubs and docks](https://github.com/Dannyz15/lumenix/blob/main/docs/hubs.md), so other people know which ones work.
+  - type: input
+    id: hub
+    attributes:
+      label: Hub, dock or adapter brand and model
+      description: As printed on the box or the label, including the version if there is one.
+      placeholder: e.g. TP-Link UH6120C V1
+    validations:
+      required: true
+  - type: input
+    id: monitor
+    attributes:
+      label: Monitor brand and model
+      placeholder: e.g. MSI PRO MP251
+    validations:
+      required: true
+  - type: dropdown
+    id: port
+    attributes:
+      label: Which port on the hub is the monitor connected to?
+      options:
+        - HDMI
+        - DisplayPort
+        - USB-C / Thunderbolt
+        - VGA
+        - Other / not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      description: Lumenix shows a **Software** badge on the card when DDC/CI doesn't get through.
+      options:
+        - Hardware control works through the hub (DDC/CI passes)
+        - DDC/CI is blocked (Lumenix uses software dimming)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: direct
+    attributes:
+      label: Does brightness work when the monitor is plugged in directly, without the hub?
+      description: This tells us whether the hub or the monitor is the reason.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report data (from the Report my hub button)
+      description: Connection type, DDC/CI result, hub chip IDs and versions. No serial numbers.
+      render: text

@@ -38,6 +38,8 @@ Lumenix is a display control app for Windows. It controls brightness, colour, in
 - External monitors over DDC/CI and laptop panels over WMI
 - USB monitors (Apple Studio Display, Pro Display XDR, LG UltraFine): brightness, **untested on real hardware** — please report
 
+Using a USB-C hub, dock or adapter? Some pass DDC/CI and some don't; see [USB hubs, docks and adapters](docs/hubs.md).
+
 ## Download
 
 Get the latest installer from [Releases](https://github.com/Dannyz15/lumenix/releases/latest). See [what's new](CHANGELOG.md) in each version.
