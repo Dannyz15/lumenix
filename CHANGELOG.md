@@ -7,6 +7,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 ### Improved
 
 - **Tidier Settings window:** every page now uses the same rounded cards, row spacing and aligned controls; **About** keeps the Slint attribution in a smaller card at the bottom and **Monitors** puts each screen's details in one card.
+- **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
 
 ## [1.0.0] - 2026-12-16
 

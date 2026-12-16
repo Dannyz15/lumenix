@@ -1002,6 +1002,9 @@ fn sync_settings_window(
 
     window.set_profile_error(state.profile_error.borrow().as_deref().unwrap_or("").into());
     window.set_profile_save_confirm(state.profile_save_confirm.get());
+    window.set_next_profile_keys(
+        hotkeys::display_text(HotkeyAction::NextProfile.text(&config.hotkeys)).into(),
+    );
     window.set_per_app_enabled(features::is_enabled(config, Feature::PerAppProfiles));
     window.set_per_app_error(state.per_app_error.borrow().as_deref().unwrap_or("").into());
 
@@ -1297,9 +1300,9 @@ fn sync_profile_rows(window: &SettingsWindow, settings: &Settings, state: &Setti
         .map(|profile| ProfileRowData {
             name: profile.name.as_str().into(),
             detail: if profile.include_colour {
-                "Brightness + colour"
+                "Colour ✓"
             } else {
-                "Brightness only"
+                "Colour —"
             }
             .into(),
             active: active.is_some_and(|name| same_profile_name(name, &profile.name)),
