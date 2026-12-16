@@ -83,6 +83,7 @@ mod imp {
                 id: self.id.clone(),
                 name: "Laptop screen".into(),
                 kind: BackendKind::Laptop,
+                silent: false,
             }
         }
     }
@@ -651,6 +652,7 @@ mod imp {
                     id: id(LAPTOP),
                     name: "Laptop screen".into(),
                     kind: BackendKind::Laptop,
+                    silent: false,
                 }]
             );
             assert_eq!(backend.kind(), BackendKind::Laptop);

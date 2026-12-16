@@ -75,6 +75,8 @@ pub enum Error {
     Monitor(MonitorError),
     /// No monitor matched the requested number or ID.
     UnknownMonitor { selector: String, available: usize },
+    /// The monitor is connected but does not answer DDC/CI.
+    Silent { name: String },
     /// Windows did not provide a location.
     Location(LocationError),
     /// Writing to the terminal failed.
@@ -93,6 +95,10 @@ impl fmt::Display for Error {
                 f,
                 "no monitor matches {selector:?} ({available} monitor(s) available; use --list)"
             ),
+            Error::Silent { name } => write!(
+                f,
+                "{name} is not answering DDC/CI; use software dimming in the app"
+            ),
             Error::Location(error) => error.fmt(f),
             Error::Output(error) => write!(f, "cannot write output: {error}"),
         }
@@ -105,7 +111,7 @@ impl std::error::Error for Error {
             Error::Monitor(error) => Some(error),
             Error::Location(error) => Some(error),
             Error::Output(error) => Some(error),
-            Error::Usage(_) | Error::UnknownMonitor { .. } => None,
+            Error::Usage(_) | Error::UnknownMonitor { .. } | Error::Silent { .. } => None,
         }
     }
 }
@@ -275,6 +281,7 @@ pub fn execute(
         Command::List => list(backends, out),
         Command::Get { monitor, code } => {
             let found = find_monitor(backends, monitor)?;
+            ensure_answering(&found)?;
             let value = backend_mut(backends, found.backend)?.get_vcp(&found.info.id, *code)?;
             print_value(out, &found, *code, value)
         }
@@ -291,6 +298,7 @@ pub fn execute(
                 .into());
             }
             let found = find_monitor(backends, monitor)?;
+            ensure_answering(&found)?;
             let backend = backend_mut(backends, found.backend)?;
             backend.set_vcp(&found.info.id, *code, *value)?;
             let value = backend.get_vcp(&found.info.id, *code)?;
@@ -327,12 +335,22 @@ fn collect_monitors(
         match backend.enumerate() {
             Ok(infos) => {
                 for info in infos {
-                    // Two backends can list the same monitor; the first one keeps it.
+                    // Two backends can list the same monitor. A backend that can
+                    // control it wins over one that only sees it as silent.
                     if seen.insert(info.id.clone()) {
                         monitors.push(Candidate {
                             info,
                             backend: index,
                         });
+                    } else if let Some(existing) =
+                        monitors.iter_mut().find(|found| found.info.id == info.id)
+                        && existing.info.silent
+                        && !info.silent
+                    {
+                        *existing = Candidate {
+                            info,
+                            backend: index,
+                        };
                     }
                 }
             }
@@ -379,6 +397,17 @@ fn backend_mut(
         .ok_or_else(|| Error::Usage("internal error: the monitor's backend is missing".into()))
 }
 
+/// Refuse `--get` and `--set` on a screen that doesn't answer DDC/CI, instead
+/// of making the backend retry requests it can't answer.
+fn ensure_answering(found: &Candidate) -> Result<(), Error> {
+    if found.info.silent {
+        return Err(Error::Silent {
+            name: found.info.name.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn list(backends: &mut [Box<dyn Backend>], out: &mut dyn Write) -> Result<(), Error> {
     let (monitors, warnings) = collect_monitors(backends);
 
@@ -390,6 +419,14 @@ fn list(backends: &mut [Box<dyn Backend>], out: &mut dyn Write) -> Result<(), Er
         let info = &found.info;
         writeln!(out, "[{}] {} [{}]", index + 1, info.name, info.kind.badge())?;
         writeln!(out, "    id: {}", info.id)?;
+        if info.silent {
+            writeln!(
+                out,
+                "    DDC/CI: not answering (software dimming in the app)"
+            )?;
+            writeln!(out)?;
+            continue;
+        }
 
         let brightness = backend_mut(backends, found.backend)?.get_brightness(&info.id);
         match brightness {
@@ -459,6 +496,7 @@ fn print_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitors::MonitorId;
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
@@ -744,5 +782,104 @@ mod tests {
         assert!(formatted.contains("0x10"));
         assert!(formatted.contains("0x14(0x04 0x05 0x08 0x0B)"));
         assert!(formatted.contains("0x60(0x01 0x11)"));
+    }
+
+    /// A DDC backend with one silent screen that records any DDC call.
+    struct SilentDdc {
+        info: MonitorInfo,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Backend for SilentDdc {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Ddc
+        }
+
+        fn enumerate(&mut self) -> crate::monitors::Result<Vec<MonitorInfo>> {
+            Ok(vec![self.info.clone()])
+        }
+
+        fn capabilities(
+            &mut self,
+            _id: &crate::monitors::MonitorId,
+        ) -> crate::monitors::Result<Option<String>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(MonitorError::NoResponse(self.info.id.clone()))
+        }
+
+        fn get_vcp(
+            &mut self,
+            _id: &crate::monitors::MonitorId,
+            _code: VcpCode,
+        ) -> crate::monitors::Result<VcpValue> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(MonitorError::NoResponse(self.info.id.clone()))
+        }
+
+        fn set_vcp(
+            &mut self,
+            _id: &crate::monitors::MonitorId,
+            _code: VcpCode,
+            _value: u16,
+        ) -> crate::monitors::Result<()> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(MonitorError::NoResponse(self.info.id.clone()))
+        }
+    }
+
+    #[test]
+    fn lists_a_silent_screen_and_refuses_get_and_set_without_talking_to_it() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let info = MonitorInfo {
+            id: MonitorId(r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f}".into()),
+            name: "MSI PRO MP251".into(),
+            kind: BackendKind::Ddc,
+            silent: true,
+        };
+        let mut backends: Vec<Box<dyn Backend>> = vec![Box::new(SilentDdc {
+            info,
+            calls: calls.clone(),
+        })];
+
+        let output = run(&Command::List, &mut backends)
+            .unwrap_or_else(|error| panic!("list should work: {error}"));
+        assert!(output.contains("MSI PRO MP251"), "{output}");
+        assert!(
+            output.contains("DDC/CI: not answering (software dimming in the app)"),
+            "{output}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let get = execute(
+            &Command::Get {
+                monitor: "1".into(),
+                code: vcp::BRIGHTNESS,
+            },
+            &mut backends,
+            &mut Vec::new(),
+        );
+        assert!(
+            matches!(&get, Err(Error::Silent { name }) if name == "MSI PRO MP251"),
+            "expected a clear silent-screen error, got {get:?}"
+        );
+        assert!(
+            get.err()
+                .is_some_and(|error| error.to_string().contains("not answering DDC/CI"))
+        );
+
+        let set = execute(
+            &Command::Set {
+                monitor: "1".into(),
+                code: vcp::BRIGHTNESS,
+                value: 30,
+            },
+            &mut backends,
+            &mut Vec::new(),
+        );
+        assert!(
+            matches!(&set, Err(Error::Silent { .. })),
+            "expected a clear silent-screen error, got {set:?}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

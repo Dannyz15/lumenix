@@ -69,6 +69,9 @@ pub struct MonitorInfo {
     /// Human-readable name, e.g. "MSI PRO MP251" or "Laptop screen".
     pub name: String,
     pub kind: BackendKind,
+    /// The backend found the monitor but couldn't get an answer from it, so
+    /// it needs software dimming instead of hardware controls.
+    pub silent: bool,
 }
 
 /// A VCP (MCCS) feature code, e.g. `0x10` for brightness.

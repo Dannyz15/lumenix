@@ -454,6 +454,7 @@ impl<P: Platform> Inner<P> {
             id: self.id.clone(),
             name: self.name.clone(),
             kind: BackendKind::Software,
+            silent: false,
         }
     }
 
@@ -1571,6 +1572,7 @@ mod tests {
                 id: id(),
                 name: "Software screen".into(),
                 kind: BackendKind::Software,
+                silent: false,
             }]
         );
         assert_eq!(backend.capabilities(&id())?, None);

@@ -530,6 +530,7 @@ mod tests {
                 id: id.clone(),
                 name: "Test picture monitor".into(),
                 kind: crate::monitors::BackendKind::Fake,
+                silent: false,
             },
             caps: Some(caps.to_owned()),
             values: map.into_iter().collect(),

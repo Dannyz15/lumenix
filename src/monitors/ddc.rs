@@ -8,8 +8,9 @@
 //! Every monitor is identified by its device path, the device interface name
 //! Windows reports for it (for example `\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{…}`).
 //! The path doesn't depend on where the monitor is in a list, so it can be used to
-//! remember settings for it. Only monitors that answer a DDC/CI request are
-//! listed; the others are skipped for now.
+//! remember settings for it. Monitors that don't answer DDC/CI are still listed,
+//! flagged with [`MonitorInfo::silent`], so the app can dim them in software
+//! instead of losing the screen.
 //!
 //! On other operating systems the backend is a stub that lists no monitors.
 
@@ -88,6 +89,10 @@ mod imp {
         id: MonitorId,
         /// Description reported by Windows. Empty if it has none.
         description: String,
+        /// Whether the monitor failed the brightness check on the last
+        /// enumeration. A silent monitor is still listed, so the worker can
+        /// dim it in software, but no DDC/CI requests are sent to it.
+        silent: bool,
         /// Handle for DDC/CI requests, valid until [`Transport::close`].
         handle: PhysicalMonitor,
     }
@@ -98,6 +103,7 @@ mod imp {
                 id: self.id.clone(),
                 name: self.description.clone(),
                 kind: BackendKind::Ddc,
+                silent: self.silent,
             }
         }
     }
@@ -157,6 +163,20 @@ mod imp {
             .ok_or_else(|| Error::NotFound(id.clone()))
     }
 
+    /// The open monitor with this ID, if it answered the last check.
+    ///
+    /// Silent monitors are kept in the list so the app can still show them
+    /// with software dimming, but they get no DDC/CI requests at all: replies
+    /// cost their retries and writes must never reach a screen that doesn't
+    /// answer.
+    fn find_answering<'a>(monitors: &'a [DdcMonitor], id: &MonitorId) -> Result<&'a DdcMonitor> {
+        let monitor = find(monitors, id)?;
+        if monitor.silent {
+            return Err(Error::NoResponse(id.clone()));
+        }
+        Ok(monitor)
+    }
+
     /// Sends a DDC/CI request, again when it fails, up to [`MAX_RETRIES`] times.
     ///
     /// Monitors often drop a request and answer the next one, so a failed
@@ -182,36 +202,32 @@ mod imp {
         fn enumerate(&mut self) -> Result<Vec<MonitorInfo>> {
             self.release();
             let mut kept = Vec::new();
-            let mut skipped = Vec::new();
+            let mut unnamed = 0;
             for mut monitor in self.transport.open()? {
                 // Brightness is only asked to find out whether the monitor answers
                 // DDC/CI at all. It is retried like every other request, so one
-                // dropped reply doesn't make a working monitor disappear.
+                // dropped reply doesn't mark a working monitor as silent.
                 let probe = monitor.id.clone();
-                let answers =
-                    retry(&probe, || self.transport.get_vcp(&monitor, vcp::BRIGHTNESS)).is_ok();
-                if answers {
-                    if monitor.description.is_empty() {
-                        monitor.description = format!("Monitor {}", kept.len() + 1);
-                    }
-                    kept.push(monitor);
-                } else {
-                    skipped.push(monitor);
+                monitor.silent =
+                    retry(&probe, || self.transport.get_vcp(&monitor, vcp::BRIGHTNESS)).is_err();
+                if monitor.description.is_empty() {
+                    unnamed += 1;
+                    monitor.description = format!("Monitor {unnamed}");
                 }
+                kept.push(monitor);
             }
-            self.transport.close(&skipped);
             self.monitors = kept;
             Ok(self.monitors.iter().map(DdcMonitor::info).collect())
         }
 
         fn capabilities(&mut self, id: &MonitorId) -> Result<Option<String>> {
-            let monitor = find(&self.monitors, id)?;
+            let monitor = find_answering(&self.monitors, id)?;
             let caps = retry(id, || self.transport.capabilities(monitor))?;
             Ok((!caps.is_empty()).then_some(caps))
         }
 
         fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
-            let monitor = find(&self.monitors, id)?;
+            let monitor = find_answering(&self.monitors, id)?;
             retry(id, || self.transport.get_vcp(monitor, code))
         }
 
@@ -219,7 +235,7 @@ mod imp {
             // Checked before anything is sent, so a factory reset is refused
             // without the monitor being involved.
             check_write(code, value, u16::MAX)?;
-            let monitor = find(&self.monitors, id)?;
+            let monitor = find_answering(&self.monitors, id)?;
             // The limit comes from the monitor itself, so nothing above it is
             // ever written.
             let max = retry(id, || self.transport.get_vcp(monitor, code))?.max;
@@ -260,6 +276,7 @@ mod imp {
                     monitors.push(DdcMonitor {
                         id: MonitorId(id),
                         description: utf16(&description),
+                        silent: false,
                         handle: PhysicalMonitor(physical),
                     });
                 }
@@ -661,6 +678,7 @@ mod imp {
                 monitor: DdcMonitor {
                     id: MonitorId(id.into()),
                     description: description.into(),
+                    silent: false,
                     handle: PhysicalMonitor(PHYSICAL_MONITOR::default()),
                 },
                 values: HashMap::from([(vcp::BRIGHTNESS, VcpValue { current: 40, max })]),
@@ -674,6 +692,7 @@ mod imp {
                 monitor: DdcMonitor {
                     id: MonitorId(id.into()),
                     description: "Laptop screen".into(),
+                    silent: false,
                     handle: PhysicalMonitor(PHYSICAL_MONITOR::default()),
                 },
                 values: HashMap::new(),
@@ -706,13 +725,16 @@ mod imp {
             fake.fail_next(1, 0, 0);
             let mut backend = fake.backend();
 
-            assert_eq!(names(&mut backend)?, ["One"]);
+            let listed = backend.enumerate()?;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].name, "One");
+            assert!(!listed[0].silent, "one dropped reply is retried");
             assert_eq!(fake.log(), ["get one 0x10", "get one 0x10"]);
             Ok(())
         }
 
         #[test]
-        fn lists_only_monitors_that_answer_ddc() -> Result<()> {
+        fn silent_monitors_are_kept_with_their_handles_and_flagged() -> Result<()> {
             let fake = Fake::new([
                 answering("one", "First", 100),
                 silent("two"),
@@ -720,19 +742,45 @@ mod imp {
             ]);
             let mut backend = fake.backend();
 
-            assert_eq!(names(&mut backend)?, ["First", "Second"]);
+            let listed = backend.enumerate()?;
             assert_eq!(backend.kind(), BackendKind::Ddc);
-            // The monitor that stayed silent was released. The others stay open.
+            let summary: Vec<_> = listed
+                .iter()
+                .map(|monitor| (monitor.name.as_str(), monitor.silent))
+                .collect();
+            assert_eq!(
+                summary,
+                [("First", false), ("Laptop screen", true), ("Second", false)]
+            );
+
+            // The silent monitor was asked again before it was given up on, and
+            // no handle was closed: all three monitors stay listed.
             let log = fake.log();
             assert_eq!(count(&log, "get one 0x10"), 1);
             assert_eq!(count(&log, "get three 0x10"), 1);
-            // The silent monitor was asked again before it was given up on.
             assert_eq!(count(&log, "get two 0x10"), 1 + MAX_RETRIES as usize);
-            assert_eq!(log.last().map(String::as_str), Some("close two"));
+            assert!(
+                !log.iter().any(|entry| entry.starts_with("close ")),
+                "no monitor should be released just for staying silent: {log:?}"
+            );
+
+            // Nothing more is sent to the silent monitor: not reads, not writes.
+            let after_enumeration = log.len();
             assert_eq!(
                 backend.get_brightness(&id("two")),
-                Err(Error::NotFound(id("two")))
+                Err(Error::NoResponse(id("two")))
             );
+            assert_eq!(
+                backend.capabilities(&id("two")),
+                Err(Error::NoResponse(id("two")))
+            );
+            assert_eq!(
+                backend.set_brightness(&id("two"), 30),
+                Err(Error::NoResponse(id("two")))
+            );
+            assert_eq!(fake.log().len(), after_enumeration);
+            // The answering monitors keep working as before.
+            assert_eq!(backend.get_brightness(&id("one"))?.current, 40);
             Ok(())
         }
 
@@ -756,8 +804,11 @@ mod imp {
                 answering("three", "", 100),
             ]);
 
-            // Only listed monitors are counted, so the numbers have no gaps.
-            assert_eq!(names(&mut fake.backend())?, ["Monitor 1", "Monitor 2"]);
+            // Only unnamed monitors are counted, so the numbers have no gaps.
+            assert_eq!(
+                names(&mut fake.backend())?,
+                ["Monitor 1", "Laptop screen", "Monitor 2"]
+            );
             Ok(())
         }
 

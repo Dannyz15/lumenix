@@ -6819,6 +6819,7 @@ mod tests {
                 id: id.clone(),
                 name: "Picture monitor".into(),
                 kind: crate::monitors::BackendKind::Fake,
+                silent: false,
             },
             caps: Some(caps_text.into()),
             values: std::collections::HashMap::from([

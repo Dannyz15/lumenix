@@ -24,7 +24,7 @@ fn first_ddc_monitor(backend: &mut DdcBackend) -> Result<MonitorId, Box<dyn std:
     eprintln!("DDC/CI monitors: {monitors:?}");
     let id = monitors
         .into_iter()
-        .next()
+        .find(|monitor| !monitor.silent)
         .map(|monitor| monitor.id)
         .ok_or("no monitor answered DDC/CI: is DDC/CI enabled in the monitor's menu?")?;
     Ok(id)

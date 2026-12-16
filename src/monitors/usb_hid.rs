@@ -499,6 +499,7 @@ mod imp {
                         id,
                         name: model.name.to_owned(),
                         kind: BackendKind::Usb,
+                        silent: false,
                     },
                     device,
                     report: model.report,
