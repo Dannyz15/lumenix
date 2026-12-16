@@ -6,6 +6,7 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "theme.slint";
+import { SettingsSpacing } from "settings/components.slint";
 import { AboutPage, ChangelogLineData } from "settings/about.slint";
 import { AutoPage, AutoPointData } from "settings/auto.slint";
 import { FeatureData, FeaturesPage } from "settings/features.slint";
@@ -38,19 +39,16 @@ component NavItem inherits Rectangle {
         padding-left: 14px;
         padding-right: 10px;
         spacing: 12px;
+        alignment: start;
+        cross-axis-alignment: center;
 
-        // Centre the icon on the label's line.
-        VerticalLayout {
-            alignment: center;
+        Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
             horizontal-stretch: 0;
-
-            Image {
-                source: root.icon;
-                width: 18px;
-                height: 18px;
-                colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
-                accessible-role: none;
-            }
+            colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
+            accessible-role: none;
         }
 
         Text {
@@ -371,10 +369,7 @@ export component SettingsWindow inherits Window {
                         width: scroll.visible-width;
                         height: max(self.preferred-height, scroll.visible-height);
                         alignment: start;
-                        padding-left: 28px;
-                        padding-right: 28px;
-                        padding-top: 24px;
-                        padding-bottom: 28px;
+                        padding: SettingsSpacing.xl;
                         spacing: 0;
 
                         if (root.page == 0) : GeneralPage {

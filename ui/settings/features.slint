@@ -7,9 +7,11 @@ import {
     ChoiceButton,
     ChoiceRow,
     PageHeader,
-    SectionHeader,
+    SectionTitle,
     SettingsCard,
     SettingsDivider,
+    SettingsRow,
+    SettingsSpacing,
     ThemeSlider,
     ThemeSwitch,
 } from "components.slint";
@@ -27,9 +29,7 @@ export struct FeatureData {
 
 // A feature row with a switch. Unbuilt features are greyed out and tagged;
 // built features can also be disabled while they can't be used right now.
-component FeatureRow inherits Rectangle {
-    in property <string> title;
-    in property <string> description;
+component FeatureRow inherits SettingsRow {
     in property <bool> available: true;
     in property <bool> disabled: false;
     in property <string> disabled-reason;
@@ -38,96 +38,60 @@ component FeatureRow inherits Rectangle {
 
     property <bool> usable: root.available && !root.disabled;
 
-    height: max(58px, content.preferred-height);
-    background: transparent;
+    muted: !root.usable;
+    note: root.disabled ? root.disabled-reason : "";
 
-    content := HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 16px;
+    // A fixed-width trailing block, vertically centred, so every switch
+    // and tag lines up on the same right edge whatever the text wraps to.
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            horizontal-stretch: 1;
+        HorizontalLayout {
+            width: 152px;
+            spacing: SettingsSpacing.sm;
+            cross-axis-alignment: center;
 
-            Text {
-                text: root.title;
-                font-size: 13px;
-                color: root.usable ? Palette.foreground : Theme.disabled-text;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-
-            Text {
-                text: root.description;
-                font-size: 11px;
-                color: root.usable ? Theme.secondary-text : Theme.disabled-text;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
-
-            if (root.disabled && root.disabled-reason != "") : Text {
-                text: root.disabled-reason;
-                font-size: 11px;
-                color: Theme.disabled-text;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
-        }
-
-        // A fixed-width trailing block, vertically centred, so every switch
-        // and tag lines up on the same right edge whatever the text wraps to.
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-
+            // A fixed tag column keeps every switch on the same right edge.
             HorizontalLayout {
-                width: 152px;
-                spacing: 8px;
+                width: 104px;
+                alignment: end;
+                cross-axis-alignment: center;
 
-                // A fixed tag column keeps every switch on the same right edge.
-                HorizontalLayout {
-                    width: 104px;
-                    alignment: end;
+                if (!root.available) : Rectangle {
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Theme.card;
+                    border-width: 1px;
+                    border-color: Theme.card-stroke;
 
-                    if (!root.available) : Rectangle {
-                        height: 20px;
-                        border-radius: 10px;
-                        background: Theme.card;
-                        border-width: 1px;
-                        border-color: Theme.card-stroke;
+                    HorizontalLayout {
+                        padding-left: SettingsSpacing.sm;
+                        padding-right: SettingsSpacing.sm;
 
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-
-                            Text {
-                                text: "Coming soon";
-                                font-size: 10px;
-                                color: Theme.disabled-text;
-                                vertical-alignment: center;
-                                accessible-role: none;
-                            }
+                        Text {
+                            text: "Coming soon";
+                            font-size: 10px;
+                            color: Theme.disabled-text;
+                            vertical-alignment: center;
+                            accessible-role: none;
                         }
                     }
                 }
+            }
 
-                // The switch column stays reserved for coming-soon rows, so the
-                // tag sits just left of it and the switches never move.
-                Rectangle {
-                    width: 40px;
-                    height: 20px;
-                    background: transparent;
+            // The switch column stays reserved for coming-soon rows, so the
+            // tag sits just left of it and the switches never move.
+            Rectangle {
+                width: 40px;
+                height: 20px;
+                background: transparent;
 
-                    if (root.available) : ThemeSwitch {
-                        checked <=> root.checked;
-                        enabled: !root.disabled;
-                        label: root.title + " switch";
-                        toggled(checked) => { root.toggled(root.checked); }
-                    }
+                if (root.available) : ThemeSwitch {
+                    checked <=> root.checked;
+                    enabled: !root.disabled;
+                    label: root.title + " switch";
+                    toggled(checked) => { root.toggled(root.checked); }
                 }
             }
         }
@@ -202,15 +166,15 @@ component IdleOptionRow inherits Rectangle {
     in-out property <int> value;
     callback changed(value: int);
 
-    height: max(58px, content.preferred-height);
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     background: transparent;
 
     content := VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 9px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.sm;
 
         VerticalLayout {
             spacing: 2px;
@@ -232,7 +196,8 @@ component IdleOptionRow inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 10px;
+            spacing: SettingsSpacing.md;
+            cross-axis-alignment: center;
 
             slider := ThemeSlider {
                 minimum: root.minimum;
@@ -315,112 +280,144 @@ export component FeaturesPage inherits VerticalLayout {
     callback idle-level-changed(level: int);
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: "Features";
         description: "Turn optional extras on or off. They take effect at once.";
     }
 
-    SectionHeader { text: "Brightness & display"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        for feature[index] in root.brightness-features : VerticalLayout {
-            FeatureRow {
-                title: feature.name;
-                description: feature.description;
-                available: feature.available;
-                disabled: feature.disabled;
-                disabled-reason: feature.disabled-reason;
-                checked: feature.enabled;
-                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+        SectionTitle { text: "Brightness & display"; }
+
+        SettingsCard {
+            for feature[index] in root.brightness-features : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
+
+                FeatureRow {
+                    title: feature.name;
+                    description: feature.description;
+                    available: feature.available;
+                    disabled: feature.disabled;
+                    disabled-reason: feature.disabled-reason;
+                    checked: feature.enabled;
+                    toggled(checked) => { root.feature-toggled(feature.key, checked); }
+                }
+
+                if (index < root.brightness-features.length - 1) : SettingsDivider { }
             }
-
-            if (index < root.brightness-features.length - 1) : SettingsDivider { }
         }
     }
 
-    SectionHeader { text: "Automation"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        for feature[index] in root.automation-features : VerticalLayout {
-            FeatureRow {
-                title: feature.name;
-                description: feature.description;
-                available: feature.available;
-                disabled: feature.disabled;
-                disabled-reason: feature.disabled-reason;
-                checked: feature.enabled;
-                toggled(checked) => { root.feature-toggled(feature.key, checked); }
-            }
+        SectionTitle { text: "Automation"; }
 
-            // The options only make sense while the feature can be used, and
-            // sit directly under its switch.
-            if (feature.key == "idle_dimming" && feature.available) : SettingsDivider { }
+        SettingsCard {
+            for feature[index] in root.automation-features : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
 
-            if (feature.key == "idle_dimming" && feature.available) : IdleDimmingOptions {
-                minutes <=> root.idle-minutes;
-                level <=> root.idle-level;
-                minutes-changed(minutes) => {
-                    root.idle-minutes-changed(minutes);
+                FeatureRow {
+                    title: feature.name;
+                    description: feature.description;
+                    available: feature.available;
+                    disabled: feature.disabled;
+                    disabled-reason: feature.disabled-reason;
+                    checked: feature.enabled;
+                    toggled(checked) => { root.feature-toggled(feature.key, checked); }
                 }
-                level-changed(level) => {
-                    root.idle-level-changed(level);
-                }
-            }
 
-            if (index < root.automation-features.length - 1) : SettingsDivider { }
+                // The options only make sense while the feature can be used, and
+                // sit directly under its switch.
+                if (feature.key == "idle_dimming" && feature.available) : SettingsDivider { }
+
+                if (feature.key == "idle_dimming" && feature.available) : IdleDimmingOptions {
+                    minutes <=> root.idle-minutes;
+                    level <=> root.idle-level;
+                    minutes-changed(minutes) => {
+                        root.idle-minutes-changed(minutes);
+                    }
+                    level-changed(level) => {
+                        root.idle-level-changed(level);
+                    }
+                }
+
+                if (index < root.automation-features.length - 1) : SettingsDivider { }
+            }
         }
     }
 
-    SectionHeader { text: "Monitors"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        for feature[index] in root.monitor-features : VerticalLayout {
-            FeatureRow {
-                title: feature.name;
-                description: feature.description;
-                available: feature.available;
-                disabled: feature.disabled;
-                disabled-reason: feature.disabled-reason;
-                checked: feature.enabled;
-                toggled(checked) => { root.feature-toggled(feature.key, checked); }
+        SectionTitle { text: "Monitors"; }
+
+        SettingsCard {
+            for feature[index] in root.monitor-features : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
+
+                FeatureRow {
+                    title: feature.name;
+                    description: feature.description;
+                    available: feature.available;
+                    disabled: feature.disabled;
+                    disabled-reason: feature.disabled-reason;
+                    checked: feature.enabled;
+                    toggled(checked) => { root.feature-toggled(feature.key, checked); }
+                }
+
+                if (index < root.monitor-features.length - 1) : SettingsDivider { }
             }
-
-            if (index < root.monitor-features.length - 1) : SettingsDivider { }
         }
     }
 
-    SectionHeader { text: "App"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        for feature[index] in root.app-features : VerticalLayout {
-            FeatureRow {
-                title: feature.name;
-                description: feature.description;
-                available: feature.available;
-                disabled: feature.disabled;
-                disabled-reason: feature.disabled-reason;
-                checked: feature.enabled;
-                toggled(checked) => { root.feature-toggled(feature.key, checked); }
-            }
+        SectionTitle { text: "App"; }
 
-            // The options only make sense while the feature can be used, and
-            // sit directly under its switch.
-            if (feature.key == "tray_scroll" && feature.available) : SettingsDivider { }
+        SettingsCard {
+            for feature[index] in root.app-features : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
 
-            if (feature.key == "tray_scroll" && feature.available) : TrayScrollOptions {
-                target <=> root.tray-scroll-target;
-                step <=> root.tray-scroll-step;
-                target-selected(target) => {
-                    root.tray-scroll-target-selected(target);
+                FeatureRow {
+                    title: feature.name;
+                    description: feature.description;
+                    available: feature.available;
+                    disabled: feature.disabled;
+                    disabled-reason: feature.disabled-reason;
+                    checked: feature.enabled;
+                    toggled(checked) => { root.feature-toggled(feature.key, checked); }
                 }
-                step-selected(step) => {
-                    root.tray-scroll-step-selected(step);
-                }
-            }
 
-            if (index < root.app-features.length - 1) : SettingsDivider { }
+                // The options only make sense while the feature can be used, and
+                // sit directly under its switch.
+                if (feature.key == "tray_scroll" && feature.available) : SettingsDivider { }
+
+                if (feature.key == "tray_scroll" && feature.available) : TrayScrollOptions {
+                    target <=> root.tray-scroll-target;
+                    step <=> root.tray-scroll-step;
+                    target-selected(target) => {
+                        root.tray-scroll-target-selected(target);
+                    }
+                    step-selected(step) => {
+                        root.tray-scroll-step-selected(step);
+                    }
+                }
+
+                if (index < root.app-features.length - 1) : SettingsDivider { }
+            }
         }
     }
 }
