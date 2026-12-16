@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Link screens** is only offered when every screen has hardware brightness control; it is hidden while a screen uses software dimming.
+
 ## [0.4.0] - 2026-12-16
 
 ### New

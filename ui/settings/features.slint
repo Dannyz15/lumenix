@@ -21,15 +21,22 @@ export struct FeatureData {
     description: string,
     available: bool,
     enabled: bool,
+    disabled: bool,
+    disabled-reason: string,
 }
 
-// A feature row with a switch. Unbuilt features are greyed out and tagged.
+// A feature row with a switch. Unbuilt features are greyed out and tagged;
+// built features can also be disabled while they can't be used right now.
 component FeatureRow inherits Rectangle {
     in property <string> title;
     in property <string> description;
     in property <bool> available: true;
+    in property <bool> disabled: false;
+    in property <string> disabled-reason;
     in-out property <bool> checked: false;
     callback toggled(checked: bool);
+
+    property <bool> usable: root.available && !root.disabled;
 
     height: max(58px, content.preferred-height);
     background: transparent;
@@ -49,7 +56,7 @@ component FeatureRow inherits Rectangle {
             Text {
                 text: root.title;
                 font-size: 13px;
-                color: root.available ? Palette.foreground : Theme.disabled-text;
+                color: root.usable ? Palette.foreground : Theme.disabled-text;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -57,7 +64,15 @@ component FeatureRow inherits Rectangle {
             Text {
                 text: root.description;
                 font-size: 11px;
-                color: root.available ? Theme.secondary-text : Theme.disabled-text;
+                color: root.usable ? Theme.secondary-text : Theme.disabled-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            if (root.disabled && root.disabled-reason != "") : Text {
+                text: root.disabled-reason;
+                font-size: 11px;
+                color: Theme.disabled-text;
                 wrap: word-wrap;
                 accessible-role: none;
             }
@@ -109,6 +124,7 @@ component FeatureRow inherits Rectangle {
 
                     if (root.available) : ThemeSwitch {
                         checked <=> root.checked;
+                        enabled: !root.disabled;
                         label: root.title + " switch";
                         toggled(checked) => { root.toggled(root.checked); }
                     }
@@ -314,6 +330,8 @@ export component FeaturesPage inherits VerticalLayout {
                 title: feature.name;
                 description: feature.description;
                 available: feature.available;
+                disabled: feature.disabled;
+                disabled-reason: feature.disabled-reason;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
             }
@@ -330,6 +348,8 @@ export component FeaturesPage inherits VerticalLayout {
                 title: feature.name;
                 description: feature.description;
                 available: feature.available;
+                disabled: feature.disabled;
+                disabled-reason: feature.disabled-reason;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
             }
@@ -361,6 +381,8 @@ export component FeaturesPage inherits VerticalLayout {
                 title: feature.name;
                 description: feature.description;
                 available: feature.available;
+                disabled: feature.disabled;
+                disabled-reason: feature.disabled-reason;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
             }
@@ -377,6 +399,8 @@ export component FeaturesPage inherits VerticalLayout {
                 title: feature.name;
                 description: feature.description;
                 available: feature.available;
+                disabled: feature.disabled;
+                disabled-reason: feature.disabled-reason;
                 checked: feature.enabled;
                 toggled(checked) => { root.feature-toggled(feature.key, checked); }
             }

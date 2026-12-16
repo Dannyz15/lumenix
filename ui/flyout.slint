@@ -1686,8 +1686,9 @@ component MonitorCard inherits VerticalLayout {
     }
 }
 
-// The linked brightness row at the bottom of the flyout. The "Link screens"
-// switch is always shown; the "All screens" slider appears while linked
+// The linked brightness row at the bottom of the flyout. The row is hidden
+// while linked brightness is unavailable; the "Link screens" switch is shown
+// when it can be used, and the "All screens" slider appears while linked
 // brightness is on.
 component LinkedRow inherits Rectangle {
     in-out property <bool> enabled: false;
@@ -1786,8 +1787,10 @@ export component Flyout inherits Window {
     in property <bool> profile-save-confirm: false;
 
     // Linked brightness: the "Link screens" switch and "All screens" slider
-    // sit below the last screen card. The per-screen sliders stay visible so a
-    // single screen can change its own gap.
+    // sit below the last screen card. The whole row is hidden while a screen
+    // uses software dimming or there are fewer than two screens. The
+    // per-screen sliders stay visible so a single screen can change its own gap.
+    in property <bool> linked-visible: false;
     in-out property <bool> linked-enabled: false;
     in property <bool> linked-slider-visible: false;
     in-out property <int> linked-master: 50;
@@ -2244,7 +2247,7 @@ export component Flyout inherits Window {
                         picture-changed(code, value) => { root.picture-changed(index, code, value); }
                     }
 
-                    LinkedRow {
+                    if (root.linked-visible) : LinkedRow {
                         enabled <=> root.linked-enabled;
                         show-slider: root.linked-slider-visible;
                         value: root.linked-master;
