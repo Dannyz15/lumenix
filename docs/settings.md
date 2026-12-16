@@ -27,9 +27,9 @@ See [Hotkeys, tray scroll and the on-screen popup](hotkeys.md) for all default k
 
 ## Profiles
 
-- **Saved profiles**: each profile shows its kind (**Brightness only** or **Brightness + colour**) and a check mark on the active one. Use **Apply**, **Rename**, **Delete** (with confirmation) and the **↑** / **↓** buttons to reorder it. The order is the order the next-profile hotkey follows.
+- **My profiles**: **Save current as…** sits in the card header. Each profile row shows a star (**★**) on the active one, its name, **Colour ✓** or **Colour —** for whether it includes colour settings, **Apply**, a pencil (**✎**) rename button, a bin (**🗑**) delete button (with confirmation) and **↑** / **↓** reorder buttons. The order is the order the next-profile hotkey follows, shown in a small footer line. When there are no profiles yet, the card shows one line explaining how to save one.
 - **Save current as…**: saves the current monitor values under a new name. The panel asks for a profile name and has an **Include colour settings** checkbox.
-- **Per-app profiles**: add rules from running apps or by typing an `.exe` name, choose a profile for each rule and delete rules. Rules save as soon as you change them. Turn on **Per-app profiles** in **Settings → Features** to use them.
+- **Per-app profiles**: the switch in the card header is the same setting as **Per-app profiles** in **Settings → Features**. Add rules from running apps (with **Refresh**) or by typing an `.exe` name, choose a profile for each rule and delete rules with the bin button. Rules save as soon as you change them. When the switch is off, the card stays visible and the rules area is dimmed with "Turn this on to use these rules." until you turn the feature on. When there are no profiles yet, the card says "Save a profile first."
 
 See [Profiles](profiles.md) for saving, switching, managing and per-app rules.
 

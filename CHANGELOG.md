@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.

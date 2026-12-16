@@ -141,6 +141,8 @@ export component SettingsWindow inherits Window {
     in property <[ProfileRowData]> profile-rows: [];
     in property <string> profile-error;
     in property <bool> profile-save-confirm;
+    // The key shown in the Profiles card hint, e.g. "Ctrl+Alt+P" or "Off".
+    in property <string> next-profile-keys: "Ctrl+Alt+P";
     in-out property <int> profile-panel: 0;
     in-out property <string> profile-name: "";
     in-out property <bool> profile-include-colour: false;
@@ -425,6 +427,7 @@ export component SettingsWindow inherits Window {
                             rows: root.profile-rows;
                             error: root.profile-error;
                             save-confirm: root.profile-save-confirm;
+                            next-profile-keys: root.next-profile-keys;
                             panel <=> root.profile-panel;
                             name <=> root.profile-name;
                             include-colour <=> root.profile-include-colour;
@@ -454,6 +457,9 @@ export component SettingsWindow inherits Window {
                             }
                             per-app-add-running(exe, profile) => {
                                 root.per-app-add-running(exe, profile);
+                            }
+                            per-app-enabled-toggled(checked) => {
+                                root.feature-toggled("per_app_profiles", checked);
                             }
                             per-app-add-typed(exe, profile) => {
                                 root.per-app-add-typed(exe, profile);
