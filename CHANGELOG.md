@@ -4,10 +4,6 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-### Fixed
-
-- Screens behind a USB-C hub or dock that blocks DDC/CI, and monitors with DDC/CI turned off, now show up with software dimming instead of disappearing.
-
 ## [0.4.0] - 2026-12-16
 
 ### New
@@ -28,6 +24,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 ### Fixed
 
 - **Follows Windows brightness:** when you change brightness with Windows (the Quick Settings slider, laptop brightness keys or adaptive brightness), the laptop card follows straight away. Opening the flyout also re-reads every screen, so changes made with a monitor's own buttons show up.
+- **Screens without DDC/CI no longer disappear:** monitors behind a USB-C hub or dock that blocks DDC/CI, and monitors with DDC/CI turned off, now show up with software dimming and a tip, instead of missing from Lumenix.
 
 ### Good to know
 
