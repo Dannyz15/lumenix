@@ -24,7 +24,7 @@ Some USB-C / Thunderbolt monitors don't speak DDC/CI and expose brightness as a 
 - **Apple Pro Display XDR**
 - **LG UltraFine** (4K and 5K models)
 
-These USB monitors are brightness only and show a small **USB monitor** note on the card. Their support is **untested on real hardware**: the protocol is implemented from published documentation and covered by simulated tests, but not yet verified on physical USB monitors. Please [send a report](#send-a-report) if you have one, and turn **USB monitors** off under **Settings → Features** to stop USB enumeration.
+These USB monitors are brightness only and show a small **USB monitor** note on the card. Their support is **untested on real hardware**: it is covered by simulated tests, but not yet verified on physical USB monitors. Please [send a report](#send-a-report) if you have one, and turn **USB monitors** off under **Settings → Features** to stop USB enumeration.
 
 ### USB hubs, docks and adapters
 
