@@ -4,15 +4,6 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-### Improved
-
-- **Updates and release notes together:** the update check and its automatic switch moved to **Settings → About**, which also shows the release notes built into Lumenix under **What's new**.
-- The flyout is tidier: auto brightness is set up and switched on or off only in **Settings → Auto brightness**, and linked brightness moved to a **Link screens** switch with the **All screens** slider at the bottom of the flyout, below the screen cards.
-
-### Fixed
-
-- Lumenix now follows brightness changes made in Windows, such as the Quick Settings slider, laptop brightness keys or adaptive brightness: the laptop card updates straight away without writing the value back, showing a popup, pausing auto brightness or marking a profile as Custom. Reopening the flyout also re-reads every screen's brightness so changes made with a monitor's own buttons show up.
-
 ## [0.4.0] - 2026-12-16
 
 ### New
@@ -24,6 +15,15 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **HDR:** on external screens with Windows HDR on, an **SDR brightness** slider changes Windows' SDR content brightness. Where Windows doesn't allow that change, the card links to the Windows HDR settings instead. Built-in laptop screens keep using the normal brightness slider.
 - **USB monitors:** Apple Studio Display, Pro Display XDR and LG UltraFine get brightness control over USB. This is **untested on real hardware** yet, so please report how it works.
 - **Monitors page and Report my monitor:** **Settings → Monitors** shows each screen's connection, working controls and picture controls, with **Probe again**. **Report my monitor** shows a report you can **Copy** or open as a pre-filled GitHub issue. Serial numbers are removed and Lumenix never sends anything by itself.
+
+### Improved
+
+- **Tidier flyout:** auto brightness is now set up and switched on or off only in **Settings → Auto brightness**. Linked brightness has moved to a **Link screens** switch at the bottom of the flyout; when it's on, an **All screens** slider there moves every screen and keeps the differences between them.
+- **Updates and release notes in one place:** **Settings → About** now has **Check for updates**, the automatic update switch, and a **What's new** list with these release notes built in.
+
+### Fixed
+
+- **Follows Windows brightness:** when you change brightness with Windows (the Quick Settings slider, laptop brightness keys or adaptive brightness), the laptop card follows straight away. Opening the flyout also re-reads every screen, so changes made with a monitor's own buttons show up.
 
 ### Good to know
 
