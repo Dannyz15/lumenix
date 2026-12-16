@@ -448,6 +448,7 @@ mod tests {
                 id: MonitorId(r"DISPLAY\CND60D2\TEST".into()),
                 name: "Broken".into(),
                 kind: BackendKind::Ddc,
+                silent: false,
             },
             brightness: None,
             caps_text: None,
@@ -548,6 +549,7 @@ mod tests {
             id: MonitorId(r"DISPLAY\APP1114\USB".into()),
             name: "Apple Studio Display".into(),
             kind: BackendKind::Usb,
+            silent: false,
         };
         usb.caps = None;
         usb.caps_text = None;

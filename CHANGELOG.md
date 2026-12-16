@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Fixed
+
+- Screens behind a USB-C hub or dock that blocks DDC/CI, and monitors with DDC/CI turned off, now show up with software dimming instead of disappearing.
+
 ## [0.4.0] - 2026-12-16
 
 ### New

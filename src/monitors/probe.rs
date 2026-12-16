@@ -562,6 +562,7 @@ mod tests {
                 id: id.clone(),
                 name: "Test monitor".into(),
                 kind: BackendKind::Fake,
+                silent: false,
             },
             caps: caps.map(str::to_owned),
             values: monitor_values(&all_codes),
@@ -863,6 +864,7 @@ mod tests {
                 id: id.clone(),
                 name: "Broken monitor".into(),
                 kind: BackendKind::Fake,
+                silent: false,
             },
             caps: None,
             values: HashMap::from([

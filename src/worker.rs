@@ -556,8 +556,17 @@ impl Worker {
                 if info.kind == BackendKind::Usb && !self.options.usb_monitors {
                     continue;
                 }
-                // Two backends may list the same monitor; the first one keeps it.
-                if found.iter().any(|(_, existing)| existing.id == info.id) {
+                // Two backends may list the same monitor. A backend that can
+                // control it wins over one that only sees it as silent (for
+                // example WMI over DDC/CI for a laptop panel).
+                if let Some((existing_index, existing)) = found
+                    .iter_mut()
+                    .find(|(_, existing)| existing.id == info.id)
+                {
+                    if existing.silent && !info.silent {
+                        *existing_index = index;
+                        *existing = info;
+                    }
                     continue;
                 }
                 found.push((index, info));
@@ -725,7 +734,14 @@ impl Worker {
         let mut base_brightness = None;
         let mut no_caps_answer = false;
 
-        if hardware_possible {
+        if info.silent {
+            // The backend already checked this monitor during this refresh
+            // and found that it doesn't answer DDC/CI. Don't ask it again.
+            self.silent.insert(id.clone());
+            no_caps_answer = true;
+        }
+
+        if hardware_possible && !info.silent {
             if self.silent.contains(&id) {
                 // Re-check a monitor that was silent last time with one cheap
                 // brightness read before asking for capabilities or probing.
@@ -1448,6 +1464,7 @@ mod tests {
             id: MonitorId(r"USB\VID_05AC&PID_1114\FAKE".into()),
             name: "Apple Studio Display".into(),
             kind: BackendKind::Usb,
+            silent: false,
         };
         monitor.values.insert(vcp::BRIGHTNESS, brightness(30));
         monitor
@@ -1786,6 +1803,7 @@ mod tests {
                 id: MonitorId(id.into()),
                 name: name.into(),
                 kind: BackendKind::Fake,
+                silent: false,
             },
             caps: Some(caps_text.to_owned()),
             values,
@@ -1802,6 +1820,7 @@ mod tests {
                 id: MonitorId(id.into()),
                 name: name.into(),
                 kind: BackendKind::Fake,
+                silent: false,
             },
             caps: None,
             values: std::collections::HashMap::new(),
@@ -3232,6 +3251,129 @@ software_brightness = true
         let card = crate::controls::card(second_state);
         assert!(card.contrast.is_some());
         assert_eq!(card.note, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_backend_flagged_silent_screen_gets_software_then_hardware_controls_back() -> TestResult {
+        let id = MonitorId(
+            r"\\?\DISPLAY#CND60D2#5&249ec5&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
+        );
+        let mut flagged = FakeMonitor::msi_mp251();
+        flagged.info = MonitorInfo {
+            id: id.clone(),
+            name: "MSI PRO MP251".into(),
+            kind: BackendKind::Fake,
+            silent: true,
+        };
+        let fake = shared_fake(FakeBackend::new(vec![flagged]));
+        let connection_info = connection::describe(&connection::ConnectionHints {
+            output_technology: connection::OutputTechnology::DisplayPortExternal,
+            ..connection::ConnectionHints::default()
+        });
+        let expected_label = connection_info.label;
+        let mut options = configured_options();
+        options.detect_connection = Box::new(move |_| connection_info.clone());
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], options);
+
+        let first = refresh_collect(&handle)?;
+        assert!(
+            first.probes.is_empty(),
+            "a backend-flagged silent screen is not probed"
+        );
+        let state = first.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(state.info.kind, BackendKind::Software);
+        assert_eq!(state.brightness, Some(brightness(100)));
+        assert_eq!(state.note, DDC_TIP);
+        assert!(state.caps.is_none());
+        assert!(state.values.is_empty());
+        assert!(state.software_brightness);
+        assert_eq!(state.connection.label, expected_label);
+        let card = crate::controls::card(state);
+        assert_eq!(card.badge, "Software");
+        assert_eq!(card.note, DDC_TIP);
+        assert_eq!(card.brightness, Some(brightness(100)));
+        assert_eq!(card.contrast, None);
+
+        // The Monitors page and Report my monitor show Software and the
+        // connection type of the silent screen.
+        let page =
+            crate::monitors_page::build_page(&first.monitors, "0.4.0", "Windows 11 10.0.26100");
+        let row = page.rows.first().ok_or("the page row is missing")?;
+        assert_eq!(row.backend, "Software");
+        assert_eq!(row.connection_label, expected_label);
+        assert_eq!(row.report.backend, BackendKind::Software);
+        assert_eq!(row.report.connection_label, expected_label);
+
+        // Brightness changes go to software dimming, not the silent backend.
+        fake.lock()?.writes.clear();
+        handle.send(Command::SetBrightness {
+            id: id.clone(),
+            value: 40,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (id.clone(), vcp::BRIGHTNESS, brightness(40))
+        );
+        assert!(
+            fake.lock()?.writes.is_empty(),
+            "no hardware write may reach a silent screen"
+        );
+
+        // Once DDC/CI answers again, the next refresh brings hardware back.
+        let mut answering = FakeMonitor::msi_mp251();
+        answering.info = MonitorInfo {
+            id: id.clone(),
+            name: "MSI PRO MP251".into(),
+            kind: BackendKind::Fake,
+            silent: false,
+        };
+        fake.lock()?.unplug(&id);
+        fake.lock()?.plug(answering);
+        let second = refresh_collect(&handle)?;
+        assert_eq!(second.probes.len(), 1, "it is probed once it answers");
+        let second_state = second.monitors.first().ok_or("the screen is missing")?;
+        assert_eq!(second_state.info.kind, BackendKind::Fake);
+        assert_eq!(second_state.brightness, Some(brightness(50)));
+        assert_eq!(second_state.note, "");
+        assert!(!second_state.software_brightness);
+        assert!(
+            second_state
+                .caps
+                .as_ref()
+                .is_some_and(|caps| caps.supports(vcp::CONTRAST))
+        );
+        assert_eq!(crate::controls::card(second_state).badge, "Fake");
+        Ok(())
+    }
+
+    #[test]
+    fn a_hardware_backend_wins_over_a_silent_duplicate_of_the_same_monitor() -> TestResult {
+        let id = MonitorId(r"DISPLAY\CMN1621\DUPLICATE".into());
+        let mut silent = silent_monitor(&id.0, "Laptop screen");
+        silent.info.silent = true;
+        let silent_backend = shared_fake(FakeBackend::new(vec![silent]));
+
+        let mut answering = FakeMonitor::laptop_panel();
+        answering.info.id = id.clone();
+        let answering_backend = shared_fake(FakeBackend::new(vec![answering]));
+
+        let handle = Worker::spawn_configured(
+            vec![Box::new(silent_backend), Box::new(answering_backend)],
+            configured_options(),
+        );
+        let outcome = refresh_collect(&handle)?;
+        let state = outcome.monitors.first().ok_or("the monitor is missing")?;
+
+        assert_eq!(
+            outcome.monitors.len(),
+            1,
+            "the duplicate monitor must be listed once"
+        );
+        assert_eq!(state.info.kind, BackendKind::Fake);
+        assert_eq!(state.brightness, Some(brightness(80)));
+        assert_eq!(state.note, "");
+        assert!(!state.software_brightness);
         Ok(())
     }
 
