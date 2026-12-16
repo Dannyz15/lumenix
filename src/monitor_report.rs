@@ -552,15 +552,16 @@ pub fn format_hub_report(data: &HubReportData) -> String {
 pub fn hub_issue_url(data: &HubReportData, report: &str) -> IssueLink {
     let model = clean(&data.model);
     let title = format!("Hub report: {model}");
-    let port = data.port_option();
     let result = data.result_option();
-    // The `hub` and `direct` fields stay empty for the user to type.
+    // The `hub`, `port` and `direct` fields stay empty for the user to fill
+    // in. Windows only knows the computer side of the link (a hub with an
+    // HDMI port often shows as DisplayPort over USB-C), so the hub's own port
+    // can't be guessed; the report text still lists what Windows reports.
     let prefix = format!(
-        "{}&title={}&hub=&monitor={}&port={}&result={}&direct=",
+        "{}&title={}&hub=&monitor={}&port=&result={}&direct=",
         HUB_ISSUE_URL_PREFIX,
         url_encode(&title),
         url_encode(&model),
-        url_encode(port),
         url_encode(result),
     );
     let full = format!("{prefix}&report={}", url_encode(report));
@@ -1384,7 +1385,7 @@ mod tests {
                 .contains("&title=Hub%20report%3A%20MSI%20PRO%20MP251")
         );
         assert!(link.url.contains("&hub=&monitor=MSI%20PRO%20MP251"));
-        assert!(link.url.contains("&port=HDMI"));
+        assert!(link.url.contains("&port=&result="));
         assert!(link.url.contains(
             "&result=DDC%2FCI%20is%20blocked%20%28Lumenix%20uses%20software%20dimming%29"
         ));
@@ -1415,7 +1416,7 @@ mod tests {
         assert!(!link.report_in_url);
         assert!(!link.url.contains("&report="));
         assert!(link.url.starts_with(HUB_ISSUE_URL_PREFIX));
-        assert!(link.url.contains("&port=HDMI"));
+        assert!(link.url.contains("&port=&result="));
         assert!(link.url.len() <= MAX_ISSUE_URL_LENGTH);
     }
 
