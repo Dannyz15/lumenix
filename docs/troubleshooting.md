@@ -2,7 +2,7 @@
 
 If a screen is missing or a control doesn't appear, start with **Settings → Monitors**. It lists each screen with its connection, backend, HDR state, working controls, picture controls and quirks entry.
 
-<!-- screenshot: monitor card with the Software badge and DDC/CI tip -->
+<!-- screenshot: monitor card with the Software badge and the DDC/CI tip behind the ⓘ button -->
 
 ## A monitor is missing or has no brightness slider
 
@@ -38,7 +38,7 @@ The badge is not a fault: it tells you Lumenix is using its fallback. If you tur
 Some USB-C hubs, docks and adapters pass DDC/CI through; others only pass the picture. Lumenix checks every screen itself, so you don't need to look up your hub to use the app.
 
 - If DDC/CI gets through, you get the normal hardware controls.
-- If DDC/CI is blocked, the screen gets a **Software** badge and software dimming. Its card may show the tip "No DDC/CI answer. A USB-C hub, dock or adapter may be blocking it, or DDC/CI is off in the monitor menu." Cards for screens behind a blocking hub or a DisplayLink dock also show **Hubs that work** and **Report my hub**.
+- If DDC/CI is blocked, the screen gets a **Software** badge and software dimming. Its card has an **ⓘ** button in the header whose note may say "No DDC/CI answer. A USB-C hub, dock or adapter may be blocking it, or DDC/CI is off in the monitor menu." Cards for screens behind a blocking hub or a DisplayLink dock also show **Hubs that work** and **Report my hub** in that note area.
 - A **DisplayLink** dock or adapter always blocks DDC/CI, because DisplayLink sends the picture over USB as data. Lumenix detects it, labels the connection **DisplayLink dock** and uses software dimming.
 
 If a screen shows **Software**, try a direct cable from the computer to the monitor. If hardware control works then, the hub is blocking DDC/CI. See [USB hubs, docks and adapters](hubs.md) for the tested hub list, tips and how to add your hub.
@@ -55,7 +55,7 @@ When Windows HDR is on, Windows has its own **SDR content brightness** setting u
 
 - On an external screen with HDR on, the card shows an **SDR brightness** slider under the normal brightness slider.
 - Built-in laptop panels never show this slider, because Windows uses the normal brightness slider there while HDR is on.
-- If Windows allows it, Lumenix changes the setting, clamped to 0-100. If Windows refuses the change, the slider is replaced by "SDR content brightness: change it in Windows HDR settings" and an **Open Windows HDR settings** link. Lumenix remembers that screen as read-only and doesn't retry the write.
+- If Windows allows it, Lumenix changes the setting, clamped to 0-100. If Windows refuses the change, the slider is replaced by a note and link behind the **ⓘ** button in the card header: "SDR content brightness: change it in Windows HDR settings" with **Open Windows HDR settings**. Lumenix remembers that screen as read-only and doesn't retry the write.
 - Screens without HDR are left alone; no HDR control is shown and no write is sent.
 
 To hide the control and stop HDR reads, turn **HDR SDR brightness** off in **Settings → Features**.
@@ -78,7 +78,7 @@ The probe reads brightness, contrast, colour preset, sharpness and gamma, writes
 
 ## Report my monitor
 
-When a screen has a problem (no working controls, a Software fallback or a failed probe), its card can show a **Report this monitor** link. Screens that show hub links use **Report my hub** instead. Every row in **Settings → Monitors** has **Report my monitor**.
+When a screen has a problem (no working controls, a Software fallback or a failed probe), its card can show a **Report this monitor** link behind the **ⓘ** button in the header. Screens that show hub links use **Report my hub** instead. Every row in **Settings → Monitors** has **Report my monitor**.
 
 1. Click the button. Lumenix builds a plain-text report and shows it in a read-only **Report preview** first.
 2. Click **Copy** to put it on the clipboard, or **Open GitHub issue** to open the monitor report form in your browser.
@@ -88,7 +88,7 @@ The report has the model name, EDID manufacturer and product code, capabilities 
 
 ## Report my hub
 
-Cards for screens behind a blocking hub or a DisplayLink dock show **Report my hub** next to **Hubs that work**. Every row in **Settings → Monitors** also has **Report my hub**.
+Cards for screens behind a blocking hub or a DisplayLink dock show **Report my hub** next to **Hubs that work** when you open the note behind the **ⓘ** button in the card header. Every row in **Settings → Monitors** also has **Report my hub**.
 
 Click it to build a hub report and show it in the **Report preview**. **Copy** puts it on the clipboard, and **Open GitHub issue** opens the hub report form in your browser. The report has the monitor's connection, Windows output technology, whether DDC/CI answers, the backend, versions, and only the friendly names and `VID_xxxx&PID_yyyy` IDs of present USB hubs, USB Billboard devices and DisplayLink devices. Device instance paths and serial numbers never appear in it.
 

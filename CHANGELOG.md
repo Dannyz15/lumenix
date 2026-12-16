@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Tidier monitor cards:** every slider row lines up in the same columns, card headers and section rows are vertically centred, and notes and their links now sit behind a small keyboard-accessible ⓘ button in the card header (closed by default).
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.

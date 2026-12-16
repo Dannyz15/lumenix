@@ -345,12 +345,13 @@ component TintedSlider inherits Rectangle {
     }
 }
 
-// Label + slider + value, used for contrast and the RGB gains.
+// One slider row. Every card slider uses the same three columns: a fixed
+// leading column (a sun icon for brightness, or the row label), the slider,
+// and a fixed-width right-aligned value.
 component SliderRow inherits HorizontalLayout {
     in property <image> icon;
     in property <string> label;
     in property <bool> use-icon: false;
-    in property <length> label-width: 62px;
     in property <int> value;
     in property <int> maximum;
     in property <float> step: 1;
@@ -362,22 +363,36 @@ component SliderRow inherits HorizontalLayout {
     height: 28px;
     spacing: 10px;
 
-    if (root.use-icon) : Image {
-        source: root.icon;
-        width: 16px;
-        height: 16px;
-        colorize: root.enabled ? Theme.secondary-text : Theme.disabled-text;
-        accessible-role: none;
-    }
+    // The leading column has the same width on every row, so all sliders line
+    // up whether the row starts with an icon or a label.
+    Rectangle {
+        width: 88px;
+        height: 28px;
+        background: transparent;
 
-    if (!root.use-icon) : Text {
-        text: root.label;
-        width: root.label-width;
-        font-size: 12px;
-        color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
-        horizontal-alignment: left;
-        vertical-alignment: center;
-        accessible-role: none;
+        if (root.use-icon) : Image {
+            source: root.icon;
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            colorize: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+            accessible-role: none;
+        }
+
+        if (!root.use-icon) : Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.label;
+            font-size: 12px;
+            color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
     }
 
     slider := TintedSlider {
@@ -391,14 +406,23 @@ component SliderRow inherits HorizontalLayout {
         changed(value) => { root.changed(round(value)); }
     }
 
-    Text {
-        text: round(slider.shown-value());
+    Rectangle {
         width: 34px;
-        font-size: 12px;
-        color: root.enabled ? Palette.foreground : Theme.disabled-text;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        accessible-role: none;
+        height: 28px;
+        background: transparent;
+
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: round(slider.shown-value());
+            font-size: 12px;
+            color: root.enabled ? Palette.foreground : Theme.disabled-text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
 }
 
@@ -424,6 +448,62 @@ component PowerButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         colorize: Theme.secondary-text;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// The small ⓘ button in a monitor card header. It shows and hides the card's
+// note and note links, which stay closed by default.
+component InfoButton inherits Rectangle {
+    in property <string> monitor;
+    in property <bool> expanded: false;
+    callback clicked;
+
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    background: touch.has-hover || root.expanded ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: "About " + root.monitor;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus-scope;
+
+    Image {
+        source: @image-url("icons/about.svg");
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.expanded ? Theme.accent-text : Theme.secondary-text;
         accessible-role: none;
     }
 
@@ -718,7 +798,7 @@ component DisclosureButton inherits Rectangle {
     in property <bool> expanded: false;
     callback clicked;
 
-    height: 30px;
+    height: 28px;
     border-radius: 4px;
     background: touch.has-hover ? Theme.accent-soft : transparent;
 
@@ -730,11 +810,10 @@ component DisclosureButton inherits Rectangle {
 
     HorizontalLayout {
         spacing: 6px;
-        padding-left: 2px;
-        padding-right: 2px;
 
         Text {
             text: root.text;
+            height: 28px;
             font-size: 12px;
             font-weight: 600;
             color: Theme.secondary-text;
@@ -743,14 +822,19 @@ component DisclosureButton inherits Rectangle {
             accessible-role: none;
         }
 
-        Image {
-            source: root.expanded
-                ? @image-url("icons/chevron-up.svg")
-                : @image-url("icons/chevron-down.svg");
-            width: 10px;
-            height: 10px;
-            colorize: Theme.secondary-text;
-            accessible-role: none;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Image {
+                source: root.expanded
+                    ? @image-url("icons/chevron-up.svg")
+                    : @image-url("icons/chevron-down.svg");
+                width: 10px;
+                height: 10px;
+                colorize: Theme.secondary-text;
+                accessible-role: none;
+            }
         }
     }
 
@@ -1408,7 +1492,7 @@ component PictureSection inherits VerticalLayout {
     callback changed(code: int, value: int);
 
     property <bool> open: false;
-    spacing: 4px;
+    spacing: 8px;
 
     DisclosureButton {
         text: "Picture";
@@ -1418,7 +1502,6 @@ component PictureSection inherits VerticalLayout {
     }
 
     if (root.open) : VerticalLayout {
-        padding-top: 2px;
         spacing: 8px;
 
         for control in root.controls : VerticalLayout {
@@ -1434,7 +1517,6 @@ component PictureSection inherits VerticalLayout {
 
             if (!control.is-list) : SliderRow {
                 label: control.label;
-                label-width: 86px;
                 value: control.current;
                 maximum: control.maximum;
                 tint: Theme.accent;
@@ -1464,6 +1546,15 @@ component MonitorCard inherits VerticalLayout {
     callback picture-changed(code: int, value: int);
 
     property <bool> colour-open: false;
+    property <bool> notes-open: false;
+    property <bool> hdr-note: root.card.hdr-enabled && !root.card.sdr-writable;
+    property <bool> has-notes: root.card.note != ""
+        || root.card.hub-links
+        || root.card.report-problem
+        || root.hdr-note;
+    property <bool> has-note-links: root.hdr-note
+        || root.card.hub-links
+        || root.card.report-problem;
     property <int> selected-preset: card.preset-index;
 
     padding: 0;
@@ -1481,19 +1572,25 @@ component MonitorCard inherits VerticalLayout {
             spacing: 8px;
 
             HorizontalLayout {
-                height: 20px;
+                height: 24px;
                 spacing: 8px;
 
-                Image {
-                    source: @image-url("icons/monitor.svg");
-                    width: 18px;
-                    height: 18px;
-                    colorize: Theme.secondary-text;
-                    accessible-role: none;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+
+                    Image {
+                        source: @image-url("icons/monitor.svg");
+                        width: 18px;
+                        height: 18px;
+                        colorize: Theme.secondary-text;
+                        accessible-role: none;
+                    }
                 }
 
                 Text {
                     text: root.card.name;
+                    height: 24px;
                     font-size: 13px;
                     font-weight: 600;
                     horizontal-stretch: 1;
@@ -1501,29 +1598,92 @@ component MonitorCard inherits VerticalLayout {
                     overflow: elide;
                 }
 
-                Rectangle {
-                    height: 20px;
-                    border-radius: 4px;
-                    background: Theme.accent-soft;
+                if (root.has-notes) : InfoButton {
+                    monitor: root.card.name;
+                    expanded: root.notes-open;
+                    clicked => { root.notes-open = !root.notes-open; }
+                }
 
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
 
-                        Text {
-                            text: root.card.badge;
-                            font-size: 10px;
-                            font-weight: 600;
-                            color: Theme.accent-text;
-                            vertical-alignment: center;
-                            accessible-role: none;
+                    Rectangle {
+                        height: 20px;
+                        border-radius: 4px;
+                        background: Theme.accent-soft;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+
+                            Text {
+                                text: root.card.badge;
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.accent-text;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
                         }
                     }
                 }
 
-                if (root.input-power-enabled && root.card.has-power) : PowerButton {
-                    monitor: root.card.name;
-                    clicked => { root.power-off-clicked(); }
+                if (root.input-power-enabled && root.card.has-power) : VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+
+                    PowerButton {
+                        monitor: root.card.name;
+                        clicked => { root.power-off-clicked(); }
+                    }
+                }
+            }
+
+            // The card note and its links stay closed until the header's ⓘ
+            // button is toggled.
+            if (root.notes-open && root.has-notes) : VerticalLayout {
+                spacing: 6px;
+
+                if (root.card.note != "") : Text {
+                    text: root.card.note;
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+
+                if (root.hdr-note) : Text {
+                    text: "SDR content brightness: change it in Windows HDR settings";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+
+                if (root.has-note-links) : HorizontalLayout {
+                    alignment: start;
+                    spacing: 4px;
+
+                    if (root.hdr-note) : LinkButton {
+                        text: "Open Windows HDR settings";
+                        clicked => { root.open-hdr-settings(); }
+                    }
+
+                    if (root.card.hub-links) : LinkButton {
+                        text: "Hubs that work";
+                        clicked => { root.hubs-clicked(); }
+                    }
+
+                    if (root.card.hub-links) : LinkButton {
+                        text: "Report my hub";
+                        clicked => { root.report-hub-clicked(); }
+                    }
+
+                    if (!root.card.hub-links && root.card.report-problem) : LinkButton {
+                        text: "Report this monitor";
+                        clicked => { root.report-clicked(); }
+                    }
                 }
             }
 
@@ -1539,33 +1699,11 @@ component MonitorCard inherits VerticalLayout {
 
             if (root.card.hdr-enabled && root.card.sdr-writable) : SliderRow {
                 label: "SDR brightness";
-                label-width: 88px;
                 value: root.card.sdr-brightness;
                 maximum: root.card.sdr-brightness-max;
                 tint: Theme.accent;
                 accessible-label-text: "SDR brightness, " + root.card.name;
                 changed(value) => { root.sdr-brightness-changed(value); }
-            }
-
-            if (root.card.hdr-enabled && !root.card.sdr-writable) : VerticalLayout {
-                spacing: 4px;
-
-                Text {
-                    text: "SDR content brightness: change it in Windows HDR settings";
-                    font-size: 11px;
-                    color: Theme.secondary-text;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                }
-
-                HorizontalLayout {
-                    alignment: start;
-
-                    LinkButton {
-                        text: "Open Windows HDR settings";
-                        clicked => { root.open-hdr-settings(); }
-                    }
-                }
             }
 
             if (root.input-power-enabled && root.card.input-names.length > 0) : InputSelector {
@@ -1584,7 +1722,6 @@ component MonitorCard inherits VerticalLayout {
             }
 
             if (root.card.has-colour && root.colour-open) : VerticalLayout {
-                padding-top: 2px;
                 spacing: 8px;
 
                 if (root.card.contrast-max > 0) : SliderRow {
@@ -1597,7 +1734,7 @@ component MonitorCard inherits VerticalLayout {
                 }
 
                 if (root.card.presets.length > 0) : VerticalLayout {
-                    spacing: 6px;
+                    spacing: 8px;
 
                     Text {
                         text: "Presets";
@@ -1662,14 +1799,6 @@ component MonitorCard inherits VerticalLayout {
                 controls: root.card.picture-controls;
                 changed(code, value) => { root.picture-changed(code, value); }
             }
-
-            if (root.card.note != "") : Text {
-                text: root.card.note;
-                font-size: 11px;
-                color: Theme.secondary-text;
-                wrap: word-wrap;
-                accessible-role: text;
-            }
         }
     }
 
@@ -1678,30 +1807,6 @@ component MonitorCard inherits VerticalLayout {
         font-size: 11px;
         color: Theme.error-text;
         wrap: word-wrap;
-    }
-
-    if (root.card.hub-links) : HorizontalLayout {
-        alignment: start;
-        spacing: 2px;
-
-        LinkButton {
-            text: "Hubs that work";
-            clicked => { root.hubs-clicked(); }
-        }
-
-        LinkButton {
-            text: "Report my hub";
-            clicked => { root.report-hub-clicked(); }
-        }
-    }
-
-    if (!root.card.hub-links && root.card.report-problem) : HorizontalLayout {
-        alignment: start;
-
-        LinkButton {
-            text: "Report this monitor";
-            clicked => { root.report-clicked(); }
-        }
     }
 }
 
@@ -1723,11 +1828,8 @@ component LinkedRow inherits Rectangle {
     border-color: Theme.card-stroke;
 
     content := VerticalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 6px;
+        padding: 12px;
+        spacing: 8px;
 
         HorizontalLayout {
             height: 24px;
@@ -1765,7 +1867,6 @@ component LinkedRow inherits Rectangle {
 
         if (root.enabled && root.show-slider) : SliderRow {
             label: "All screens";
-            label-width: 78px;
             value: root.value;
             maximum: 100;
             tint: Theme.accent;
@@ -1997,6 +2098,8 @@ export component Flyout inherits Window {
 
                 HorizontalLayout {
                     height: 34px;
+                    padding-left: 12px;
+                    padding-right: 12px;
                     spacing: 10px;
 
                     Image {
