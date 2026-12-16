@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- Screens behind a USB hub or dock that blocks DDC/CI now say so, with **Hubs that work** (a list of tested hubs) and **Report my hub** to add yours.
+
 ## [0.4.0] - 2026-12-16
 
 ### New

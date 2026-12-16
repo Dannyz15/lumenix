@@ -30,7 +30,7 @@ use crate::hotkeys::{self, HotkeyAction, Hotkeys, KeyChord};
 use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
 use crate::input_power::{self, ConfirmKind, WakeOnInput};
 use crate::location::{self, Coordinates, LocationError};
-use crate::monitor_report::{self, ReportData};
+use crate::monitor_report::{self, HubReportData, ReportData, UsbHubDevice};
 use crate::monitors::vendor::{self, PictureControl, PictureKind};
 use crate::monitors::{BackendKind, Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::monitors_page;
@@ -698,6 +698,21 @@ struct ReportStatus {
     error: bool,
 }
 
+/// Which report the Monitors page preview is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ReportKind {
+    #[default]
+    Monitor,
+    Hub,
+}
+
+/// A background USB hub scan for one open hub report.
+#[derive(Debug)]
+struct HubScan {
+    monitor: MonitorId,
+    receiver: Receiver<Vec<UsbHubDevice>>,
+}
+
 /// Whether the Settings window is open, and which title-bar theme it has.
 #[derive(Debug)]
 struct SettingsState {
@@ -712,10 +727,18 @@ struct SettingsState {
     monitor_ids: RefCell<Vec<MonitorId>>,
     /// The monitor whose report preview is open.
     report_monitor: RefCell<Option<MonitorId>>,
+    /// Whether the open preview is a monitor report or a hub report.
+    report_kind: Cell<ReportKind>,
+    /// Background USB hub scan while a hub report is being built.
+    hub_scan: RefCell<Option<HubScan>>,
+    /// USB hub devices found for the open hub report, once ready.
+    hub_devices: RefCell<Option<Vec<UsbHubDevice>>>,
     /// The report text currently shown and used by Copy.
     report_text: RefCell<String>,
-    /// The report data used to build the GitHub link.
+    /// The report data used to build the monitor GitHub link.
     report_data: RefCell<Option<ReportData>>,
+    /// The hub report data used to build the hub GitHub link.
+    hub_report_data: RefCell<Option<HubReportData>>,
     /// Copy/open-issue feedback under the preview.
     report_status: RefCell<ReportStatus>,
     /// The hotkey row waiting for keys, if any. While this is set, the global
@@ -752,8 +775,12 @@ impl Default for SettingsState {
             monitor_rows: RefCell::new(String::new()),
             monitor_ids: RefCell::new(Vec::new()),
             report_monitor: RefCell::new(None),
+            report_kind: Cell::new(ReportKind::Monitor),
+            hub_scan: RefCell::new(None),
+            hub_devices: RefCell::new(None),
             report_text: RefCell::new(String::new()),
             report_data: RefCell::new(None),
+            hub_report_data: RefCell::new(None),
             report_status: RefCell::new(ReportStatus::default()),
             hotkey_capture: Cell::new(None),
             hotkey_errors: RefCell::new(std::array::from_fn(|_| None)),
@@ -1087,6 +1114,7 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
     *state.monitor_ids.borrow_mut() = page.rows.iter().map(|row| row.id.clone()).collect();
 
     let active_id = state.report_monitor.borrow().clone();
+    let report_kind = state.report_kind.get();
     let active_row = active_id
         .as_ref()
         .and_then(|id| page.rows.iter().find(|row| &row.id == id));
@@ -1097,18 +1125,45 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
             .position(|candidate| candidate.id == row.id)
             .and_then(|index| i32::try_from(index).ok())
             .unwrap_or(-1);
-        let text = monitor_report::format_report(&row.report);
-        if *state.report_text.borrow() != text {
-            window.set_monitor_report_preview(text.as_str().into());
-            *state.report_text.borrow_mut() = text;
+        match report_kind {
+            ReportKind::Monitor => {
+                *state.hub_scan.borrow_mut() = None;
+                state.hub_devices.borrow_mut().take();
+                state.hub_report_data.borrow_mut().take();
+                let text = monitor_report::format_report(&row.report);
+                if *state.report_text.borrow() != text {
+                    window.set_monitor_report_preview(text.as_str().into());
+                    *state.report_text.borrow_mut() = text;
+                }
+                *state.report_data.borrow_mut() = Some(row.report.clone());
+                window.set_monitor_report_index(index);
+            }
+            ReportKind::Hub => {
+                state.report_data.borrow_mut().take();
+                poll_hub_scan(state, &row.id);
+                let devices = state.hub_devices.borrow().clone();
+                if let Some(devices) = devices {
+                    let data = HubReportData::from_report(&row.report, devices);
+                    let text = monitor_report::format_hub_report(&data);
+                    if *state.report_text.borrow() != text {
+                        window.set_monitor_report_preview(text.as_str().into());
+                        *state.report_text.borrow_mut() = text;
+                    }
+                    *state.hub_report_data.borrow_mut() = Some(data);
+                    window.set_monitor_report_index(index);
+                } else {
+                    // Still scanning: show progress but keep the report text
+                    // empty so Copy and Open GitHub issue wait for the result.
+                    state.report_text.borrow_mut().clear();
+                    state.hub_report_data.borrow_mut().take();
+                    window.set_monitor_report_preview("Checking USB hub devices…".into());
+                    window.set_monitor_report_index(index);
+                }
+            }
         }
-        *state.report_data.borrow_mut() = Some(row.report.clone());
-        window.set_monitor_report_index(index);
     } else if active_id.is_some() {
         // The monitor was unplugged while its report was open.
-        *state.report_monitor.borrow_mut() = None;
-        state.report_text.borrow_mut().clear();
-        state.report_data.borrow_mut().take();
+        clear_report(state);
         window.set_monitor_report_index(-1);
         window.set_monitor_report_preview("".into());
     } else {
@@ -1118,6 +1173,73 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
     let status = state.report_status.borrow();
     window.set_monitor_report_status(status.message.as_str().into());
     window.set_monitor_report_status_error(status.error);
+}
+
+/// Poll the background USB hub scan without blocking the UI thread.
+fn poll_hub_scan(state: &SettingsState, active: &MonitorId) {
+    if state.hub_devices.borrow().is_some() {
+        return;
+    }
+    let received = {
+        let scan = state.hub_scan.borrow();
+        match scan.as_ref() {
+            Some(scan) if &scan.monitor == active => match scan.receiver.try_recv() {
+                Ok(devices) => Some(devices),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Vec::new()),
+            },
+            _ => None,
+        }
+    };
+    if let Some(devices) = received {
+        *state.hub_scan.borrow_mut() = None;
+        *state.hub_devices.borrow_mut() = Some(devices);
+    }
+}
+
+/// Clear every piece of report preview state.
+fn clear_report(state: &SettingsState) {
+    *state.report_monitor.borrow_mut() = None;
+    state.report_kind.set(ReportKind::Monitor);
+    state.report_text.borrow_mut().clear();
+    state.report_data.borrow_mut().take();
+    state.hub_report_data.borrow_mut().take();
+    state.hub_devices.borrow_mut().take();
+    *state.hub_scan.borrow_mut() = None;
+}
+
+/// Start showing a monitor report for one monitor.
+fn start_monitor_report(state: &SettingsState, id: MonitorId) {
+    clear_report(state);
+    *state.report_monitor.borrow_mut() = Some(id);
+    state.report_kind.set(ReportKind::Monitor);
+}
+
+/// Start showing a hub report for one monitor and scan USB devices in the
+/// background so the UI thread is never blocked.
+fn start_hub_report(state: &SettingsState, id: MonitorId) {
+    clear_report(state);
+    *state.report_monitor.borrow_mut() = Some(id.clone());
+    state.report_kind.set(ReportKind::Hub);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawn = std::thread::Builder::new()
+        .name("lumenix-hub-scan".into())
+        .spawn(move || {
+            let devices = monitor_report::list_usb_hub_devices();
+            let _ = sender.send(devices);
+        });
+    match spawn {
+        Ok(_) => {
+            *state.hub_scan.borrow_mut() = Some(HubScan {
+                monitor: id,
+                receiver,
+            });
+        }
+        Err(error) => {
+            eprintln!("lumenix: cannot start the USB hub scan: {error}");
+            *state.hub_devices.borrow_mut() = Some(Vec::new());
+        }
+    }
 }
 
 /// Show a short status line under the report preview.
@@ -3938,7 +4060,25 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         };
         let id = report_state.monitor_ids.borrow().get(index).cloned();
         if let Some(id) = id {
-            *report_state.report_monitor.borrow_mut() = Some(id);
+            start_monitor_report(&report_state, id);
+            set_report_status(
+                report_window.upgrade().as_ref(),
+                &report_state,
+                String::new(),
+                false,
+            );
+        }
+    });
+
+    let report_state = Rc::clone(state);
+    let report_window = window.as_weak();
+    window.on_monitor_report_hub_requested(move |index| {
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let id = report_state.monitor_ids.borrow().get(index).cloned();
+        if let Some(id) = id {
+            start_hub_report(&report_state, id);
             set_report_status(
                 report_window.upgrade().as_ref(),
                 &report_state,
@@ -3951,9 +4091,7 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let report_state = Rc::clone(state);
     let report_window = window.as_weak();
     window.on_monitor_report_closed(move || {
-        *report_state.report_monitor.borrow_mut() = None;
-        report_state.report_text.borrow_mut().clear();
-        report_state.report_data.borrow_mut().take();
+        clear_report(&report_state);
         set_report_status(
             report_window.upgrade().as_ref(),
             &report_state,
@@ -3988,14 +4126,24 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
     let report_state = Rc::clone(state);
     let report_window = window.as_weak();
     window.on_monitor_report_open_issue(move || {
-        let Some(data) = report_state.report_data.borrow().clone() else {
-            return;
-        };
         let text = report_state.report_text.borrow().clone();
         if text.is_empty() {
             return;
         }
-        let link = monitor_report::issue_url(&data, &text);
+        let link = match report_state.report_kind.get() {
+            ReportKind::Monitor => {
+                let Some(data) = report_state.report_data.borrow().clone() else {
+                    return;
+                };
+                monitor_report::issue_url(&data, &text)
+            }
+            ReportKind::Hub => {
+                let Some(data) = report_state.hub_report_data.borrow().clone() else {
+                    return;
+                };
+                monitor_report::hub_issue_url(&data, &text)
+            }
+        };
         if !link.report_in_url {
             let (message, error) = match monitor_report::copy_text(&text) {
                 Ok(()) => (
@@ -4652,7 +4800,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         let Some(settings) = report_window.upgrade() else {
             return;
         };
-        *report_settings_state.report_monitor.borrow_mut() = Some(id);
+        start_monitor_report(&report_settings_state, id);
         set_report_status(None, &report_settings_state, String::new(), false);
         settings.set_page(3);
         if let Err(error) =
@@ -4660,6 +4808,43 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         {
             eprintln!("lumenix: cannot show the Settings window: {error}");
         }
+    });
+
+    let hub_flyout = window.as_weak();
+    let hub_window = settings_window_weak.clone();
+    let hub_state = Rc::clone(flyout_state);
+    let hub_settings_state = Rc::clone(settings_state);
+    let hub_cards = Rc::clone(cards);
+    window.on_report_hub(move |index| {
+        let Some(flyout) = hub_flyout.upgrade() else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let id = hub_cards
+            .borrow()
+            .data
+            .get(index)
+            .map(|card| card.id.clone());
+        let Some(id) = id else {
+            return;
+        };
+        let Some(settings) = hub_window.upgrade() else {
+            return;
+        };
+        start_hub_report(&hub_settings_state, id);
+        set_report_status(None, &hub_settings_state, String::new(), false);
+        settings.set_page(3);
+        if let Err(error) =
+            show_settings_window(&settings, &hub_settings_state, &flyout, &hub_state)
+        {
+            eprintln!("lumenix: cannot show the Settings window: {error}");
+        }
+    });
+
+    window.on_open_hubs(|| {
+        open_in_browser(monitor_report::HUBS_URL);
     });
 }
 
@@ -6317,6 +6502,7 @@ fn card_data(card: &Card, error: &str, picture_enabled: bool) -> CardData {
         note: card.note.as_str().into(),
         error: error.into(),
         report_problem: card.report_problem,
+        hub_links: card.hub_links,
         hdr_enabled: card.hdr_section_visible(),
         sdr_brightness: if hdr_slider {
             i32::from(card.hdr.sdr_level.unwrap_or(0))
@@ -6450,6 +6636,7 @@ mod tests {
             can_power_off: true,
             note: String::new(),
             report_problem: false,
+            hub_links: false,
             hdr: Default::default(),
             internal: false,
             picture_controls: Vec::new(),
@@ -6472,6 +6659,7 @@ mod tests {
             can_power_off: false,
             note: String::new(),
             report_problem: false,
+            hub_links: false,
             hdr: Default::default(),
             internal: true,
             picture_controls: Vec::new(),
@@ -6853,6 +7041,7 @@ mod tests {
             can_power_off: false,
             note: crate::worker::DDC_TIP.into(),
             report_problem: true,
+            hub_links: true,
             hdr: Default::default(),
             internal: false,
             picture_controls: Vec::new(),

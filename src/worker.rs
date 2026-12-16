@@ -33,8 +33,12 @@ use crate::monitors::{
     vendor::{self, PictureControl},
 };
 
-/// Tip shown on a screen that has no DDC/CI control at all.
-pub const DDC_TIP: &str = "Turn on DDC/CI in your monitor menu for real hardware control";
+/// Tip shown on a screen that doesn't answer DDC/CI at all, when it isn't a
+/// laptop panel or a DisplayLink dock.
+pub const DDC_TIP: &str = "No DDC/CI answer. A USB-C hub, dock or adapter may be blocking it, or DDC/CI is off in the monitor menu.";
+
+/// Tip kept for a built-in laptop panel that can't answer DDC/CI.
+const LAPTOP_DDC_TIP: &str = "Turn on DDC/CI in your monitor menu for real hardware control";
 
 /// Small note shown on a card controlled over USB HID.
 pub const USB_NOTE: &str = "USB monitor";
@@ -692,6 +696,8 @@ impl Worker {
         let id = info.id.clone();
         let connection = (self.options.detect_connection)(&id);
         let hardware_possible = connection.connection.hardware_control_possible();
+        let laptop =
+            info.kind == BackendKind::Laptop || connection.connection == Connection::Internal;
 
         let edid = EdidId::from_monitor_id(&id);
         let mut quirk: Option<Quirk> = self
@@ -819,7 +825,7 @@ impl Worker {
                 values: BTreeMap::new(),
                 value_maps: BTreeMap::new(),
                 picture_controls: Vec::new(),
-                note: card_note(&connection, no_caps_answer),
+                note: card_note(&connection, no_caps_answer, laptop),
                 connection,
                 quirk,
                 probe: cached_probe,
@@ -927,7 +933,7 @@ impl Worker {
             values,
             value_maps,
             picture_controls,
-            note: card_note(&connection, no_caps_answer),
+            note: card_note(&connection, no_caps_answer, laptop),
             connection,
             quirk,
             probe: probe_result,
@@ -958,6 +964,8 @@ impl Worker {
         caps_text: Option<String>,
     ) -> MonitorState {
         let id = info.id.clone();
+        let laptop =
+            info.kind == BackendKind::Laptop || connection.connection == Connection::Internal;
         self.software_brightness
             .insert(id.clone(), info.name.clone());
         if !self.software.contains_key(&id) {
@@ -978,7 +986,7 @@ impl Worker {
             values: BTreeMap::new(),
             value_maps: BTreeMap::new(),
             picture_controls: Vec::new(),
-            note: card_note(connection, no_caps_answer),
+            note: card_note(connection, no_caps_answer, laptop),
             connection: connection.clone(),
             quirk,
             probe,
@@ -1207,7 +1215,8 @@ fn call_with_retry<T>(
 /// The note shown on a monitor card: the connection explanation when hardware
 /// control is limited, or the DDC/CI tip for a screen that doesn't answer at
 /// all. DisplayLink screens show their connection note instead of the tip.
-fn card_note(connection: &ConnectionInfo, no_caps_answer: bool) -> String {
+/// Laptop panels keep their own tip rather than the USB hub/dock wording.
+fn card_note(connection: &ConnectionInfo, no_caps_answer: bool, laptop: bool) -> String {
     if connection.connection == Connection::DisplayLink {
         return connection
             .explanation
@@ -1217,7 +1226,11 @@ fn card_note(connection: &ConnectionInfo, no_caps_answer: bool) -> String {
             .to_owned();
     }
     if no_caps_answer {
-        return DDC_TIP.to_owned();
+        return if laptop {
+            LAPTOP_DDC_TIP.to_owned()
+        } else {
+            DDC_TIP.to_owned()
+        };
     }
     connection.explanation.unwrap_or("").to_owned()
 }
@@ -1981,6 +1994,7 @@ mod tests {
         assert!(!laptop_card.hdr_section_visible());
         assert!(!laptop_card.hdr_slider_visible());
         assert!(!laptop_card.hdr_settings_link_visible());
+        assert!(!laptop_card.hub_links);
 
         let external = outcome
             .monitors
@@ -2793,6 +2807,7 @@ mod tests {
         let card = crate::controls::card(&state);
         assert_eq!(card.badge, "Software");
         assert_eq!(card.note, DDC_TIP);
+        assert!(card.hub_links);
         assert_eq!(card.brightness, Some(brightness(100)));
         assert_eq!(card.contrast, None);
         assert!(card.presets.is_empty());
@@ -2905,6 +2920,7 @@ mod tests {
         assert_eq!(card.note, expected_note);
         assert!(card.note.contains("DisplayLink dock"));
         assert!(card.note.contains("hardware control isn't possible"));
+        assert!(card.hub_links);
 
         handle.send(Command::Configure {
             auto_detect: true,
@@ -2922,6 +2938,36 @@ mod tests {
         assert!(off_state.brightness.is_none());
         assert!(off_state.caps.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn silent_external_gets_the_hub_tip_while_displaylink_and_laptop_keep_theirs() {
+        let external = ConnectionInfo::direct();
+        assert_eq!(
+            DDC_TIP,
+            "No DDC/CI answer. A USB-C hub, dock or adapter may be blocking it, or DDC/CI is off in the monitor menu."
+        );
+        assert_eq!(card_note(&external, true, false), DDC_TIP);
+        assert_eq!(card_note(&external, false, false), "");
+
+        let displaylink = connection::describe(&connection::ConnectionHints {
+            adapter_name: "DisplayLink USB Device".into(),
+            adapter_path: r"USB\VID_17E9&PID_4301".into(),
+            ..connection::ConnectionHints::default()
+        });
+        let displaylink_note = displaylink
+            .explanation
+            .unwrap_or("DisplayLink note is missing");
+        assert_eq!(card_note(&displaylink, true, false), displaylink_note);
+        assert_ne!(card_note(&displaylink, true, false), DDC_TIP);
+
+        let laptop = connection::describe(&connection::ConnectionHints {
+            output_technology: connection::OutputTechnology::Internal,
+            ..connection::ConnectionHints::default()
+        });
+        assert_eq!(card_note(&laptop, true, true), LAPTOP_DDC_TIP);
+        assert_eq!(card_note(&laptop, false, true), "");
+        assert_ne!(card_note(&laptop, true, true), DDC_TIP);
     }
 
     #[test]
@@ -3292,6 +3338,7 @@ software_brightness = true
         let card = crate::controls::card(state);
         assert_eq!(card.badge, "Software");
         assert_eq!(card.note, DDC_TIP);
+        assert!(card.hub_links);
         assert_eq!(card.brightness, Some(brightness(100)));
         assert_eq!(card.contrast, None);
 
@@ -3303,7 +3350,12 @@ software_brightness = true
         assert_eq!(row.backend, "Software");
         assert_eq!(row.connection_label, expected_label);
         assert_eq!(row.report.backend, BackendKind::Software);
+        assert!(!row.report.ddc_answers);
         assert_eq!(row.report.connection_label, expected_label);
+        assert_eq!(
+            row.report.output_technology,
+            connection::OutputTechnology::DisplayPortExternal
+        );
 
         // Brightness changes go to software dimming, not the silent backend.
         fake.lock()?.writes.clear();

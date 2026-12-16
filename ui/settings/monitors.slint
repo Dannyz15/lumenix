@@ -5,6 +5,7 @@ import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
+    LinkButton,
     PageHeader,
     SettingsCard,
     SettingsDivider,
@@ -34,9 +35,11 @@ export component MonitorsPage inherits VerticalLayout {
 
     callback probe-again(index: int);
     callback report-requested(index: int);
+    callback report-hub-requested(index: int);
     callback report-closed;
     callback open-github-issue;
     callback copy-report;
+    callback open-url(url: string);
 
     vertical-stretch: 0;
     spacing: 18px;
@@ -44,6 +47,27 @@ export component MonitorsPage inherits VerticalLayout {
     PageHeader {
         title: "Monitors";
         description: "What Lumenix knows about each screen. Send a report to help add support for a monitor.";
+    }
+
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+
+        Text {
+            text: "Tested USB hubs and docks:";
+            font-size: 12px;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        LinkButton {
+            text: "Hubs that work";
+            label: "Open the list of USB hubs and docks that work";
+            clicked => {
+                root.open-url("https://github.com/Dannyz15/lumenix/blob/main/docs/hubs.md");
+            }
+        }
     }
 
     if (root.rows.length == 0) : SettingsCard {
@@ -194,6 +218,12 @@ export component MonitorsPage inherits VerticalLayout {
                     label: "Report " + row.name;
                     primary: true;
                     clicked => { root.report-requested(index); }
+                }
+
+                if (index != root.report-index) : ThemeButton {
+                    text: "Report my hub";
+                    label: "Report the USB hub for " + row.name;
+                    clicked => { root.report-hub-requested(index); }
                 }
             }
 

@@ -226,6 +226,8 @@ pub struct ConnectionInfo {
     pub label: &'static str,
     /// Explanation shown when hardware control is limited, otherwise `None`.
     pub explanation: Option<&'static str>,
+    /// Connector type Windows reported, when it was available.
+    pub output_technology: OutputTechnology,
 }
 
 impl ConnectionInfo {
@@ -238,6 +240,7 @@ impl ConnectionInfo {
             connection: Connection::Direct,
             label: "Direct",
             explanation: None,
+            output_technology: OutputTechnology::Unknown,
         }
     }
 }
@@ -285,13 +288,15 @@ pub fn classify(hints: &ConnectionHints) -> Connection {
     }
 }
 
-/// Classify the connection and build its card label and explanation.
+/// Build the connection classification, card label, note and keep the raw
+/// output technology for reports.
 pub fn describe(hints: &ConnectionHints) -> ConnectionInfo {
     let connection = classify(hints);
     ConnectionInfo {
         connection,
         label: connection.label_for(hints.output_technology),
         explanation: connection.explanation(),
+        output_technology: hints.output_technology,
     }
 }
 
