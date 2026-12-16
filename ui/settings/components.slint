@@ -1,11 +1,32 @@
 // Shared building blocks for the Settings pages.
 //
 // Every page is a separate file under `ui/settings/`; these components keep
-// the rows and headers consistent between them.
+// the rows, headers, cards and spacing consistent between them.
 
 import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
+
+// The spacing scale and shared sizes for every Settings page. Keeping them in
+// one place makes cards, rows and controls line up from page to page.
+export global SettingsSpacing {
+    // 4 / 8 / 12 / 16 / 24 px scale.
+    out property <length> xs: 4px;
+    out property <length> sm: 8px;
+    out property <length> md: 12px;
+    out property <length> lg: 16px;
+    out property <length> xl: 24px;
+
+    // Shared card and row sizes.
+    out property <length> page-gap: 24px;
+    out property <length> section-gap: 8px;
+    out property <length> card-padding: 16px;
+    out property <length> row-min-height: 58px;
+    out property <length> row-padding-x: 16px;
+    out property <length> row-padding-y: 10px;
+    out property <length> control-width: 150px;
+    out property <length> text-max-width: 460px;
+}
 
 // The title and one-line description at the top of a page.
 export component PageHeader inherits VerticalLayout {
@@ -13,7 +34,7 @@ export component PageHeader inherits VerticalLayout {
     in property <string> description;
 
     vertical-stretch: 0;
-    spacing: 4px;
+    spacing: SettingsSpacing.xs;
 
     Text {
         text: root.title;
@@ -28,17 +49,31 @@ export component PageHeader inherits VerticalLayout {
         font-size: 13px;
         color: Theme.secondary-text;
         wrap: word-wrap;
+        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 }
 
 // A small heading above a group of rows.
-export component SectionHeader inherits Text {
+export component SectionTitle inherits Text {
     font-size: 12px;
     font-weight: 600;
     color: Theme.secondary-text;
     vertical-alignment: center;
     accessible-role: text;
+}
+
+// Kept as an alias for pages that still use the older heading name.
+export component SectionHeader inherits SectionTitle {
+}
+
+// A short helper line that sits under a section title.
+export component HelperText inherits Text {
+    font-size: 11px;
+    color: Theme.secondary-text;
+    wrap: word-wrap;
+    max-width: SettingsSpacing.text-max-width;
+    accessible-role: none;
 }
 
 // A rounded panel that groups setting rows.
@@ -56,20 +91,23 @@ export component SettingsCard inherits Rectangle {
 }
 
 // A row with a title, an optional description and optional trailing content.
-export component SettingRow inherits Rectangle {
+export component SettingsRow inherits Rectangle {
     in property <string> title;
     in property <string> description: "";
     in property <bool> description-error: false;
+    in property <bool> muted: false;
+    in property <string> note: "";
 
-    height: max(58px, content.preferred-height);
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     background: transparent;
 
     content := HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 16px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.lg;
+        cross-axis-alignment: center;
 
         VerticalLayout {
             alignment: center;
@@ -79,7 +117,7 @@ export component SettingRow inherits Rectangle {
             Text {
                 text: root.title;
                 font-size: 13px;
-                color: Palette.foreground;
+                color: root.muted ? Theme.disabled-text : Palette.foreground;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -87,14 +125,30 @@ export component SettingRow inherits Rectangle {
             if (root.description != "") : Text {
                 text: root.description;
                 font-size: 11px;
-                color: root.description-error ? Theme.error-text : Theme.secondary-text;
+                color: root.description-error
+                    ? Theme.error-text
+                    : (root.muted ? Theme.disabled-text : Theme.secondary-text);
                 wrap: word-wrap;
+                max-width: SettingsSpacing.text-max-width;
+                accessible-role: none;
+            }
+
+            if (root.note != "") : Text {
+                text: root.note;
+                font-size: 11px;
+                color: root.muted ? Theme.disabled-text : Theme.secondary-text;
+                wrap: word-wrap;
+                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
 
         @children
     }
+}
+
+// Kept as an alias for pages that still use the older row name.
+export component SettingRow inherits SettingsRow {
 }
 
 // An on/off switch that uses the theme accent instead of the Fluent blue.
@@ -184,15 +238,16 @@ export component ToggleRow inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(checked: bool);
 
-    height: max(58px, content.preferred-height);
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     background: transparent;
 
     content := HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 16px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.lg;
+        cross-axis-alignment: center;
 
         VerticalLayout {
             alignment: center;
@@ -212,6 +267,7 @@ export component ToggleRow inherits Rectangle {
                 font-size: 11px;
                 color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
                 wrap: word-wrap;
+                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
@@ -671,15 +727,15 @@ export component ChoiceRow inherits Rectangle {
     in property <string> title;
     in property <string> description: "";
 
-    height: max(58px, content.preferred-height);
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     background: transparent;
 
     content := VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 9px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.sm;
 
         VerticalLayout {
             spacing: 2px;
@@ -696,12 +752,14 @@ export component ChoiceRow inherits Rectangle {
                 font-size: 11px;
                 color: Theme.secondary-text;
                 wrap: word-wrap;
+                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
 
         HorizontalLayout {
-            spacing: 6px;
+            spacing: SettingsSpacing.sm;
+            cross-axis-alignment: center;
             @children
         }
     }
@@ -719,7 +777,7 @@ export component LinkRow inherits Rectangle {
     in property <string> description: "";
     callback clicked;
 
-    height: 46px;
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     border-radius: 4px;
     background: touch.has-hover ? Theme.hover : transparent;
 
@@ -728,14 +786,17 @@ export component LinkRow inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     forward-focus: focus-scope;
 
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 12px;
+    content := HorizontalLayout {
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.md;
+        cross-axis-alignment: center;
 
         VerticalLayout {
             alignment: center;
-            spacing: 1px;
+            spacing: 2px;
             horizontal-stretch: 1;
 
             Text {
@@ -751,6 +812,8 @@ export component LinkRow inherits Rectangle {
                 font-size: 11px;
                 color: Theme.secondary-text;
                 vertical-alignment: center;
+                wrap: word-wrap;
+                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
@@ -800,23 +863,19 @@ export component PlaceholderPage inherits VerticalLayout {
     in property <string> description;
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: root.title;
         description: root.description;
     }
 
-    Rectangle {
+    SettingsCard {
         min-height: 120px;
-        border-radius: 8px;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
 
         VerticalLayout {
             alignment: center;
-            spacing: 6px;
+            spacing: SettingsSpacing.sm;
 
             Text {
                 text: "This page arrives soon";

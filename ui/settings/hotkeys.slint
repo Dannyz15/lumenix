@@ -9,11 +9,13 @@ import { Palette } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
+    HelperText,
     PageHeader,
-    SectionHeader,
-    SettingRow,
+    SectionTitle,
     SettingsCard,
     SettingsDivider,
+    SettingsRow,
+    SettingsSpacing,
     ToggleRow,
 } from "components.slint";
 
@@ -157,7 +159,7 @@ component ClearButton inherits Rectangle {
 }
 
 // One action: its title, the current keys in a box, and Clear / Reset.
-component HotkeyRow inherits SettingRow {
+component HotkeyRow inherits SettingsRow {
     in property <int> index;
     in property <string> row-title;
     in property <string> row-keys;
@@ -172,9 +174,9 @@ component HotkeyRow inherits SettingRow {
     callback captured(action: int, text: string, ctrl: bool, shift: bool, alt: bool, win: bool);
 
     title: root.row-title;
-    description: root.row-error != ""
-        ? root.row-error
-        : "Click the key box and press the new combination.";
+    // The section line above the card already explains how to change a key,
+    // so a row only shows a description when there is an error to report.
+    description: root.row-error;
     description-error: root.row-error != "";
 
     // Give the capture scope the keyboard as soon as this row starts capturing.
@@ -185,11 +187,12 @@ component HotkeyRow inherits SettingRow {
     }
 
     HorizontalLayout {
-        spacing: 6px;
+        spacing: SettingsSpacing.sm;
         alignment: center;
+        cross-axis-alignment: center;
 
         key-box := Rectangle {
-            width: 150px;
+            width: SettingsSpacing.control-width;
             height: 28px;
             border-radius: 4px;
             border-width: 1px;
@@ -325,68 +328,69 @@ export component HotkeysPage inherits VerticalLayout {
     callback reset(action: int);
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: "Hotkeys";
         description: "Control brightness, profiles, input and power from any app.";
     }
 
-    SectionHeader { text: "Global hotkeys"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        ToggleRow {
-            title: "Use global hotkeys";
-            description: "Work while Lumenix is in the tray. The key choices stay saved when this is off.";
-            checked: root.enabled;
-            toggled(checked) => {
-                if (root.capturing >= 0) {
-                    root.capturing = -1;
-                    root.capture-cancelled();
-                }
-                root.toggled(checked);
-            }
+        SectionTitle { text: "Global hotkeys"; }
+
+        HelperText {
+            text: "Click a key box and press the new combination. It must include Ctrl, Alt or Win. Esc cancels. If Windows refuses a key because another app uses it, the old key stays.";
         }
 
-        for row[index] in root.rows : VerticalLayout {
-            vertical-stretch: 0;
-            spacing: 0;
-
-            SettingsDivider { }
-
-            HotkeyRow {
-                index: index;
-                row-title: row.title;
-                row-keys: row.keys;
-                row-error: row.error;
-                row-enabled: root.enabled;
-                row-capturing: root.capturing == index;
-
-                edit => {
-                    root.capturing = index;
-                    root.capture-started(index);
-                }
-                clear => { root.cleared(index); }
-                reset => { root.reset(index); }
-                cancel => {
-                    if (root.capturing == index) {
+        SettingsCard {
+            ToggleRow {
+                title: "Use global hotkeys";
+                description: "Work while Lumenix is in the tray. The key choices stay saved when this is off.";
+                checked: root.enabled;
+                toggled(checked) => {
+                    if (root.capturing >= 0) {
                         root.capturing = -1;
                         root.capture-cancelled();
                     }
+                    root.toggled(checked);
                 }
-                captured(action, text, ctrl, shift, alt, win) => {
-                    root.capturing = -1;
-                    root.captured(action, text, ctrl, shift, alt, win);
+            }
+
+            for row[index] in root.rows : VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 0;
+
+                SettingsDivider { }
+
+                HotkeyRow {
+                    index: index;
+                    row-title: row.title;
+                    row-keys: row.keys;
+                    row-error: row.error;
+                    row-enabled: root.enabled;
+                    row-capturing: root.capturing == index;
+
+                    edit => {
+                        root.capturing = index;
+                        root.capture-started(index);
+                    }
+                    clear => { root.cleared(index); }
+                    reset => { root.reset(index); }
+                    cancel => {
+                        if (root.capturing == index) {
+                            root.capturing = -1;
+                            root.capture-cancelled();
+                        }
+                    }
+                    captured(action, text, ctrl, shift, alt, win) => {
+                        root.capturing = -1;
+                        root.captured(action, text, ctrl, shift, alt, win);
+                    }
                 }
             }
         }
-    }
-
-    Text {
-        text: "Click a key box and press the new combination. It must include Ctrl, Alt or Win. Esc cancels. If Windows refuses a key because another app uses it, the old key stays.";
-        font-size: 11px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: none;
     }
 }
