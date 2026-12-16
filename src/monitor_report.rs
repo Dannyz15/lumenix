@@ -463,7 +463,17 @@ pub fn is_usb_hub_related(
         || hardware_ids
             .iter()
             .chain(compatible_ids.iter())
-            .any(|id| has_usb_class(id, "09") || has_usb_class(id, "11"))
+            .any(|id| has_usb_class(id, "09") || has_usb_class(id, "11") || is_usb_hub_id(id))
+}
+
+/// Whether an ID is Windows' generic hub ID, such as `USB\USB20_HUB` or
+/// `USB\USB30_HUB`. Hubs driven by the inbox hub driver report these compatible
+/// IDs instead of a `Class_09` code.
+fn is_usb_hub_id(id: &str) -> bool {
+    let upper = id.to_ascii_uppercase();
+    upper
+        .strip_prefix("USB\\USB")
+        .is_some_and(|rest| rest.ends_with("_HUB"))
 }
 
 /// Build the report entry for one USB device when it is hub-related.
@@ -1418,6 +1428,36 @@ mod tests {
         assert!(link.url.starts_with(HUB_ISSUE_URL_PREFIX));
         assert!(link.url.contains("&port=&result="));
         assert!(link.url.len() <= MAX_ISSUE_URL_LENGTH);
+    }
+
+    #[test]
+    fn generic_windows_hub_ids_count_as_hubs() {
+        let device = usb_hub_device(
+            "Generic SuperSpeed USB Hub",
+            r"USB\VID_05E3&PID_0626\6&FE1817A&1&3",
+            &[
+                r"USB\VID_05E3&PID_0626&REV_0663".to_owned(),
+                r"USB\VID_05E3&PID_0626".to_owned(),
+            ],
+            &[r"USB\USB30_HUB".to_owned()],
+        );
+        assert_eq!(
+            device,
+            Some(UsbHubDevice {
+                name: "Generic SuperSpeed USB Hub".to_owned(),
+                vid_pid: "VID_05E3&PID_0626".to_owned(),
+            })
+        );
+        assert!(is_usb_hub_related(
+            r"USB\VID_05E3&PID_0610\5&1B517E09&0&13",
+            &[],
+            &[r"USB\USB20_HUB".to_owned()]
+        ));
+        assert!(!is_usb_hub_related(
+            r"USB\VID_04F2&PID_B802\1",
+            &[],
+            &[r"USB\COMPOSITE".to_owned()]
+        ));
     }
 
     #[test]
