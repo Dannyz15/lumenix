@@ -345,10 +345,11 @@ component TintedSlider inherits Rectangle {
     }
 }
 
-// One slider row. Every card slider uses the same three columns: a fixed
-// leading column (a sun icon for brightness, or the row label), the slider,
-// and a fixed-width right-aligned value.
-component SliderRow inherits HorizontalLayout {
+// One slider row. Every card slider keeps the same narrow 24 px icon column
+// (even when the row has no icon), the same slider column and the same
+// right-aligned value column. A text label sits on its own line above the
+// slider so the sliders still line up across cards.
+component SliderRow inherits VerticalLayout {
     in property <image> icon;
     in property <string> label;
     in property <bool> use-icon: false;
@@ -360,68 +361,66 @@ component SliderRow inherits HorizontalLayout {
     in property <string> accessible-label-text;
     callback changed(value: int);
 
-    height: 28px;
-    spacing: 10px;
+    spacing: 2px;
 
-    // The leading column has the same width on every row, so all sliders line
-    // up whether the row starts with an icon or a label.
-    Rectangle {
-        width: 88px;
-        height: 28px;
-        background: transparent;
-
-        if (root.use-icon) : Image {
-            source: root.icon;
-            x: 0;
-            y: (parent.height - self.height) / 2;
-            width: 16px;
-            height: 16px;
-            colorize: root.enabled ? Theme.secondary-text : Theme.disabled-text;
-            accessible-role: none;
-        }
-
-        if (!root.use-icon) : Text {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-            text: root.label;
-            font-size: 12px;
-            color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
-            horizontal-alignment: left;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
+    if (!root.use-icon && root.label != "") : Text {
+        text: root.label;
+        font-size: 11px;
+        color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
 
-    slider := TintedSlider {
-        value: root.value;
-        maximum: root.maximum;
-        step: root.step;
-        tint: root.tint;
-        enabled: root.enabled;
-        accessible-label-text: root.accessible-label-text;
-        horizontal-stretch: 1;
-        changed(value) => { root.changed(round(value)); }
-    }
-
-    Rectangle {
-        width: 34px;
+    HorizontalLayout {
         height: 28px;
-        background: transparent;
+        spacing: 8px;
 
-        Text {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-            text: round(slider.shown-value());
-            font-size: 12px;
-            color: root.enabled ? Palette.foreground : Theme.disabled-text;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            accessible-role: none;
+        Rectangle {
+            width: 24px;
+            height: 28px;
+            background: transparent;
+
+            if (root.use-icon) : Image {
+                source: root.icon;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                colorize: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+                accessible-role: none;
+            }
+        }
+
+        slider := TintedSlider {
+            value: root.value;
+            maximum: root.maximum;
+            step: root.step;
+            tint: root.tint;
+            enabled: root.enabled;
+            accessible-label-text: root.accessible-label-text;
+            horizontal-stretch: 1;
+            changed(value) => { root.changed(round(value)); }
+        }
+
+        Rectangle {
+            width: 34px;
+            height: 28px;
+            background: transparent;
+
+            Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: round(slider.shown-value());
+                font-size: 12px;
+                color: root.enabled ? Palette.foreground : Theme.disabled-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
         }
     }
 }
@@ -1575,12 +1574,15 @@ component MonitorCard inherits VerticalLayout {
                 height: 24px;
                 spacing: 8px;
 
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 0;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    background: transparent;
 
                     Image {
                         source: @image-url("icons/monitor.svg");
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
                         width: 18px;
                         height: 18px;
                         colorize: Theme.secondary-text;
@@ -1835,17 +1837,25 @@ component LinkedRow inherits Rectangle {
             height: 24px;
             spacing: 8px;
 
-            Image {
-                source: @image-url("icons/link.svg");
-                width: 16px;
-                height: 16px;
-                colorize: Theme.secondary-text;
-                vertical-alignment: center;
-                accessible-role: none;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                background: transparent;
+
+                Image {
+                    source: @image-url("icons/link.svg");
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    colorize: Theme.secondary-text;
+                    accessible-role: none;
+                }
             }
 
             Text {
                 text: "Link screens";
+                height: 24px;
                 font-size: 12px;
                 font-weight: 600;
                 horizontal-stretch: 1;
@@ -1854,6 +1864,7 @@ component LinkedRow inherits Rectangle {
             }
 
             VerticalLayout {
+                height: 24px;
                 alignment: center;
                 horizontal-stretch: 0;
 
