@@ -174,9 +174,9 @@ component HotkeyRow inherits SettingsRow {
     callback captured(action: int, text: string, ctrl: bool, shift: bool, alt: bool, win: bool);
 
     title: root.row-title;
-    description: root.row-error != ""
-        ? root.row-error
-        : "Click the key box and press the new combination.";
+    // The section line above the card already explains how to change a key,
+    // so a row only shows a description when there is an error to report.
+    description: root.row-error;
     description-error: root.row-error != "";
 
     // Give the capture scope the keyboard as soon as this row starts capturing.
