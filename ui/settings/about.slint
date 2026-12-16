@@ -5,12 +5,14 @@ import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "../theme.slint";
 import {
+    HelperText,
     LinkRow,
     PageHeader,
-    SectionHeader,
-    SettingRow,
+    SectionTitle,
     SettingsCard,
     SettingsDivider,
+    SettingsRow,
+    SettingsSpacing,
     ThemeButton,
     ToggleRow,
 } from "components.slint";
@@ -27,7 +29,7 @@ component ChangelogLineView inherits VerticalLayout {
     in property <string> line-text;
 
     spacing: 0;
-    padding-top: root.kind == 0 ? 6px : 0px;
+    padding-top: root.kind == 0 ? SettingsSpacing.sm : 0px;
 
     if (root.kind == 0) : Text {
         text: root.line-text;
@@ -35,6 +37,7 @@ component ChangelogLineView inherits VerticalLayout {
         font-weight: 600;
         color: Palette.foreground;
         wrap: word-wrap;
+        max-width: SettingsSpacing.text-max-width;
         accessible-role: text;
     }
 
@@ -44,6 +47,7 @@ component ChangelogLineView inherits VerticalLayout {
         font-weight: 600;
         color: Theme.accent-text;
         wrap: word-wrap;
+        max-width: SettingsSpacing.text-max-width;
         accessible-role: text;
     }
 
@@ -52,6 +56,7 @@ component ChangelogLineView inherits VerticalLayout {
         font-size: 12px;
         color: Palette.foreground;
         wrap: word-wrap;
+        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 
@@ -60,6 +65,7 @@ component ChangelogLineView inherits VerticalLayout {
         font-size: 12px;
         color: Theme.secondary-text;
         wrap: word-wrap;
+        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 }
@@ -80,7 +86,7 @@ export component AboutPage inherits VerticalLayout {
     callback install-update;
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: "About";
@@ -89,8 +95,9 @@ export component AboutPage inherits VerticalLayout {
 
     SettingsCard {
         HorizontalLayout {
-            padding: 18px;
-            spacing: 16px;
+            padding: SettingsSpacing.card-padding;
+            spacing: SettingsSpacing.lg;
+            cross-axis-alignment: center;
 
             Image {
                 source: @image-url("../icons/lumenix-small.svg");
@@ -102,7 +109,8 @@ export component AboutPage inherits VerticalLayout {
 
             VerticalLayout {
                 alignment: center;
-                spacing: 3px;
+                spacing: 2px;
+                horizontal-stretch: 1;
 
                 Text {
                     text: "Lumenix";
@@ -124,139 +132,172 @@ export component AboutPage inherits VerticalLayout {
                     font-size: 11px;
                     color: Theme.secondary-text;
                     wrap: word-wrap;
+                    max-width: SettingsSpacing.text-max-width;
                     accessible-role: none;
                 }
             }
         }
     }
 
-    SectionHeader { text: "Updates"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        ToggleRow {
-            title: "Check for updates automatically";
-            description: "Look for a new version at startup and every 24 hours.";
-            checked: root.update-check-automatic;
-            toggled(checked) => { root.update-check-toggled(checked); }
+        SectionTitle { text: "Updates"; }
+
+        HelperText {
+            text: "Updates are always checked for a valid Lumenix signature before they are installed.";
         }
 
-        SettingsDivider { }
+        SettingsCard {
+            ToggleRow {
+                title: "Check for updates automatically";
+                description: "Look for a new version at startup and every 24 hours.";
+                checked: root.update-check-automatic;
+                toggled(checked) => { root.update-check-toggled(checked); }
+            }
 
-        SettingRow {
-            title: "Update status";
-            description: root.update-status;
-            description-error: root.update-error;
+            SettingsDivider { }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: center;
+            SettingsRow {
+                title: "Update status";
+                description: root.update-status;
+                description-error: root.update-error;
 
-                ThemeButton {
-                    text: "Check for updates";
-                    enabled: !root.update-busy;
-                    clicked => { root.check-now(); }
-                }
+                HorizontalLayout {
+                    spacing: SettingsSpacing.sm;
+                    alignment: end;
+                    cross-axis-alignment: center;
 
-                if (root.update-available) : ThemeButton {
-                    text: root.update-version == "" ? "Install" : "Install " + root.update-version;
-                    primary: true;
-                    enabled: !root.update-busy;
-                    clicked => { root.install-update(); }
+                    ThemeButton {
+                        text: "Check for updates";
+                        enabled: !root.update-busy;
+                        clicked => { root.check-now(); }
+                    }
+
+                    if (root.update-available) : ThemeButton {
+                        text: root.update-version == "" ? "Install" : "Install " + root.update-version;
+                        primary: true;
+                        enabled: !root.update-busy;
+                        clicked => { root.install-update(); }
+                    }
                 }
             }
         }
     }
 
-    Text {
-        text: "Updates are always checked for a valid Lumenix signature before they are installed.";
-        font-size: 11px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: none;
-    }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SectionHeader { text: "What's new"; }
+        SectionTitle { text: "What's new"; }
 
-    SettingsCard {
-        changelog-scroll := ScrollView {
-            width: 100%;
-            height: 260px;
+        SettingsCard {
+            changelog-scroll := ScrollView {
+                width: 100%;
+                height: 260px;
 
-            VerticalLayout {
-                width: changelog-scroll.visible-width;
-                height: max(self.preferred-height, changelog-scroll.visible-height);
-                alignment: start;
-                padding: 16px;
-                spacing: 6px;
+                VerticalLayout {
+                    width: changelog-scroll.visible-width;
+                    height: max(self.preferred-height, changelog-scroll.visible-height);
+                    alignment: start;
+                    padding: SettingsSpacing.card-padding;
+                    spacing: SettingsSpacing.xs;
 
-                if (root.changelog-lines.length == 0) : Text {
-                    text: "No release notes are available.";
-                    font-size: 12px;
-                    color: Theme.secondary-text;
-                    wrap: word-wrap;
-                    accessible-role: none;
-                }
+                    if (root.changelog-lines.length == 0) : Text {
+                        text: "No release notes are available.";
+                        font-size: 12px;
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                        accessible-role: none;
+                    }
 
-                for line[index] in root.changelog-lines : ChangelogLineView {
-                    kind: line.kind;
-                    line-text: line.text;
+                    for line[index] in root.changelog-lines : ChangelogLineView {
+                        kind: line.kind;
+                        line-text: line.text;
+                    }
                 }
             }
         }
     }
 
-    SectionHeader { text: "Links"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        LinkRow {
-            title: "Website and GitHub";
-            description: "github.com/Dannyz15/lumenix";
-            clicked => { root.open-url("https://github.com/Dannyz15/lumenix"); }
-        }
+        SectionTitle { text: "Links"; }
 
-        SettingsDivider { }
+        SettingsCard {
+            LinkRow {
+                title: "Website and GitHub";
+                description: "github.com/Dannyz15/lumenix";
+                clicked => { root.open-url("https://github.com/Dannyz15/lumenix"); }
+            }
 
-        LinkRow {
-            title: "Releases";
-            description: "Download the latest installer or read the release notes.";
-            clicked => { root.open-url("https://github.com/Dannyz15/lumenix/releases/latest"); }
-        }
+            SettingsDivider { }
 
-        SettingsDivider { }
+            LinkRow {
+                title: "Releases";
+                description: "Download the latest installer or read the release notes.";
+                clicked => { root.open-url("https://github.com/Dannyz15/lumenix/releases/latest"); }
+            }
 
-        LinkRow {
-            title: "Report a problem";
-            description: "Open a new issue on GitHub.";
-            clicked => { root.open-url("https://github.com/Dannyz15/lumenix/issues/new/choose"); }
-        }
+            SettingsDivider { }
 
-        SettingsDivider { }
+            LinkRow {
+                title: "Report a problem";
+                description: "Open a new issue on GitHub.";
+                clicked => { root.open-url("https://github.com/Dannyz15/lumenix/issues/new/choose"); }
+            }
 
-        LinkRow {
-            title: "Licence";
-            description: "MIT OR Apache-2.0";
-            clicked => { root.open-url("https://github.com/Dannyz15/lumenix#licence"); }
+            SettingsDivider { }
+
+            LinkRow {
+                title: "Licence";
+                description: "MIT OR Apache-2.0";
+                clicked => { root.open-url("https://github.com/Dannyz15/lumenix#licence"); }
+            }
         }
     }
 
-    SectionHeader { text: "Third-party licences"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    Text {
-        text: "Lumenix is built with open-source software. The Slint UI toolkit is used under its Royalty-free licence; other libraries use permissive licences. See the licence files in the repository for details.";
-        font-size: 11px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: none;
+        SectionTitle { text: "Third-party licences"; }
+
+        SettingsCard {
+            SettingsRow {
+                title: "Open-source software";
+                description: "Lumenix is built with open-source software. The Slint UI toolkit is used under its Royalty-free licence; other libraries use permissive licences. See the licence files in the repository for details.";
+            }
+        }
     }
 
-    Rectangle {
-        border-radius: 8px;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-        AboutSlint {
-            height: 132px;
+        SectionTitle { text: "Built with Slint"; }
+
+        HorizontalLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+
+            SettingsCard {
+                width: 232px;
+
+                VerticalLayout {
+                    padding: SettingsSpacing.card-padding;
+                    spacing: 0;
+                    cross-axis-alignment: center;
+
+                    AboutSlint {
+                        width: 196px;
+                        height: 116px;
+                    }
+                }
+            }
         }
     }
 }

@@ -5,9 +5,10 @@ import {
     ChoiceButton,
     ChoiceRow,
     PageHeader,
-    SectionHeader,
+    SectionTitle,
     SettingsCard,
     SettingsDivider,
+    SettingsSpacing,
     ToggleRow,
 } from "components.slint";
 
@@ -25,95 +26,105 @@ export component GeneralPage inherits VerticalLayout {
     callback accent-selected(accent: int);
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: "General";
         description: "How Lumenix looks and starts.";
     }
 
-    SectionHeader { text: "Appearance"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        ChoiceRow {
-            title: "Theme";
-            description: "Follow the Windows setting, or always use light or dark.";
+        SectionTitle { text: "Appearance"; }
 
-            ChoiceButton {
-                text: "Follow Windows";
-                selected: root.theme-mode == 0;
-                clicked => {
-                    root.theme-mode = 0;
-                    root.theme-mode-selected(0);
+        SettingsCard {
+            ChoiceRow {
+                title: "Theme";
+                description: "Follow the Windows setting, or always use light or dark.";
+
+                ChoiceButton {
+                    text: "Follow Windows";
+                    selected: root.theme-mode == 0;
+                    clicked => {
+                        root.theme-mode = 0;
+                        root.theme-mode-selected(0);
+                    }
+                }
+
+                ChoiceButton {
+                    text: "Light";
+                    selected: root.theme-mode == 1;
+                    clicked => {
+                        root.theme-mode = 1;
+                        root.theme-mode-selected(1);
+                    }
+                }
+
+                ChoiceButton {
+                    text: "Dark";
+                    selected: root.theme-mode == 2;
+                    clicked => {
+                        root.theme-mode = 2;
+                        root.theme-mode-selected(2);
+                    }
                 }
             }
 
-            ChoiceButton {
-                text: "Light";
-                selected: root.theme-mode == 1;
-                clicked => {
-                    root.theme-mode = 1;
-                    root.theme-mode-selected(1);
+            SettingsDivider { }
+
+            ChoiceRow {
+                title: "Accent colour";
+                description: "Used by sliders, switches, selected items and focus rings.";
+
+                ChoiceButton {
+                    text: "Lumenix violet";
+                    show-swatch: true;
+                    swatch: Theme.lumenix-accent;
+                    selected: root.accent-choice == 0;
+                    clicked => {
+                        root.accent-choice = 0;
+                        root.accent-selected(0);
+                    }
                 }
-            }
 
-            ChoiceButton {
-                text: "Dark";
-                selected: root.theme-mode == 2;
-                clicked => {
-                    root.theme-mode = 2;
-                    root.theme-mode-selected(2);
-                }
-            }
-        }
-
-        SettingsDivider { }
-
-        ChoiceRow {
-            title: "Accent colour";
-            description: "Used by sliders, switches, selected items and focus rings.";
-
-            ChoiceButton {
-                text: "Lumenix violet";
-                show-swatch: true;
-                swatch: Theme.lumenix-accent;
-                selected: root.accent-choice == 0;
-                clicked => {
-                    root.accent-choice = 0;
-                    root.accent-selected(0);
-                }
-            }
-
-            ChoiceButton {
-                text: "Windows accent";
-                show-swatch: true;
-                swatch: Theme.windows-accent;
-                selected: root.accent-choice == 1;
-                clicked => {
-                    root.accent-choice = 1;
-                    root.accent-selected(1);
+                ChoiceButton {
+                    text: "Windows accent";
+                    show-swatch: true;
+                    swatch: Theme.windows-accent;
+                    selected: root.accent-choice == 1;
+                    clicked => {
+                        root.accent-choice = 1;
+                        root.accent-selected(1);
+                    }
                 }
             }
         }
     }
 
-    SectionHeader { text: "Startup"; }
+    VerticalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.section-gap;
 
-    SettingsCard {
-        ToggleRow {
-            title: "Start with Windows";
-            description: "Launch Lumenix in the tray when you sign in.";
-            checked: root.start-with-windows;
-            toggled(checked) => { root.start-with-windows-toggled(checked); }
-        }
+        SectionTitle { text: "Startup"; }
 
-        SettingsDivider { }
+        SettingsCard {
+            ToggleRow {
+                title: "Start with Windows";
+                description: "Launch Lumenix in the tray when you sign in.";
+                checked: root.start-with-windows;
+                toggled(checked) => { root.start-with-windows-toggled(checked); }
+            }
 
-        ToggleRow {
-            title: "Start hidden in the tray";
-            description: "Keep the flyout closed at startup.";
-            checked: root.start-hidden;
-            toggled(checked) => { root.start-hidden-toggled(checked); }
+            SettingsDivider { }
+
+            ToggleRow {
+                title: "Start hidden in the tray";
+                description: "Keep the flyout closed at startup.";
+                checked: root.start-hidden;
+                toggled(checked) => { root.start-hidden-toggled(checked); }
+            }
         }
     }
 }

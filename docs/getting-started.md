@@ -52,7 +52,7 @@ Open Settings with the **Settings** button in the flyout header or **Settings.**
 - **Monitors:** what Lumenix knows about each screen, with **Probe again**, **Report my monitor** and **Report my hub**.
 - **Auto brightness:** the switch and the full setup for sunrise/sunset and schedule mode.
 - **Features:** every optional feature with its own switch, plus options for **Tray scroll** and **Idle dimming**.
-- **About:** the version, updates, the built-in **What's new** release notes and links.
+- **About:** the version, updates, the built-in **What's new** release notes, links, third-party licences and the **Built with Slint** card at the bottom.
 
 Closing Settings hides the window while Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it; **Esc** leaves it open.
 

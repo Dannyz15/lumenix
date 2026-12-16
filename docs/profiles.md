@@ -9,7 +9,7 @@ A profile is a named set of screen values that you can switch back to. Lumenix s
 You can save a profile from two places:
 
 - Click the profile button in the flyout header and choose **Save current as…**.
-- Open **Settings → Profiles** and click **Save current as…**.
+- Open **Settings → Profiles** and click **Save current as…** in the **My profiles** card header.
 
 The save panel asks for a **Profile name** and has an **Include colour settings** checkbox. Leave the box unticked to save brightness only.
 
@@ -34,27 +34,29 @@ After a profile is applied, changing a slider or using a brightness hotkey chang
 
 ## Managing profiles in Settings
 
-**Settings → Profiles** shows **Saved profiles** with a check mark on the active profile and its kind: **Brightness only** or **Brightness + colour**.
+**Settings → Profiles** has two cards: **My profiles** and **Per-app profiles**.
 
-Each profile has these buttons:
+**My profiles** has **Save current as…** in its card header. Each profile row shows a star (**★**) on the active profile, its name, **Colour ✓** when it also saves colour and picture settings or **Colour —** when it saves brightness only, and these controls:
 
 - **Apply** switches to that profile.
-- **Rename** opens the rename panel. The same name rules apply.
-- **Delete** asks `Delete "<name>"? This can't be undone.` before removing it.
+- The pencil (**✎**) opens the rename panel. The same name rules apply.
+- The bin (**🗑**) asks `Delete "<name>"? This can't be undone.` before removing it.
 - **↑** and **↓** move the profile up or down the list.
 
-The order in this list is the order `Ctrl+Alt+P` cycles through. Every change appears in the flyout dropdown and the tray menu right away. Renaming a profile also updates the active profile name and any per-app rules that use it. Deleting the active profile clears the active selection.
+When there are no profiles yet, the card shows one line: set your screens the way you like, then click **Save current as…**. A small footer line shows the next-profile hotkey (by default **Ctrl+Alt+P**, or your key from **Settings → Hotkeys**) and that it cycles through this order.
+
+The order in this list is the order the next-profile hotkey cycles through. Every change appears in the flyout dropdown and the tray menu right away. Renaming a profile also updates the active profile name and any per-app rules that use it. Deleting the active profile clears the active selection.
 
 ## Per-app profiles
 
-**Per-app profiles** applies a profile while a chosen app is in front, and puts back what was there before when you leave the app. The feature is off by default. Turn on **Per-app profiles** in **Settings → Features**. Its rules live in **Settings → Profiles → Per-app profiles**.
+**Per-app profiles** applies a profile while a chosen app is in front, and puts back what was there before when you leave the app. The feature is off by default. Turn on the **Per-app profiles** switch in the **Per-app profiles** card under **Settings → Profiles**; it is the same setting as **Per-app profiles** in **Settings → Features**.
 
-You can add a rule in two ways:
+The card has an **Add rule** area that works in two ways:
 
-- **Add from running apps:** click **Refresh** to update the list of running apps, choose an app under **Running app**, choose a profile, then click **Add**.
-- **Or type an app name:** type the app's file name only, ending in `.exe` and with no folders, choose a profile, then click **Add**.
+- **Running app:** click **Refresh** to update the list of running apps, choose an app under **Running app**, choose a profile, then click **Add**.
+- **Type an app name:** type the app's file name only, ending in `.exe` and with no folders, choose a profile, then click **Add**.
 
-Each rule has a profile dropdown to change which profile it uses and a **Delete** button to remove it. Changes save as soon as you make them. If **Per-app profiles** is off, the page says so, but the rules stay editable until you turn the feature on.
+Each rule row shows the app name, an arrow, a profile dropdown to change which profile it uses, and a bin button to remove it. Changes save as soon as you make them. When **Per-app profiles** is off, the card stays visible and the rules area is dimmed with the line "Turn this on to use these rules.", but the rules stay editable until you turn the feature on. When there are no profiles yet, the card shows one line: "Save a profile first."
 
 Matching uses the executable file name only, ignoring case and any folder path. A profile can be renamed without breaking its rules, because renaming updates every rule that uses it. If a rule's profile was deleted, the rule is ignored until you choose another profile.
 
@@ -62,7 +64,7 @@ While a rule app is in front, Lumenix applies its profile. When you leave the ap
 
 Lumenix reads only the file name of the app in front to match your rules. It is not logged, saved as a history, or sent anywhere.
 
-<!-- screenshot: Settings → Profiles showing saved profiles and the Per-app profiles section -->
+<!-- screenshot: Settings → Profiles showing the My profiles and Per-app profiles cards -->
 
 ## Restore after sleep and replug
 

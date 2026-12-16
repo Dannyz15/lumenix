@@ -6,6 +6,7 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "theme.slint";
+import { SettingsSpacing } from "settings/components.slint";
 import { AboutPage, ChangelogLineData } from "settings/about.slint";
 import { AutoPage, AutoPointData } from "settings/auto.slint";
 import { FeatureData, FeaturesPage } from "settings/features.slint";
@@ -38,19 +39,16 @@ component NavItem inherits Rectangle {
         padding-left: 14px;
         padding-right: 10px;
         spacing: 12px;
+        alignment: start;
+        cross-axis-alignment: center;
 
-        // Centre the icon on the label's line.
-        VerticalLayout {
-            alignment: center;
+        Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
             horizontal-stretch: 0;
-
-            Image {
-                source: root.icon;
-                width: 18px;
-                height: 18px;
-                colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
-                accessible-role: none;
-            }
+            colorize: root.selected ? Theme.accent-text : Theme.secondary-text;
+            accessible-role: none;
         }
 
         Text {
@@ -141,6 +139,8 @@ export component SettingsWindow inherits Window {
     in property <[ProfileRowData]> profile-rows: [];
     in property <string> profile-error;
     in property <bool> profile-save-confirm;
+    // The key shown in the Profiles card hint, e.g. "Ctrl+Alt+P" or "Off".
+    in property <string> next-profile-keys: "Ctrl+Alt+P";
     in-out property <int> profile-panel: 0;
     in-out property <string> profile-name: "";
     in-out property <bool> profile-include-colour: false;
@@ -371,10 +371,7 @@ export component SettingsWindow inherits Window {
                         width: scroll.visible-width;
                         height: max(self.preferred-height, scroll.visible-height);
                         alignment: start;
-                        padding-left: 28px;
-                        padding-right: 28px;
-                        padding-top: 24px;
-                        padding-bottom: 28px;
+                        padding: SettingsSpacing.xl;
                         spacing: 0;
 
                         if (root.page == 0) : GeneralPage {
@@ -425,6 +422,7 @@ export component SettingsWindow inherits Window {
                             rows: root.profile-rows;
                             error: root.profile-error;
                             save-confirm: root.profile-save-confirm;
+                            next-profile-keys: root.next-profile-keys;
                             panel <=> root.profile-panel;
                             name <=> root.profile-name;
                             include-colour <=> root.profile-include-colour;
@@ -454,6 +452,9 @@ export component SettingsWindow inherits Window {
                             }
                             per-app-add-running(exe, profile) => {
                                 root.per-app-add-running(exe, profile);
+                            }
+                            per-app-enabled-toggled(checked) => {
+                                root.feature-toggled("per_app_profiles", checked);
                             }
                             per-app-add-typed(exe, profile) => {
                                 root.per-app-add-typed(exe, profile);

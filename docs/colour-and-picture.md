@@ -51,7 +51,7 @@ List controls only accept values the monitor lists. Sliders are clamped to the m
 
 Profiles save brightness only, unless you tick **Include colour settings** when saving. With that box ticked, the profile also saves contrast, the colour preset, the RGB gains and the monitor's present picture controls.
 
-When the profile is applied, Lumenix writes brightness first, then the colour settings (preset before the RGB gains), then the picture controls. Values are only written to controls the monitor reports now, and the RGB gains are only written when the saved preset is Custom. A profile like this is shown as **Brightness + colour** in **Settings → Profiles**; one saved without colour is **Brightness only**.
+When the profile is applied, Lumenix writes brightness first, then the colour settings (preset before the RGB gains), then the picture controls. Values are only written to controls the monitor reports now, and the RGB gains are only written when the saved preset is Custom. A profile like this shows **Colour ✓** in **Settings → Profiles**; one saved without colour shows **Colour —**.
 
 After you apply a profile, changing a colour or picture control changes the profile header to **Custom** when that profile is active. Lumenix still remembers that profile as the starting point for the next-profile hotkey. See [Profiles](profiles.md).
 

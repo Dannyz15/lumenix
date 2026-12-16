@@ -9,13 +9,13 @@ import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import {
     PageHeader,
-    SectionHeader,
     SettingsCard,
     SettingsDivider,
     ThemeButton,
+    ThemeSwitch,
 } from "components.slint";
 
-// One saved profile. `detail` is "Brightness only" or "Brightness + colour".
+// One saved profile. `detail` is "Colour ✓" or "Colour —".
 export struct ProfileRowData {
     name: string,
     detail: string,
@@ -444,6 +444,157 @@ component DropdownButton inherits Rectangle {
     }
 }
 
+// The header row of a card, with an optional description and a trailing
+// control passed by the caller. It has the same padding and height as the
+// shared SettingRow.
+component CardHeaderRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description: "";
+
+    height: max(58px, content.preferred-height);
+    background: transparent;
+
+    content := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+
+            if (root.description != "") : Text {
+                text: root.description;
+                font-size: 11px;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        @children
+    }
+}
+
+// A compact icon button for rename, delete and reorder actions.
+component RowIconButton inherits Rectangle {
+    // 0 = rename (pencil), 1 = delete (bin), 2 = move up, 3 = move down.
+    in property <int> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled
+        ? transparent
+        : (touch.has-hover ? Theme.hover : (focus-scope.has-focus ? Theme.accent-soft : transparent));
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    forward-focus: focus-scope;
+
+    if (root.icon == 0) : Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        commands: "M 2.5 10.5 L 3 8.5 L 9 2.5 L 10.5 4 L 4.5 10 Z M 8 3.5 L 9.5 5";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    if (root.icon == 1) : Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        commands: "M 2.5 3.5 L 10.5 3.5 M 4.5 3.5 L 4.5 2 L 8.5 2 L 8.5 3.5 M 3.5 3.5 L 4 11.5 L 9 11.5 L 9.5 3.5 M 5.5 5.5 L 5.5 9.5 M 7.5 5.5 L 7.5 9.5";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    if (root.icon == 2) : Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        commands: "M 6.5 11 L 6.5 2 M 2.5 6 L 6.5 2 L 10.5 6";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    if (root.icon == 3) : Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        commands: "M 6.5 2 L 6.5 11 M 2.5 7 L 6.5 11 L 10.5 7";
+        fill: transparent;
+        stroke: root.enabled ? Theme.accent-text : Theme.disabled-text;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && root.enabled) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
 // One per-app rule in the list: app name, profile and delete button.
 component PerAppRuleRow inherits Rectangle {
     in property <string> exe;
@@ -454,14 +605,14 @@ component PerAppRuleRow inherits Rectangle {
     callback choose-profile(profile: string);
     callback delete;
 
-    height: 50px;
+    height: 46px;
     background: hover.has-hover ? Theme.hover : transparent;
 
     hover := TouchArea { }
 
     HorizontalLayout {
         padding-left: 16px;
-        padding-right: 8px;
+        padding-right: 16px;
         spacing: 8px;
 
         Text {
@@ -474,8 +625,16 @@ component PerAppRuleRow inherits Rectangle {
             accessible-role: none;
         }
 
+        Text {
+            text: "→";
+            font-size: 12px;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
         DropdownButton {
-            width: 170px;
+            width: 150px;
             horizontal-stretch: 0;
             label: "Profile for " + root.exe;
             placeholder: "Choose a profile";
@@ -491,8 +650,8 @@ component PerAppRuleRow inherits Rectangle {
             }
         }
 
-        RowButton {
-            text: "Delete";
+        RowIconButton {
+            icon: 1;
             label: "Delete the rule for " + root.exe;
             clicked => { root.delete(); }
         }
@@ -513,48 +672,43 @@ component ProfileRow inherits Rectangle {
     callback move-up;
     callback move-down;
 
-    height: 54px;
+    height: 46px;
     background: hover.has-hover ? Theme.hover : transparent;
 
     hover := TouchArea { }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 8px;
-        spacing: 8px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 4px;
 
         Text {
-            text: root.active ? "✓" : "";
-            width: 18px;
-            font-size: 14px;
+            text: root.active ? "★" : "";
+            width: 16px;
+            font-size: 13px;
             color: Theme.accent-text;
             horizontal-alignment: center;
             vertical-alignment: center;
             accessible-role: none;
         }
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
+        Text {
+            text: root.profile-name;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 400;
+            color: Palette.foreground;
+            vertical-alignment: center;
             horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
 
-            Text {
-                text: root.profile-name;
-                font-size: 13px;
-                font-weight: root.active ? 600 : 400;
-                color: Palette.foreground;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
-            }
-
-            Text {
-                text: root.detail;
-                font-size: 11px;
-                color: Theme.secondary-text;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
+        Text {
+            text: root.detail;
+            font-size: 11px;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            accessible-role: none;
         }
 
         RowButton {
@@ -563,27 +717,27 @@ component ProfileRow inherits Rectangle {
             clicked => { root.apply(); }
         }
 
-        RowButton {
-            text: "Rename";
+        RowIconButton {
+            icon: 0;
             label: "Rename profile " + root.profile-name;
             clicked => { root.rename(); }
         }
 
-        RowButton {
-            text: "Delete";
+        RowIconButton {
+            icon: 1;
             label: "Delete profile " + root.profile-name;
             clicked => { root.delete(); }
         }
 
-        RowButton {
-            text: "↑";
+        RowIconButton {
+            icon: 2;
             label: "Move " + root.profile-name + " up";
             enabled: !root.first;
             clicked => { root.move-up(); }
         }
 
-        RowButton {
-            text: "↓";
+        RowIconButton {
+            icon: 3;
             label: "Move " + root.profile-name + " down";
             enabled: !root.last;
             clicked => { root.move-down(); }
@@ -595,6 +749,8 @@ export component ProfilesPage inherits VerticalLayout {
     in property <[ProfileRowData]> rows: [];
     in property <string> error: "";
     in property <bool> save-confirm: false;
+    // The key shown in the cycle hint: "Ctrl+Alt+P", another key, or "Off".
+    in property <string> next-profile-keys: "Ctrl+Alt+P";
 
     // 0 = list, 1 = save, 2 = rename, 3 = delete confirmation.
     in-out property <int> panel: 0;
@@ -627,11 +783,20 @@ export component ProfilesPage inherits VerticalLayout {
     callback apply-profile(index: int);
     callback move-profile(index: int, delta: int);
 
+    callback per-app-enabled-toggled(checked: bool);
     callback per-app-add-running(exe: string, profile: string);
     callback per-app-add-typed(exe: string, profile: string);
     callback per-app-remove(exe: string);
     callback per-app-profile-changed(exe: string, profile: string);
     callback per-app-refresh-apps;
+
+    // Local copy of the feature switch so the switch follows clicks at once;
+    // Rust syncs the real flag back through `per-app-enabled`.
+    property <bool> per-app-switch: root.per-app-enabled;
+
+    changed per-app-enabled => {
+        root.per-app-switch = root.per-app-enabled;
+    }
 
     // Opening the page asks for a fresh list of running apps.
     init => { root.per-app-refresh-apps(); }
@@ -748,452 +913,455 @@ export component ProfilesPage inherits VerticalLayout {
 
     PageHeader {
         title: "Profiles";
-        description: "Saved monitor values you can switch back to, and the apps that use them.";
+        description: "Save monitor values and switch back any time.";
     }
 
-    SectionHeader { text: "Saved profiles"; }
-
-    if (root.panel == 0 && root.rows.length == 0) : Text {
-        text: "No profiles yet. Save the current brightness to create one.";
-        font-size: 12px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: text;
-    }
-
-    if (root.panel == 0 && root.rows.length > 0) : SettingsCard {
+    // Card 1: the saved profiles, their order and the save/rename/delete panel.
+    SettingsCard {
         VerticalLayout {
             spacing: 0;
 
-            for row[index] in root.rows : VerticalLayout {
-                vertical-stretch: 0;
+            CardHeaderRow {
+                title: "My profiles";
+
+                if (root.panel == 0) : ThemeButton {
+                    text: "Save current as…";
+                    primary: true;
+                    clicked => { root.open-save(); }
+                }
+            }
+
+            SettingsDivider { }
+
+            if (root.panel == 0) : VerticalLayout {
                 spacing: 0;
 
-                if (index > 0) : SettingsDivider { }
-
-                ProfileRow {
-                    profile-name: row.name;
-                    detail: row.detail;
-                    active: row.active;
-                    first: index == 0;
-                    last: index == root.rows.length - 1;
-
-                    apply => { root.apply-profile(index); }
-                    rename => { root.open-rename(index, row.name); }
-                    delete => { root.open-delete(index, row.name); }
-                    move-up => { root.move-profile(index, -1); }
-                    move-down => { root.move-profile(index, 1); }
-                }
-            }
-        }
-    }
-
-    if (root.panel == 0) : HorizontalLayout {
-        alignment: end;
-
-        ThemeButton {
-            text: "Save current as…";
-            primary: true;
-            clicked => { root.open-save(); }
-        }
-    }
-
-    // One panel replaces the list while it is open, so it is always in view.
-    if (root.panel != 0) : SettingsCard {
-        VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
-
-            Text {
-                text: root.panel == 1
-                    ? "Save current as a profile"
-                    : (root.panel == 2 ? "Rename profile" : "Delete profile");
-                font-size: 15px;
-                font-weight: 600;
-                color: Palette.foreground;
-                accessible-role: text;
-            }
-
-            if (root.panel != 3) : VerticalLayout {
-                spacing: 6px;
-
-                Text {
-                    text: "Profile name";
-                    font-size: 11px;
-                    color: Theme.secondary-text;
-                    accessible-role: none;
-                }
-
-                Rectangle {
-                    height: 32px;
-                    border-radius: 4px;
-                    background: Theme.card;
-                    border-width: 1px;
-                    border-color: name-input.has-focus ? Theme.accent : Theme.card-stroke;
+                if (root.rows.length == 0) : VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
 
                     Text {
-                        x: 9px;
-                        y: 0;
-                        width: parent.width - 18px;
-                        height: parent.height;
-                        text: "Profile name";
+                        text: "No profiles yet. Set your screens the way you like, then click Save current as…";
                         font-size: 12px;
-                        color: Theme.disabled-text;
-                        vertical-alignment: center;
-                        visible: root.name == "";
-                        accessible-role: none;
-                    }
-
-                    name-input := TextInput {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        text <=> root.name;
-                        single-line: true;
-                        font-size: 12px;
-                        color: Palette.foreground;
-                        vertical-alignment: center;
-                        accessible-role: text-input;
-                        accessible-label: "Profile name";
-                        init => { self.focus(); }
-
-                        key-pressed(event) => {
-                            if (event.text == Key.Escape) {
-                                root.close-panel();
-                                return accept;
-                            }
-                            if (event.text == Key.Return) {
-                                root.submit-panel();
-                                return accept;
-                            }
-                            return reject;
-                        }
-                    }
-                }
-            }
-
-            if (root.panel == 1) : CheckRow {
-                label: "Include colour settings";
-                checked <=> root.include-colour;
-            }
-
-            if (root.panel == 3) : Text {
-                text: "Delete \"" + root.name + "\"? This can't be undone.";
-                font-size: 12px;
-                color: Palette.foreground;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
-
-            if (root.error != "" && !root.save-confirm) : Text {
-                text: root.error;
-                font-size: 11px;
-                color: Theme.error-text;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
-
-            if (root.panel == 1 && root.save-confirm) : Text {
-                text: "A profile with this name already exists. Replace it?";
-                font-size: 11px;
-                color: Theme.error-text;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
-
-                ThemeButton {
-                    text: "Cancel";
-                    clicked => { root.close-panel(); }
-                }
-
-                if (root.panel == 3) : ThemeButton {
-                    text: "Delete";
-                    primary: true;
-                    clicked => { root.delete-profile(root.panel-index); }
-                }
-
-                if (root.panel == 1 && root.save-confirm) : ThemeButton {
-                    text: "Replace";
-                    primary: true;
-                    clicked => {
-                        root.save-profile(root.name, root.include-colour, true);
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                        accessible-role: text;
                     }
                 }
 
-                if ((root.panel == 1 && !root.save-confirm) || root.panel == 2) : ThemeButton {
-                    text: root.panel == 2 ? "Rename" : "Save";
-                    primary: true;
-                    clicked => { root.submit-panel(); }
-                }
-            }
-        }
-    }
-
-    Text {
-        text: "The order here is the order Ctrl+Alt+P cycles through. Changes appear in the flyout and the tray menu at once.";
-        font-size: 11px;
-        color: Theme.secondary-text;
-        wrap: word-wrap;
-        accessible-role: none;
-    }
-
-    // Per-app rules stay editable while the feature switch is off: they only
-    // take effect once the foreground watch runs.
-    if (root.panel == 0) : VerticalLayout {
-        vertical-stretch: 0;
-        spacing: 18px;
-
-        SectionHeader { text: "Per-app profiles"; }
-
-        Text {
-            text: "Apply a profile while a chosen app is in front. Leaving the app puts the previous state back.";
-            font-size: 11px;
-            color: Theme.secondary-text;
-            wrap: word-wrap;
-            accessible-role: none;
-        }
-
-        if (!root.per-app-enabled) : Rectangle {
-            height: max(36px, switch-note.preferred-height);
-            border-radius: 6px;
-            background: Theme.card;
-            border-width: 1px;
-            border-color: Theme.card-stroke;
-
-            switch-note := HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 8px;
-                padding-bottom: 8px;
-
-                Text {
-                    text: "Turn on Per-app profiles in Features to use these rules.";
-                    font-size: 12px;
-                    color: Theme.secondary-text;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                }
-            }
-        }
-
-        if (root.per-app-profiles.length == 0) : Text {
-            text: "No profiles yet. Save a profile first, then choose it for an app.";
-            font-size: 12px;
-            color: Theme.secondary-text;
-            wrap: word-wrap;
-            accessible-role: text;
-        }
-
-        if (root.per-app-rules.length > 0) : SettingsCard {
-            VerticalLayout {
-                spacing: 0;
-
-                for rule[index] in root.per-app-rules : VerticalLayout {
-                    vertical-stretch: 0;
+                if (root.rows.length > 0) : VerticalLayout {
                     spacing: 0;
 
-                    if (index > 0) : SettingsDivider { }
+                    for row[index] in root.rows : VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 0;
 
-                    PerAppRuleRow {
-                        exe: rule.exe;
-                        profile: rule.profile;
-                        profile-index: rule.profile-index;
-                        profiles: root.per-app-profiles;
+                        if (index > 0) : SettingsDivider { }
 
-                        choose-profile(profile) => {
-                            root.per-app-profile-changed(rule.exe, profile);
+                        ProfileRow {
+                            profile-name: row.name;
+                            detail: row.detail;
+                            active: row.active;
+                            first: index == 0;
+                            last: index == root.rows.length - 1;
+
+                            apply => { root.apply-profile(index); }
+                            rename => { root.open-rename(index, row.name); }
+                            delete => { root.open-delete(index, row.name); }
+                            move-up => { root.move-profile(index, -1); }
+                            move-down => { root.move-profile(index, 1); }
                         }
-                        delete => { root.per-app-remove(rule.exe); }
                     }
                 }
             }
-        }
 
-        if (root.per-app-rules.length == 0) : Text {
-            text: "No app rules yet. Add one from an app that is running, or type its file name.";
-            font-size: 12px;
-            color: Theme.secondary-text;
-            wrap: word-wrap;
-            accessible-role: text;
-        }
-
-        SettingsCard {
-            VerticalLayout {
+            // One panel replaces the list while it is open, so it is always in view.
+            if (root.panel != 0) : VerticalLayout {
                 padding: 16px;
                 spacing: 10px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Text {
-                        text: "Add from running apps";
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Palette.foreground;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        accessible-role: text;
-                    }
-
-                    ThemeButton {
-                        text: "Refresh";
-                        label: "Refresh the list of running apps";
-                        clicked => { root.per-app-refresh-apps(); }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    DropdownButton {
-                        label: "Running app";
-                        placeholder: root.running-apps.length == 0
-                            ? "No apps found"
-                            : "Choose an app";
-                        options: root.running-apps;
-                        current-index: root.running-app-index;
-                        enabled: root.running-apps.length > 0;
-                        chosen(index) => {
-                            if (index >= 0 && index < root.running-apps.length) {
-                                root.running-app-index = index;
-                                root.running-app-choice = root.running-apps[index];
-                            }
-                        }
-                    }
-
-                    DropdownButton {
-                        label: "Profile for the running app";
-                        placeholder: "Choose a profile";
-                        options: root.per-app-profiles;
-                        current-index: root.running-profile-index;
-                        enabled: root.per-app-profiles.length > 0;
-                        chosen(index) => {
-                            if (index >= 0 && index < root.per-app-profiles.length) {
-                                root.running-profile-index = index;
-                                root.running-profile-choice = root.per-app-profiles[index];
-                            }
-                        }
-                    }
-
-                    ThemeButton {
-                        text: "Add";
-                        label: "Add the running app rule";
-                        primary: true;
-                        enabled: root.can-add-running();
-                        clicked => { root.add-from-running(); }
-                    }
-                }
-
-                SettingsDivider { }
-
                 Text {
-                    text: "Or type an app name";
-                    font-size: 13px;
+                    text: root.panel == 1
+                        ? "Save current as a profile"
+                        : (root.panel == 2 ? "Rename profile" : "Delete profile");
+                    font-size: 15px;
                     font-weight: 600;
                     color: Palette.foreground;
                     accessible-role: text;
                 }
 
-                Text {
-                    text: "Use the file name only, ending in .exe, with no folders.";
-                    font-size: 11px;
-                    color: Theme.secondary-text;
-                    wrap: word-wrap;
-                    accessible-role: none;
-                }
+                if (root.panel != 3) : VerticalLayout {
+                    spacing: 6px;
 
-                HorizontalLayout {
-                    spacing: 8px;
+                    Text {
+                        text: "Profile name";
+                        font-size: 11px;
+                        color: Theme.secondary-text;
+                        accessible-role: none;
+                    }
 
                     Rectangle {
-                        horizontal-stretch: 1;
-                        height: 30px;
+                        height: 32px;
                         border-radius: 4px;
                         background: Theme.card;
                         border-width: 1px;
-                        border-color: exe-input.has-focus ? Theme.accent : Theme.card-stroke;
+                        border-color: name-input.has-focus ? Theme.accent : Theme.card-stroke;
 
                         Text {
                             x: 9px;
                             y: 0;
                             width: parent.width - 18px;
                             height: parent.height;
-                            text: "game.exe";
+                            text: "Profile name";
                             font-size: 12px;
                             color: Theme.disabled-text;
                             vertical-alignment: center;
-                            visible: root.exe-name == "";
+                            visible: root.name == "";
                             accessible-role: none;
                         }
 
-                        exe-input := TextInput {
+                        name-input := TextInput {
                             x: 8px;
                             width: parent.width - 16px;
                             height: parent.height;
-                            text <=> root.exe-name;
+                            text <=> root.name;
                             single-line: true;
                             font-size: 12px;
                             color: Palette.foreground;
                             vertical-alignment: center;
                             accessible-role: text-input;
-                            accessible-label: "App file name, ending in .exe";
+                            accessible-label: "Profile name";
+                            init => { self.focus(); }
 
                             key-pressed(event) => {
+                                if (event.text == Key.Escape) {
+                                    root.close-panel();
+                                    return accept;
+                                }
                                 if (event.text == Key.Return) {
-                                    root.add-typed-name();
+                                    root.submit-panel();
                                     return accept;
                                 }
                                 return reject;
                             }
                         }
                     }
+                }
 
-                    DropdownButton {
-                        width: 140px;
-                        horizontal-stretch: 0;
-                        label: "Profile for the typed app";
-                        placeholder: "Choose a profile";
-                        options: root.per-app-profiles;
-                        current-index: root.typed-profile-index;
-                        enabled: root.per-app-profiles.length > 0;
-                        chosen(index) => {
-                            if (index >= 0 && index < root.per-app-profiles.length) {
-                                root.typed-profile-index = index;
-                                root.typed-profile-choice = root.per-app-profiles[index];
-                            }
+                if (root.panel == 1) : CheckRow {
+                    label: "Include colour settings";
+                    checked <=> root.include-colour;
+                }
+
+                if (root.panel == 3) : Text {
+                    text: "Delete \"" + root.name + "\"? This can't be undone.";
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                if (root.error != "" && !root.save-confirm) : Text {
+                    text: root.error;
+                    font-size: 11px;
+                    color: Theme.error-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                if (root.panel == 1 && root.save-confirm) : Text {
+                    text: "A profile with this name already exists. Replace it?";
+                    font-size: 11px;
+                    color: Theme.error-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    ThemeButton {
+                        text: "Cancel";
+                        clicked => { root.close-panel(); }
+                    }
+
+                    if (root.panel == 3) : ThemeButton {
+                        text: "Delete";
+                        primary: true;
+                        clicked => { root.delete-profile(root.panel-index); }
+                    }
+
+                    if (root.panel == 1 && root.save-confirm) : ThemeButton {
+                        text: "Replace";
+                        primary: true;
+                        clicked => {
+                            root.save-profile(root.name, root.include-colour, true);
                         }
                     }
 
-                    ThemeButton {
-                        text: "Add";
-                        label: "Add the typed app rule";
+                    if ((root.panel == 1 && !root.save-confirm) || root.panel == 2) : ThemeButton {
+                        text: root.panel == 2 ? "Rename" : "Save";
                         primary: true;
-                        enabled: root.can-add-typed();
-                        clicked => { root.add-typed-name(); }
+                        clicked => { root.submit-panel(); }
                     }
                 }
+            }
 
-                if (root.per-app-error != "") : Text {
-                    text: root.per-app-error;
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 4px;
+                padding-bottom: 12px;
+
+                Text {
+                    text: root.next-profile-keys == "Off"
+                        ? "The Next profile hotkey is off. Turn it on in Settings → Hotkeys."
+                        : root.next-profile-keys + " cycles through this order.";
                     font-size: 11px;
-                    color: Theme.error-text;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    // Card 2: the per-app feature switch, its rules and the add-rule controls.
+    // The rules stay editable while the switch is off; they only dim until the
+    // foreground watch runs.
+    SettingsCard {
+        VerticalLayout {
+            spacing: 0;
+
+            CardHeaderRow {
+                title: "Per-app profiles";
+                description: "Use a profile while an app is in front; leaving the app puts the previous state back.";
+
+                ThemeSwitch {
+                    checked <=> root.per-app-switch;
+                    label: "Per-app profiles switch";
+                    toggled(checked) => { root.per-app-enabled-toggled(checked); }
+                }
+            }
+
+            if (!root.per-app-enabled) : VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 10px;
+
+                Text {
+                    text: "Turn this on to use these rules.";
+                    font-size: 11px;
+                    color: Theme.secondary-text;
                     wrap: word-wrap;
                     accessible-role: text;
                 }
             }
-        }
 
-        Text {
-            text: "Rules save as soon as you change them. A rule whose profile was deleted is ignored until you choose another profile.";
-            font-size: 11px;
-            color: Theme.secondary-text;
-            wrap: word-wrap;
-            accessible-role: none;
+            SettingsDivider { }
+
+            VerticalLayout {
+                spacing: 0;
+                opacity: root.per-app-enabled ? 1 : 0.45;
+
+                if (root.per-app-rules.length > 0) : VerticalLayout {
+                    spacing: 0;
+
+                    for rule[index] in root.per-app-rules : VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 0;
+
+                        if (index > 0) : SettingsDivider { }
+
+                        PerAppRuleRow {
+                            exe: rule.exe;
+                            profile: rule.profile;
+                            profile-index: rule.profile-index;
+                            profiles: root.per-app-profiles;
+
+                            choose-profile(profile) => {
+                                root.per-app-profile-changed(rule.exe, profile);
+                            }
+                            delete => { root.per-app-remove(rule.exe); }
+                        }
+                    }
+
+                    SettingsDivider { }
+                }
+
+                if (root.per-app-profiles.length == 0) : VerticalLayout {
+                    padding: 16px;
+
+                    Text {
+                        text: "Save a profile first.";
+                        font-size: 12px;
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                }
+
+                if (root.per-app-profiles.length > 0) : VerticalLayout {
+                    padding-bottom: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Add rule";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            accessible-role: text;
+                        }
+
+                        ThemeButton {
+                            text: "Refresh";
+                            label: "Refresh the list of running apps";
+                            clicked => { root.per-app-refresh-apps(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 8px;
+
+                        DropdownButton {
+                            label: "Running app";
+                            placeholder: root.running-apps.length == 0
+                                ? "No apps found"
+                                : "Choose an app";
+                            options: root.running-apps;
+                            current-index: root.running-app-index;
+                            enabled: root.running-apps.length > 0;
+                            chosen(index) => {
+                                if (index >= 0 && index < root.running-apps.length) {
+                                    root.running-app-index = index;
+                                    root.running-app-choice = root.running-apps[index];
+                                }
+                            }
+                        }
+
+                        DropdownButton {
+                            label: "Profile for the running app";
+                            placeholder: "Choose a profile";
+                            options: root.per-app-profiles;
+                            current-index: root.running-profile-index;
+                            enabled: root.per-app-profiles.length > 0;
+                            chosen(index) => {
+                                if (index >= 0 && index < root.per-app-profiles.length) {
+                                    root.running-profile-index = index;
+                                    root.running-profile-choice = root.per-app-profiles[index];
+                                }
+                            }
+                        }
+
+                        ThemeButton {
+                            text: "Add";
+                            label: "Add the running app rule";
+                            primary: true;
+                            enabled: root.can-add-running();
+                            clicked => { root.add-from-running(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 8px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: Theme.card;
+                            border-width: 1px;
+                            border-color: exe-input.has-focus ? Theme.accent : Theme.card-stroke;
+
+                            Text {
+                                x: 9px;
+                                y: 0;
+                                width: parent.width - 18px;
+                                height: parent.height;
+                                text: "game.exe";
+                                font-size: 12px;
+                                color: Theme.disabled-text;
+                                vertical-alignment: center;
+                                visible: root.exe-name == "";
+                                accessible-role: none;
+                            }
+
+                            exe-input := TextInput {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text <=> root.exe-name;
+                                single-line: true;
+                                font-size: 12px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                                accessible-role: text-input;
+                                accessible-label: "App file name, ending in .exe";
+
+                                key-pressed(event) => {
+                                    if (event.text == Key.Return) {
+                                        root.add-typed-name();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+
+                        DropdownButton {
+                            width: 100px;
+                            horizontal-stretch: 0;
+                            label: "Profile for the typed app";
+                            placeholder: "Choose a profile";
+                            options: root.per-app-profiles;
+                            current-index: root.typed-profile-index;
+                            enabled: root.per-app-profiles.length > 0;
+                            chosen(index) => {
+                                if (index >= 0 && index < root.per-app-profiles.length) {
+                                    root.typed-profile-index = index;
+                                    root.typed-profile-choice = root.per-app-profiles[index];
+                                }
+                            }
+                        }
+
+                        ThemeButton {
+                            text: "Add";
+                            label: "Add the typed app rule";
+                            primary: true;
+                            enabled: root.can-add-typed();
+                            clicked => { root.add-typed-name(); }
+                        }
+                    }
+
+                    if (root.per-app-error != "") : VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+
+                        Text {
+                            text: root.per-app-error;
+                            font-size: 11px;
+                            color: Theme.error-text;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
         }
     }
 }
