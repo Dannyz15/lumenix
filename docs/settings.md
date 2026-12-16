@@ -2,6 +2,8 @@
 
 Open **Settings** with the gear button in the flyout header, or with **Settings…** in the tray menu. The Settings window has a sidebar with seven pages: **General**, **Hotkeys**, **Profiles**, **Monitors**, **Auto brightness**, **Features** and **About**. The Lumenix version is shown at the bottom of the sidebar.
 
+Every page uses the same rounded cards: rows have a label and short description on the left and their control on the right, with separators between rows. Helper text sits under its section title or inside a card.
+
 Closing Settings hides the window; Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it. **Esc** leaves it open.
 
 ![The Settings window on the Features page](media/settings-features.png)
@@ -35,9 +37,8 @@ See [Profiles](profiles.md) for saving, switching, managing and per-app rules.
 
 ## Monitors
 
-This page shows what Lumenix knows about each screen. For each monitor you get:
+This page shows what Lumenix knows about each screen, with each monitor in one card. The card header shows the monitor name and a backend badge such as **DDC/CI**, **Laptop**, **Software** or **USB**. Below it are label/value rows:
 
-- its name and a backend badge such as **DDC/CI**, **Laptop**, **Software** or **USB**,
 - **Connection**, such as direct HDMI or USB-C,
 - **HDR** on or off,
 - **Working controls**,
@@ -45,13 +46,13 @@ This page shows what Lumenix knows about each screen. For each monitor you get:
 - **Quirk entry**, if a quirks entry matched it,
 - **Needs attention** with the reason when there is a problem.
 
-Each monitor row has these buttons:
+Each monitor card has these buttons aligned on the right in one row:
 
 - **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result. It only writes back the value it just read and never sends factory reset.
 - **Report my monitor** opens a report preview. **Copy** puts the report on the clipboard, and **Open GitHub issue** opens the monitor report form in your browser with the fields filled in. **Hide report** closes the preview.
 - **Report my hub** opens the same style of preview for a hub report.
 
-The top of the page also has **Tested USB hubs and docks:** with a **Hubs that work** link.
+A small card at the top of the page has a **Tested USB hubs and docks** row with a **Hubs that work** link.
 
 Reports are built on your PC and shown in the preview first. Lumenix never uploads them by itself. Serial fields are stripped, and the report has no device path, user folder or user name. A link with too much data to fit is left out of the URL, copied to the clipboard and you are asked to paste it into the report form.
 
@@ -121,13 +122,14 @@ Directly under **Tray scroll** are its two options:
 
 ## About
 
-Shows the Lumenix logo, the app name and version, and:
+The page starts with the Lumenix logo, the app name and version, followed by:
 
 - **Check for updates automatically** (default on): looks for a new version at startup and every 24 hours.
 - **Update status** and **Check for updates**: the status line shows when the last check ran or the result of a manual check. **Check for updates** works even when automatic checks are off. When a newer version is found, an **Install** button appears.
 - **What's new**: the built-in release notes in a scrollable box.
 - **Links**: **Website and GitHub**, **Releases**, **Report a problem** and **Licence**.
-- **Third-party licences**: notes on open-source software and the Slint attribution.
+- **Third-party licences**: notes on open-source software.
+- **Built with Slint**: the Slint attribution in its own small card at the very bottom of the page.
 
 Updates are only downloaded and installed when you click **Install**, and every update is checked for a valid Lumenix signature before it is installed.
 
