@@ -81,7 +81,7 @@ Directly under **Idle dimming** are its two options:
 
 Directly under **Tray scroll** are its two options:
 
-- **Tray scroll target**: **All screens** (default) or **Screen with the taskbar**.
+- **Tray scroll target**: **All screens** (default) or **Screen with the taskbar**. While **Linked brightness** is on, a tray scroll moves every screen together whatever this target is.
 - **Tray scroll step**: **5%** (default) or **10%**.
 
 ### Brightness & display
