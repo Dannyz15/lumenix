@@ -163,6 +163,25 @@ fn scaled_length(value: i32, scale: f32) -> i32 {
     }
 }
 
+/// What an incoming change does to a pill that may already be showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowMode {
+    /// A pill is already visible and not fading: update its value only, so
+    /// the fade-in does not replay on every wheel notch.
+    Update,
+    /// Create or reveal the pill and play the fade-in.
+    Reveal,
+}
+
+/// Decide whether a change just updates a showing pill or reveals it.
+fn show_mode(visible: bool, fading: bool) -> ShowMode {
+    if visible && !fading {
+        ShowMode::Update
+    } else {
+        ShowMode::Reveal
+    }
+}
+
 /// One on-screen pill, one per monitor.
 struct Entry {
     id: MonitorId,
@@ -260,16 +279,32 @@ impl Osd {
             return Ok(());
         }
 
-        let displays = platform::displays();
         let now = Instant::now();
         let mut state = self.state.borrow_mut();
         let mut needs_place = false;
+        let mut displays: Option<Vec<platform::Display>> = None;
 
         for (id, level) in changes {
             let level = (*level).min(100);
-            let display = display_for(&displays, id);
+            let name = state.names.get(id).cloned().unwrap_or_default();
+            let existing = state.windows.iter().position(|entry| &entry.id == id);
+            if let Some(index) = existing {
+                let entry = &mut state.windows[index];
+                if show_mode(entry.visible, entry.fading) == ShowMode::Update {
+                    // Already showing: only update the bar and restart the
+                    // hide timer. Do not touch `shown`, so Slint does not
+                    // replay the fade-in on every wheel notch.
+                    entry.window.set_monitor_name(name.into());
+                    entry.window.set_brightness(i32::from(level));
+                    entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
+                    continue;
+                }
+            }
+
+            let displays = displays.get_or_insert_with(platform::displays);
+            let display = display_for(displays, id);
             let rect = pill_rect(display.work_area, display.scale);
-            let index = match state.windows.iter().position(|entry| &entry.id == id) {
+            let index = match existing {
                 Some(index) => index,
                 None => {
                     let window = OsdWindow::new()?;
@@ -288,7 +323,6 @@ impl Osd {
                 }
             };
 
-            let name = state.names.get(id).cloned().unwrap_or_default();
             let entry = &mut state.windows[index];
             entry.window.set_monitor_name(name.into());
             entry.window.set_brightness(i32::from(level));
@@ -930,6 +964,13 @@ mod tests {
         assert!(!should_show(false, OsdSource::Profile, &changes));
         assert!(!should_show(false, OsdSource::TrayScroll, &changes));
         assert!(!should_show(true, OsdSource::Hotkey, &[]));
+    }
+
+    #[test]
+    fn a_visible_pill_updates_without_replaying_the_fade_in() {
+        assert_eq!(show_mode(true, false), ShowMode::Update);
+        assert_eq!(show_mode(false, false), ShowMode::Reveal);
+        assert_eq!(show_mode(true, true), ShowMode::Reveal);
     }
 
     #[test]

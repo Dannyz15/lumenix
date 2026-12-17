@@ -6044,6 +6044,12 @@ fn drain_events(
                 }
             }
             Event::Value { id, code, value } => {
+                // A read-back of an older brightness write can arrive after a
+                // newer notch already moved the card. Ignore that stale echo,
+                // while still accepting the latest value and monitor clamps.
+                if code == vcp::BRIGHTNESS && worker.is_stale_brightness_read(&id, value.current) {
+                    continue;
+                }
                 settings.borrow_mut().remember(&id, code, value.current);
                 cards.set_state_value(&id, code, value);
                 let Some(row) = cards.row(&id) else {
@@ -6053,6 +6059,11 @@ fn drain_events(
                 set_row(model, &cards, row);
             }
             Event::ExternalBrightness { id, value } => {
+                // Windows can echo a value Lumenix just wrote. Never let that
+                // own echo pull the card back to an older level.
+                if worker.is_brightness_echo(&id, value.current) {
+                    continue;
+                }
                 {
                     let mut settings = settings.borrow_mut();
                     settings.remember(&id, vcp::BRIGHTNESS, value.current);
@@ -6833,6 +6844,75 @@ mod tests {
                 Ok(mut fake) => fake.take_external_brightness(),
                 Err(_) => Vec::new(),
             }
+        }
+    }
+
+    /// A fake backend that pauses the first few brightness writes so a test
+    /// can hold the worker between notches and observe stale read-backs.
+    struct GatedBackend {
+        inner: FakeBackend,
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        blocks: u32,
+    }
+
+    impl GatedBackend {
+        fn new(
+            inner: FakeBackend,
+            started: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+            blocks: u32,
+        ) -> Self {
+            Self {
+                inner,
+                started,
+                release,
+                blocks,
+            }
+        }
+    }
+
+    impl Backend for GatedBackend {
+        fn kind(&self) -> BackendKind {
+            self.inner.kind()
+        }
+
+        fn enumerate(&mut self) -> crate::monitors::Result<Vec<MonitorInfo>> {
+            self.inner.enumerate()
+        }
+
+        fn capabilities(&mut self, id: &MonitorId) -> crate::monitors::Result<Option<String>> {
+            self.inner.capabilities(id)
+        }
+
+        fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> crate::monitors::Result<VcpValue> {
+            self.inner.get_vcp(id, code)
+        }
+
+        fn set_vcp(
+            &mut self,
+            id: &MonitorId,
+            code: VcpCode,
+            value: u16,
+        ) -> crate::monitors::Result<()> {
+            self.inner.set_vcp(id, code, value)
+        }
+
+        fn set_brightness(&mut self, id: &MonitorId, value: u16) -> crate::monitors::Result<()> {
+            if self.blocks > 0 {
+                self.blocks -= 1;
+                let _ = self.started.send(());
+                let _ = self.release.recv_timeout(Duration::from_secs(5));
+            }
+            self.inner.set_brightness(id, value)
+        }
+
+        fn watches_brightness(&self) -> bool {
+            self.inner.watches_brightness()
+        }
+
+        fn take_external_brightness(&mut self) -> Vec<BrightnessChange> {
+            self.inner.take_external_brightness()
         }
     }
 
@@ -8112,6 +8192,93 @@ mod tests {
                 Some(expected)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_brightness_readbacks_do_not_pull_the_card_back_or_step_the_next_notch() -> TestResult {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let backend = GatedBackend::new(
+            FakeBackend::new(vec![FakeMonitor::msi_mp251()]),
+            started_tx,
+            release_rx,
+            3,
+        );
+        let handle = Worker::spawn(vec![Box::new(backend)]);
+        handle.send(Command::Refresh)?;
+        let model = VecModel::<CardData>::default();
+        let cards = RefCell::new(Cards::default());
+        let settings = RefCell::new(test_settings(false, PausePolicy::OneHour));
+        let restore = RefCell::new(RestoreState::default());
+        let resolved = theme::resolve(
+            crate::config::ThemeMode::Light,
+            crate::config::AccentChoice::Lumenix,
+            theme::SystemTheme::default(),
+        );
+        let osd = Osd::new(false, resolved);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cards.borrow().data.is_empty() {
+            drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+            if Instant::now() >= deadline {
+                return Err("the monitor list did not arrive".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let auto = RefCell::new(AutoState::default());
+
+        // First notch starts writing 60 and pauses mid-write.
+        let changes = step_all_brightness(
+            hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &handle,
+            &auto,
+        );
+        assert_eq!(changes, vec![(msi_id(), 60)]);
+        started_rx.recv_timeout(Duration::from_secs(5))?;
+
+        // Second notch targets 70 while 60 is still being written.
+        let changes = step_all_brightness(
+            hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &handle,
+            &auto,
+        );
+        assert_eq!(changes, vec![(msi_id(), 70)]);
+        release_tx.send(())?;
+        // The worker now starts writing 70 and pauses again, with the 60
+        // read-back already waiting for the UI.
+        started_rx.recv_timeout(Duration::from_secs(5))?;
+        drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(70, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(70));
+
+        // The next notch steps from 70, not from the stale 60 read-back.
+        let changes = step_all_brightness(
+            hotkeys::BRIGHTNESS_STEP,
+            &model,
+            &cards,
+            &settings,
+            &handle,
+            &auto,
+        );
+        assert_eq!(changes, vec![(msi_id(), 80)]);
+        release_tx.send(())?;
+        // Writing 70 finishes, then writing 80 pauses: drain the stale 70
+        // read-back before the 80 write completes.
+        started_rx.recv_timeout(Duration::from_secs(5))?;
+        drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(80, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(80));
+
+        release_tx.send(())?;
+        wait_for_brightness(&handle, &msi_id(), 80)?;
+        drain_events(&handle, &model, &cards, &settings, &restore, &osd);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(80, 100)));
         Ok(())
     }
 

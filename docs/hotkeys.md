@@ -36,7 +36,7 @@ The key strings are saved in `%APPDATA%\Lumenix\config.toml` under `[hotkeys]`: 
 
 ## Tray scroll
 
-Scroll the mouse wheel over the Lumenix tray icon to change brightness. Each notch changes the chosen screens by 5 % by default, or 10 % if you pick that step. A scroll shows the same on-screen popup as a brightness hotkey, pauses auto brightness like a manual change, and marks the profile as **Custom** when a profile is active.
+Scroll the mouse wheel over the Lumenix tray icon to change brightness. Each notch changes the chosen screens by 5 % by default, or 10 % if you pick that step. Rapid notches are combined so each screen is sent only the newest brightness, without waiting behind older writes. A scroll shows the same on-screen popup as a brightness hotkey, pauses auto brightness like a manual change, and marks the profile as **Custom** when a profile is active.
 
 Find its options in **Settings → Features → App**, directly under **Tray scroll**:
 
@@ -57,7 +57,7 @@ When a brightness hotkey, profile change or tray scroll changes a screen, a smal
 - the new brightness as a percentage,
 - a progress bar.
 
-The pill is click-through and never takes focus, so it doesn't interrupt what you are doing. It stays visible for about 1.5 seconds and then fades out. If another change arrives while it is visible, the same pill updates and the timer restarts, so pills do not stack.
+The pill is click-through and never takes focus, so it doesn't interrupt what you are doing. It stays visible for about 1.5 seconds and then fades out. If another change arrives while it is visible, the same pill updates its brightness without replaying the fade-in and restarts the hide timer, so pills do not stack. Fast wheel notches are applied smoothly: each screen moves to the newest level without jumping back to an older one.
 
 The popup does not appear for the brightness or colour sliders in the flyout and Settings, for the SDR brightness slider, or for auto brightness and idle dimming ramps.
 
