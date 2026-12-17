@@ -4,12 +4,6 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-### Improved
-
-- **Tidier Settings window:** every page now uses the same rounded cards, row spacing and aligned controls; **About** keeps the Slint attribution in a smaller card at the bottom and **Monitors** puts each screen's details in one card.
-- **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
-- **Tidier monitor cards:** every slider row lines up in the same columns, card headers and section rows are vertically centred, and notes and their links now sit behind a small keyboard-accessible ⓘ button in the card header (closed by default).
-
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
@@ -19,6 +13,12 @@ The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with
 - **User guide:** step-by-step pages for getting started, troubleshooting (DDC/CI, the Software badge, USB hubs and docks, HDR), supported monitors, colour and picture, profiles and per-app rules, auto brightness and idle dimming, hotkeys, every setting, and an FAQ with privacy details. Start at [docs/README.md](https://github.com/Dannyz15/lumenix/blob/main/docs/README.md).
 - **Screenshots** of the flyout and the Settings window in the README and the guide.
 - **Developer guide:** [docs/architecture.md](https://github.com/Dannyz15/lumenix/blob/main/docs/architecture.md) explains how Lumenix is built, for anyone who wants to contribute.
+
+### Improved
+
+- **Tidier Settings window:** every page now uses the same rounded cards, row spacing and aligned controls; **About** keeps the Slint attribution in a smaller card at the bottom and **Monitors** puts each screen's details in one card.
+- **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
+- **Tidier monitor cards:** every slider row lines up in the same columns, card headers and section rows are vertically centred, and notes and their links now sit behind a small keyboard-accessible ⓘ button in the card header (closed by default).
 
 ### Good to know
 
