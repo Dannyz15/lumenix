@@ -4,16 +4,6 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-### Improved
-
-- **New flyout layout:** the header shows only the centred Lumenix logo and name, with a bottom bar for the profile dropdown, **Link screens** and **Settings**. While linked brightness is on, an **All screens** card above the bottom bar moves every screen together, and the screen cards hide their own brightness sliders.
-- **Real monitor names:** when Windows only calls a screen "Generic PnP Monitor", Lumenix now reads the brand and model from the monitor's EDID, so cards and reports show names such as **Dell P2422H** or **MSI MP251 E14L** instead of the generic driver name.
-
-### Fixed
-
-- **Tray scroll with Link screens on:** scrolling over the tray icon now moves every screen together and keeps the gaps between them, whichever **Tray scroll target** is chosen.
-- **On-screen popup:** the brightness pill no longer flashes as a small window before appearing in its final place.
-
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
@@ -29,13 +19,17 @@ The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with
 - **Tidier Settings window:** every page now uses the same rounded cards, row spacing and aligned controls; **About** keeps the Slint attribution in a smaller card at the bottom and **Monitors** puts each screen's details in one card.
 - **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
 - **Tidier monitor cards:** every slider row lines up in the same columns, card headers and section rows are vertically centred, and notes and their links now sit behind a small keyboard-accessible ⓘ button in the card header (closed by default).
-- **Link screens is now a link icon in the flyout header:** it sits next to the Settings button, is purple when on and grey when off, and is hidden while a screen uses software dimming. When linked brightness is on, moving any screen's brightness slider moves every screen together and keeps the gaps between them.
+- **Link screens is now a link icon:** it sits in the flyout's bottom bar next to the Settings button, is purple when on and grey when off, and is hidden while a screen uses software dimming.
 - **Clearer Settings → Monitors text:** HDR shows **On** or **Off**, and working controls use plain words such as "Brightness, contrast, colour preset, RGB gains, input, power" instead of VCP codes.
 - **Neater rows:** every row in Settings and the flyout now lines up on one vertical centre, with columns straight across profile rows, per-app rules and the add-rule rows.
+- **New flyout layout:** the header shows only the centred Lumenix logo and name, with a bottom bar for the profile dropdown, **Link screens** and **Settings**. While linked brightness is on, an **All screens** card above the bottom bar moves every screen together, and the screen cards hide their own brightness sliders.
+- **Real monitor names:** when Windows only calls a screen "Generic PnP Monitor", Lumenix now reads the brand and model from the monitor's EDID, so cards and reports show names such as **Dell P2422H** or **MSI MP251 E14L** instead of the generic driver name.
 
 ### Fixed
 
 - **Smoother tray scroll and brightness hotkeys:** scrolling over the tray icon or holding the brightness hotkeys now changes brightness straight away, without the screen or the on-screen popup jumping back to an old value. The popup updates its value while it stays visible instead of fading in again on every notch.
+- **Tray scroll with Link screens on:** scrolling over the tray icon now moves every screen together and keeps the gaps between them, whichever **Tray scroll target** is chosen.
+- **On-screen popup:** the brightness pill no longer flashes as a small window before appearing in its final place.
 
 ### Good to know
 
