@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Fixed
+
+- **Smoother tray scroll and brightness hotkeys:** scrolling over the tray icon or holding the brightness hotkeys now changes brightness straight away, without the screen or the on-screen popup jumping back to an old value. The popup updates its value while it stays visible instead of fading in again on every notch.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
