@@ -18,7 +18,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use slint::{
@@ -166,7 +166,7 @@ fn scaled_length(value: i32, scale: f32) -> i32 {
 /// What an incoming change does to a pill that may already be showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShowMode {
-    /// A pill is already visible and not fading: update its value only, so
+    /// A pill is already showing and not fading: update its value only, so
     /// the fade-in does not replay on every wheel notch.
     Update,
     /// Create or reveal the pill and play the fade-in.
@@ -174,11 +174,74 @@ enum ShowMode {
 }
 
 /// Decide whether a change just updates a showing pill or reveals it.
-fn show_mode(visible: bool, fading: bool) -> ShowMode {
-    if visible && !fading {
+fn show_mode(shown: bool, fading: bool) -> ShowMode {
+    if shown && !fading {
         ShowMode::Update
     } else {
         ShowMode::Reveal
+    }
+}
+
+/// Placement and visibility state of one pill.
+///
+/// Kept apart from the Slint window so the show and placement rules can be
+/// tested without creating a native window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PillState {
+    /// Whether the native window is mapped.
+    visible: bool,
+    /// Whether the native window exists and has its final physical rect.
+    placed: bool,
+    /// Whether the Slint `shown` property is true, so the pill draws and fades in.
+    shown: bool,
+    /// Whether the pill is currently fading out.
+    fading: bool,
+}
+
+impl PillState {
+    /// Whether a change updates this pill without replaying the fade-in.
+    fn show_mode(self) -> ShowMode {
+        show_mode(self.shown, self.fading)
+    }
+
+    /// Mark the native window mapped for a reveal.
+    fn map(&mut self) {
+        self.visible = true;
+        self.shown = false;
+        self.fading = false;
+    }
+
+    /// Record whether the native window has its final rect. Returns whether
+    /// the pill should now be revealed with `set_shown(true)`.
+    fn on_placement(&mut self, placed: bool) -> bool {
+        self.placed = placed;
+        let reveal = self.visible && self.placed && !self.shown && !self.fading;
+        if reveal {
+            self.shown = true;
+        }
+        reveal
+    }
+
+    /// Whether the fade timer has anything to do for this pill.
+    fn is_active(self) -> bool {
+        self.shown || self.fading
+    }
+
+    /// Start fading a showing pill. Returns whether it was showing.
+    fn begin_fade(&mut self) -> bool {
+        if !self.shown {
+            return false;
+        }
+        self.shown = false;
+        self.fading = true;
+        true
+    }
+
+    /// Mark the native window hidden; the native window is kept for reuse.
+    fn hide(&mut self) {
+        self.visible = false;
+        self.shown = false;
+        self.fading = false;
     }
 }
 
@@ -188,14 +251,10 @@ struct Entry {
     window: OsdWindow,
     /// The physical rectangle the pill should occupy.
     rect: Rect,
-    /// Whether the native window exists and has been moved to [`Self::rect`].
-    placed: bool,
+    /// Placement and visibility of this pill.
+    pill: PillState,
     /// When the visible time ends and the fade starts.
     deadline: Instant,
-    /// Whether the pill is currently fading out.
-    fading: bool,
-    /// Whether the native window is mapped.
-    visible: bool,
 }
 
 /// Everything the popup keeps between changes.
@@ -290,7 +349,7 @@ impl Osd {
             let existing = state.windows.iter().position(|entry| &entry.id == id);
             if let Some(index) = existing {
                 let entry = &mut state.windows[index];
-                if show_mode(entry.visible, entry.fading) == ShowMode::Update {
+                if entry.pill.show_mode() == ShowMode::Update {
                     // Already showing: only update the bar and restart the
                     // hide timer. Do not touch `shown`, so Slint does not
                     // replay the fade-in on every wheel notch.
@@ -313,10 +372,8 @@ impl Osd {
                         id: id.clone(),
                         window,
                         rect,
-                        placed: false,
+                        pill: PillState::default(),
                         deadline: now,
-                        fading: false,
-                        visible: false,
                     };
                     state.windows.push(entry);
                     state.windows.len() - 1
@@ -333,20 +390,23 @@ impl Osd {
             // shown; winit may have rewritten the extended style on its hide.
             window_style::apply_osd(entry.window.window());
             let foreground = window_style::foreground_window();
-            if !entry.visible {
+            if !entry.pill.visible {
                 entry.window.show()?;
-                entry.visible = true;
             }
+            entry.pill.map();
             // Set the physical rectangle again now that the window exists, so a
             // different DPI scale on another screen cannot resize or move the
             // pill. Slint may only create the window on a later event-loop
-            // pass; the placer below finishes the job when it does.
-            entry.placed = place(&entry.window, rect);
-            needs_place |= !entry.placed;
+            // pass; the placer below finishes the job when it does. Keep the
+            // pill transparent until then so no small window flashes first.
+            let placed = place(&entry.window, rect);
+            let revealed = entry.pill.on_placement(placed);
+            needs_place |= !placed;
             window_style::restore_foreground(foreground);
-            entry.window.set_shown(true);
-            entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
-            entry.fading = false;
+            if revealed {
+                entry.window.set_shown(true);
+                entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
+            }
         }
 
         drop(state);
@@ -362,16 +422,15 @@ impl Osd {
         let mut state = self.state.borrow_mut();
         for entry in &mut state.windows {
             entry.window.set_shown(false);
-            if entry.visible {
+            if entry.pill.visible {
                 if let Err(error) = entry.window.hide() {
                     eprintln!("lumenix: cannot hide the on-screen popup: {error}");
                 }
                 // winit rewrites the extended style on a hide; put the
                 // no-activate and click-through bits back.
                 window_style::apply_osd(entry.window.window());
-                entry.visible = false;
             }
-            entry.fading = false;
+            entry.pill.hide();
         }
     }
 
@@ -420,69 +479,84 @@ impl Osd {
                 id,
                 window,
                 rect,
-                placed: false,
+                pill: PillState::default(),
                 deadline: Instant::now(),
-                fading: false,
-                visible: false,
             });
         }
     }
 
     /// Start the fade timer, restarting it when a pill is updated.
     fn start_timer(&self) {
-        let state = Rc::downgrade(&self.state);
-        let timer = Rc::clone(&self.timer);
-        self.timer.start(TimerMode::Repeated, TICK, move || {
-            let Some(state) = state.upgrade() else {
-                timer.stop();
-                return;
-            };
-            if !tick(&mut state.borrow_mut()) {
-                timer.stop();
-            }
-        });
+        start_fade_timer(Rc::downgrade(&self.state), Rc::clone(&self.timer));
     }
 
     /// Keep placing pills until Slint has created their native windows.
     fn start_place_timer(&self) {
         let state = Rc::downgrade(&self.state);
         let timer = Rc::clone(&self.placer);
+        let fade_timer = Rc::clone(&self.timer);
         self.placer
             .start(TimerMode::Repeated, PLACE_RETRY, move || {
                 let Some(state) = state.upgrade() else {
                     timer.stop();
                     return;
                 };
+                let now = Instant::now();
                 let mut pending = false;
-                for entry in &mut state.borrow_mut().windows {
-                    if entry.placed || !entry.visible {
-                        continue;
+                let mut revealed = false;
+                {
+                    let mut state = state.borrow_mut();
+                    for entry in &mut state.windows {
+                        if entry.pill.placed || !entry.pill.visible {
+                            continue;
+                        }
+                        let placed = place(&entry.window, entry.rect);
+                        if entry.pill.on_placement(placed) {
+                            entry.window.set_shown(true);
+                            entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
+                            revealed = true;
+                        }
+                        pending |= !placed;
                     }
-                    entry.placed = place(&entry.window, entry.rect);
-                    pending |= !entry.placed;
                 }
                 if !pending {
                     timer.stop();
+                }
+                if revealed {
+                    start_fade_timer(Rc::downgrade(&state), Rc::clone(&fade_timer));
                 }
             });
     }
 }
 
-/// One fade timer tick. Returns `true` while any pill is still visible.
+/// Start the fade timer, restarting it when a pill is updated or revealed.
+fn start_fade_timer(state: Weak<RefCell<State>>, timer: Rc<Timer>) {
+    let owned = Rc::clone(&timer);
+    timer.start(TimerMode::Repeated, TICK, move || {
+        let Some(state) = state.upgrade() else {
+            owned.stop();
+            return;
+        };
+        if !tick(&mut state.borrow_mut()) {
+            owned.stop();
+        }
+    });
+}
+
+/// One fade timer tick. Returns `true` while any pill is still active.
 fn tick(state: &mut State) -> bool {
     let now = Instant::now();
     let mut active = false;
 
     for entry in &mut state.windows {
+        if !entry.pill.is_active() {
+            continue;
+        }
         if entry.deadline > now {
             active = true;
             continue;
         }
-        if !entry.visible {
-            continue;
-        }
-        if !entry.fading {
-            entry.fading = true;
+        if entry.pill.begin_fade() {
             entry.window.set_shown(false);
         }
         if now.saturating_duration_since(entry.deadline) >= FADE {
@@ -492,8 +566,7 @@ fn tick(state: &mut State) -> bool {
             // winit rewrites the extended style on a hide; put the
             // no-activate and click-through bits back before the next show.
             window_style::apply_osd(entry.window.window());
-            entry.visible = false;
-            entry.fading = false;
+            entry.pill.hide();
         } else {
             active = true;
         }
@@ -971,6 +1044,41 @@ mod tests {
         assert_eq!(show_mode(true, false), ShowMode::Update);
         assert_eq!(show_mode(false, false), ShowMode::Reveal);
         assert_eq!(show_mode(true, true), ShowMode::Reveal);
+    }
+
+    #[test]
+    fn a_first_show_stays_hidden_until_the_pill_is_placed() {
+        let mut pill = PillState::default();
+        pill.map();
+
+        assert!(!pill.on_placement(false));
+        assert!(pill.visible);
+        assert!(!pill.placed);
+        assert!(!pill.shown);
+        assert_eq!(pill.show_mode(), ShowMode::Reveal);
+
+        assert!(pill.on_placement(true));
+        assert!(pill.placed);
+        assert!(pill.shown);
+        assert_eq!(pill.show_mode(), ShowMode::Update);
+    }
+
+    #[test]
+    fn a_pending_pill_is_not_faded_before_it_is_shown() {
+        let mut pill = PillState::default();
+        pill.map();
+        assert!(!pill.is_active());
+
+        assert!(pill.on_placement(true));
+        assert!(pill.is_active());
+        assert!(pill.begin_fade());
+        assert!(!pill.shown);
+        assert!(pill.fading);
+        assert!(pill.is_active());
+
+        pill.hide();
+        assert!(!pill.visible);
+        assert!(!pill.is_active());
     }
 
     #[test]
