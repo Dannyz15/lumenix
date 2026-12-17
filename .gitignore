@@ -14,3 +14,6 @@
 *.swp
 Thumbs.db
 Desktop.ini
+
+# Lead screenshots of PRs for review (local only)
+screenshots/
