@@ -40,7 +40,7 @@ The flyout header has the profile menu, the Lumenix name and a **Settings** butt
 
 The controls on a card depend on what the monitor actually supports and on the switches in **Settings → Features**. For example, **Input & power** is off by default; when it is on, cards whose monitor reports an input or power mode also show an **Input** picker and a power button.
 
-At the bottom of the flyout, the **Link screens** row appears when you have at least two screens and every screen uses hardware brightness control. Turn on its switch to show an **All screens** slider that moves every screen together and keeps the gaps between them. Moving one screen's own slider changes only its gap. The **Link screens** row is hidden while any screen uses software dimming.
+With at least two screens, a **Link screens** link icon appears in the flyout header next to the **Settings** button when every screen uses hardware brightness control. Click it to turn linked brightness on or off; it is purple when on and grey when off. While it is on, moving any screen's brightness slider moves every screen together and keeps the gaps between them. The icon is hidden while any screen uses software dimming.
 
 ## Settings
 

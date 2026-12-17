@@ -23,7 +23,7 @@ pub struct MonitorPageRow {
     pub connection_label: String,
     /// Backend label: `DDC/CI`, `Laptop`, `USB`, `Software`, ...
     pub backend: String,
-    /// Whether Windows HDR is on for this screen: `"on"` or `"off"`.
+    /// Whether Windows HDR is on for this screen: `"On"` or `"Off"`.
     pub hdr: String,
     /// Controls that work, sorted by VCP code.
     pub working_controls: BTreeSet<VcpCode>,
@@ -100,15 +100,7 @@ fn page_row(
         state.info.kind
     };
 
-    let controls_text = if working.is_empty() {
-        "No controls found".to_owned()
-    } else {
-        working
-            .iter()
-            .map(|&code| monitor_report::control_text(code))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let controls_text = controls_text(&working);
     let problem_text = reasons.join(", ");
     let works = works_summary(&working, &reasons);
     let picture_controls = if picture_enabled {
@@ -137,7 +129,7 @@ fn page_row(
         windows_version: windows_version.to_owned(),
     };
 
-    let hdr = if state.hdr.enabled { "on" } else { "off" }.to_owned();
+    let hdr = if state.hdr.enabled { "On" } else { "Off" }.to_owned();
 
     MonitorPageRow {
         id: state.info.id.clone(),
@@ -189,6 +181,54 @@ fn model_name(state: &MonitorState) -> String {
         "Unknown monitor".to_owned()
     } else {
         cleaned.to_owned()
+    }
+}
+
+/// Plain words for the working controls shown on the Monitors page.
+///
+/// Codes with no friendly name are left out; they still appear in the report.
+/// Red, green and blue gain are merged into "RGB gains".
+fn controls_text(working: &BTreeSet<VcpCode>) -> String {
+    if working.is_empty() {
+        return "No controls found".to_owned();
+    }
+    let mut names = Vec::new();
+    let mut has_rgb_gains = false;
+    for &code in working {
+        if matches!(code, vcp::RED_GAIN | vcp::GREEN_GAIN | vcp::BLUE_GAIN) {
+            if !has_rgb_gains {
+                names.push("RGB gains");
+                has_rgb_gains = true;
+            }
+            continue;
+        }
+        if let Some(name) = control_word(code) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return "No controls found".to_owned();
+    }
+    let mut text = names.join(", ");
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// The short lowercase name of one working control, or `None` when unknown.
+fn control_word(code: VcpCode) -> Option<&'static str> {
+    match code {
+        vcp::BRIGHTNESS => Some("brightness"),
+        vcp::CONTRAST => Some("contrast"),
+        vcp::COLOR_PRESET => Some("colour preset"),
+        vcp::INPUT_SOURCE => Some("input"),
+        vcp::POWER_MODE => Some("power"),
+        vcp::GAMMA => Some("gamma"),
+        vcp::SHARPNESS => Some("sharpness"),
+        vcp::DISPLAY_MODE => Some("display mode"),
+        VcpCode(0xCC) => Some("OSD language"),
+        _ => None,
     }
 }
 
@@ -391,8 +431,11 @@ mod tests {
         assert_eq!(msi_row.backend, "Fake");
         assert!(msi_row.working_controls.contains(&vcp::BRIGHTNESS));
         assert!(msi_row.working_controls.contains(&vcp::CONTRAST));
-        assert!(msi_row.controls_text.contains("0x10 Brightness"));
-        assert!(msi_row.controls_text.contains("0x60 Input"));
+        assert_eq!(
+            msi_row.controls_text,
+            "Brightness, contrast, colour preset, RGB gains, input, OSD language, power"
+        );
+        assert!(!msi_row.controls_text.contains("0x"));
         assert_eq!(msi_row.quirk_entry.as_deref(), Some("MSI PRO MP251"));
         assert!(msi_row.picture_controls.is_empty());
         assert!(!msi_row.has_problem);
@@ -428,7 +471,7 @@ mod tests {
             laptop_row.working_controls,
             BTreeSet::from([vcp::BRIGHTNESS])
         );
-        assert_eq!(laptop_row.controls_text, "0x10 Brightness");
+        assert_eq!(laptop_row.controls_text, "Brightness");
         assert_eq!(laptop_row.quirk_entry, None);
         assert!(!laptop_row.has_problem);
         Ok(())
@@ -452,7 +495,7 @@ mod tests {
             row.working_controls,
             BTreeSet::from([vcp::BRIGHTNESS, vcp::INPUT_SOURCE])
         );
-        assert_eq!(row.controls_text, "0x10 Brightness, 0x60 Input");
+        assert_eq!(row.controls_text, "Brightness, input");
         assert_eq!(row.report.probe.as_ref(), Some(&probe));
         assert!(row.report.works.contains("Brightness"));
         Ok(())
@@ -553,6 +596,35 @@ mod tests {
     }
 
     #[test]
+    fn working_controls_use_plain_words_and_skip_unknown_codes() {
+        let full_msi_like = BTreeSet::from([
+            VcpCode(0x02),
+            vcp::BRIGHTNESS,
+            vcp::CONTRAST,
+            vcp::COLOR_PRESET,
+            vcp::RED_GAIN,
+            vcp::GREEN_GAIN,
+            vcp::BLUE_GAIN,
+            vcp::INPUT_SOURCE,
+            vcp::POWER_MODE,
+        ]);
+
+        assert_eq!(
+            controls_text(&full_msi_like),
+            "Brightness, contrast, colour preset, RGB gains, input, power"
+        );
+        assert_eq!(
+            controls_text(&BTreeSet::from([vcp::BRIGHTNESS])),
+            "Brightness"
+        );
+        assert_eq!(controls_text(&BTreeSet::new()), "No controls found");
+        assert_eq!(
+            controls_text(&BTreeSet::from([VcpCode(0x02)])),
+            "No controls found"
+        );
+    }
+
+    #[test]
     fn monitors_page_shows_hdr_state_and_the_usb_backend() -> TestResult {
         let mut msi = msi_state()?;
         msi.hdr = crate::monitors::hdr::HdrState {
@@ -576,8 +648,8 @@ mod tests {
 
         let page = build_page(&[msi, usb], "0.3.0", "Windows 11");
 
-        assert_eq!(page.rows[0].hdr, "on");
-        assert_eq!(page.rows[1].hdr, "off");
+        assert_eq!(page.rows[0].hdr, "On");
+        assert_eq!(page.rows[1].hdr, "Off");
         assert_eq!(page.rows[1].backend, "USB");
         assert_eq!(page.rows[1].report.backend, BackendKind::Usb);
         assert_eq!(

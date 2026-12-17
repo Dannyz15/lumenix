@@ -40,8 +40,8 @@ See [Profiles](profiles.md) for saving, switching, managing and per-app rules.
 This page shows what Lumenix knows about each screen, with each monitor in one card. The card header shows the monitor name and a backend badge such as **DDC/CI**, **Laptop**, **Software** or **USB**. Below it are label/value rows:
 
 - **Connection**, such as direct HDMI or USB-C,
-- **HDR** on or off,
-- **Working controls**,
+- **HDR** **On** or **Off**,
+- **Working controls** in plain words, such as "Brightness, contrast, colour preset, RGB gains, input, power",
 - **Picture controls** listed read-only when the monitor reports any,
 - **Quirk entry**, if a quirks entry matched it,
 - **Needs attention** with the reason when there is a problem.
@@ -88,7 +88,7 @@ Directly under **Tray scroll** are its two options:
 
 | Feature | Default | What it does |
 | --- | --- | --- |
-| **Linked brightness** | Off | Moves every screen together from one **All screens** slider and keeps the gaps between them. Only usable with at least two screens and when every screen has hardware brightness control (DDC/CI, laptop or USB). Otherwise the switch is disabled with a note. Also adds a **Link screens** switch at the bottom of the flyout. |
+| **Linked brightness** | Off | Moves every screen together and keeps the gaps between them. Only usable with at least two screens and when every screen has hardware brightness control (DDC/CI, laptop or USB). Otherwise the switch is disabled with a note. Also adds a **Link screens** icon to the flyout header: purple when on, grey when off, and hidden when linked brightness isn't available. While linked is on, moving any screen's brightness slider moves every screen together. |
 | **Software dimming** | On | Dims screens that can't change brightness themselves, such as screens without DDC/CI or behind a blocking hub, with a **Software** brightness slider. It uses the display's gamma ramp first, then a dark overlay if Windows refuses the ramp, and never dims below 20 %. Turning it off restores dimmed screens and removes their software controls. |
 | **HDR SDR brightness** | On | While Windows HDR is on, shows an **SDR brightness** slider on external screens that support it. Built-in laptop panels never show it. If Windows refuses writes, the slider is replaced by a note and **Open Windows HDR settings** link. Turning it off hides the control and stops HDR reads. |
 

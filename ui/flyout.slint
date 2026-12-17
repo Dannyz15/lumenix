@@ -69,6 +69,7 @@ export struct CardData {
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <brush> tint: Palette.foreground;
     callback clicked;
 
     width: 32px;
@@ -87,13 +88,17 @@ component IconButton inherits Rectangle {
         height: 16px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        colorize: Palette.foreground;
+        colorize: root.tint;
         accessible-role: none;
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+
+    Tooltip {
+        text: @markdown("\{root.label}");
     }
 
     focus-scope := FocusScope {
@@ -875,7 +880,7 @@ component ProfileButton inherits Rectangle {
     in property <bool> open: false;
     callback clicked;
 
-    width: 116px;
+    width: 96px;
     height: 30px;
     border-radius: 4px;
     background: touch.has-hover || root.open ? Theme.accent-soft : transparent;
@@ -1105,77 +1110,6 @@ component CheckRow inherits Rectangle {
         border-color: Theme.accent;
         border-radius: 4px;
         background: transparent;
-    }
-}
-
-// A theme-aware on/off switch for the flyout's link row.
-component FlyoutSwitch inherits Rectangle {
-    in-out property <bool> checked: false;
-    in property <string> label;
-    callback toggled(checked: bool);
-
-    width: 40px;
-    height: 20px;
-
-    accessible-role: switch;
-    accessible-label: root.label;
-    accessible-checkable: true;
-    accessible-checked: root.checked;
-    accessible-action-default => { root.toggle(); }
-    forward-focus: focus-scope;
-
-    rail := Rectangle {
-        border-radius: 10px;
-        background: root.checked ? Theme.accent : Theme.rail;
-    }
-
-    thumb := Rectangle {
-        x: root.checked ? parent.width - self.width - 3px : 3px;
-        y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
-        background: root.checked ? Theme.on-accent : Palette.background;
-        border-width: 1px;
-        border-color: root.checked ? transparent : Theme.rail;
-
-        animate x, background { duration: 120ms; easing: ease-out; }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggle(); }
-    }
-
-    focus-scope := FocusScope {
-        x: 0;
-        y: 0;
-        width: 0;
-        height: 0;
-
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.toggle();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    if (focus-scope.has-focus) : Rectangle {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
-        border-radius: 13px;
-        border-width: 2px;
-        border-color: Theme.accent;
-        background: transparent;
-    }
-
-    public function toggle() {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
     }
 }
 
@@ -1821,81 +1755,6 @@ component MonitorCard inherits VerticalLayout {
     }
 }
 
-// The linked brightness row at the bottom of the flyout. The row is hidden
-// while linked brightness is unavailable; the "Link screens" switch is shown
-// when it can be used, and the "All screens" slider appears while linked
-// brightness is on.
-component LinkedRow inherits Rectangle {
-    in-out property <bool> enabled: false;
-    in property <bool> show-slider: false;
-    in property <int> value: 50;
-    callback toggled(enabled: bool);
-    callback changed(value: int);
-
-    height: content.preferred-height;
-    border-radius: 8px;
-    background: Theme.card;
-    border-width: 1px;
-    border-color: Theme.card-stroke;
-
-    content := VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
-
-        HorizontalLayout {
-            height: 24px;
-            spacing: 8px;
-
-            Rectangle {
-                width: 24px;
-                height: 24px;
-                background: transparent;
-
-                Image {
-                    source: @image-url("icons/link.svg");
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 16px;
-                    height: 16px;
-                    colorize: Theme.secondary-text;
-                    accessible-role: none;
-                }
-            }
-
-            Text {
-                text: "Link screens";
-                height: 24px;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-
-            VerticalLayout {
-                height: 24px;
-                alignment: center;
-                horizontal-stretch: 0;
-
-                FlyoutSwitch {
-                    checked <=> root.enabled;
-                    label: "Link screens";
-                    toggled(checked) => { root.toggled(checked); }
-                }
-            }
-        }
-
-        if (root.enabled && root.show-slider) : SliderRow {
-            label: "All screens";
-            value: root.value;
-            maximum: 100;
-            tint: Theme.accent;
-            accessible-label-text: "All screens";
-            changed(value) => { root.changed(value); }
-        }
-    }
-}
-
 export component Flyout inherits Window {
     title: "Lumenix";
     preferred-width: 360px;
@@ -1926,14 +1785,11 @@ export component Flyout inherits Window {
     in property <string> profile-error: "";
     in property <bool> profile-save-confirm: false;
 
-    // Linked brightness: the "Link screens" switch and "All screens" slider
-    // sit below the last screen card. The whole row is hidden while a screen
-    // uses software dimming or there are fewer than two screens. The
-    // per-screen sliders stay visible so a single screen can change its own gap.
+    // Linked brightness: the header's link icon is hidden while a screen uses
+    // software dimming or there are fewer than two screens. When it is on,
+    // moving any screen's brightness slider moves every screen together.
     in property <bool> linked-visible: false;
-    in-out property <bool> linked-enabled: false;
-    in property <bool> linked-slider-visible: false;
-    in-out property <int> linked-master: 50;
+    in property <bool> linked-enabled: false;
 
     // Input and power controls stay hidden until the feature switch is on.
     in property <bool> input-power-enabled: false;
@@ -2021,7 +1877,6 @@ export component Flyout inherits Window {
     callback sdr-brightness-changed(index: int, value: int);
     callback open-hdr-settings;
     callback linked-toggled(enabled: bool);
-    callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
@@ -2120,7 +1975,7 @@ export component Flyout inherits Window {
                     height: 34px;
                     padding-left: 12px;
                     padding-right: 12px;
-                    spacing: 10px;
+                    spacing: 6px;
 
                     Image {
                         source: @image-url("icons/lumenix-small.svg");
@@ -2141,6 +1996,13 @@ export component Flyout inherits Window {
                         text: root.profile-label;
                         open: root.profile-menu-open;
                         clicked => { root.profile-menu-open = !root.profile-menu-open; }
+                    }
+
+                    if root.linked-visible : IconButton {
+                        icon: @image-url("icons/link.svg");
+                        label: root.linked-enabled ? "Link screens: on" : "Link screens";
+                        tint: root.linked-enabled ? Theme.accent : Theme.secondary-text;
+                        clicked => { root.linked-toggled(!root.linked-enabled); }
                     }
 
                     if root.show-settings : IconButton {
@@ -2395,14 +2257,6 @@ export component Flyout inherits Window {
                         hubs-clicked => { root.open-hubs(); }
                         report-hub-clicked => { root.report-hub(index); }
                         picture-changed(code, value) => { root.picture-changed(index, code, value); }
-                    }
-
-                    if (root.linked-visible) : LinkedRow {
-                        enabled <=> root.linked-enabled;
-                        show-slider: root.linked-slider-visible;
-                        value: root.linked-master;
-                        toggled(enabled) => { root.linked-toggled(enabled); }
-                        changed(value) => { root.linked-brightness-changed(value); }
                     }
                 }
 

@@ -5,7 +5,7 @@ Lumenix changes a monitor's own brightness and colour over **DDC/CI**, a small c
 Lumenix checks every screen itself when it starts, so **you don't need to look your hub up here for Lumenix to work**:
 
 - **DDC/CI gets through:** you get full hardware control (brightness, contrast, colour, input).
-- **DDC/CI is blocked:** the screen still appears, with **software dimming** and a **Software** badge on its card. Link screens is not offered while a screen uses software dimming.
+- **DDC/CI is blocked:** the screen still appears, with **software dimming** and a **Software** badge on its card. The **Link screens** icon is hidden while a screen uses software dimming.
 
 This list helps you choose a hub, and explains what you'll get with the one you have. Windows can't tell Lumenix the brand and model of a hub (many brands use the same chips), so the list is built from people's reports, not detected automatically.
 
