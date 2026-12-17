@@ -538,6 +538,7 @@ export component ThemeButton inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         alignment: center;
+        cross-axis-alignment: center;
 
         Text {
             text: root.text;
@@ -666,6 +667,7 @@ export component ChoiceButton inherits Rectangle {
         padding-right: 10px;
         spacing: 8px;
         alignment: center;
+        cross-axis-alignment: center;
 
         if (root.show-swatch) : VerticalLayout {
             alignment: center;

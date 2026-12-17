@@ -11,6 +11,7 @@ import {
     PageHeader,
     SettingsCard,
     SettingsDivider,
+    SettingsSpacing,
     ThemeButton,
     ThemeSwitch,
 } from "components.slint";
@@ -116,7 +117,8 @@ component CheckRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        spacing: 8px;
+        spacing: SettingsSpacing.sm;
+        cross-axis-alignment: center;
 
         Rectangle {
             width: 16px;
@@ -204,6 +206,7 @@ component DropdownItem inherits Rectangle {
         padding-left: 6px;
         padding-right: 8px;
         spacing: 4px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.checkable && root.selected ? "✓" : "";
@@ -322,6 +325,7 @@ component DropdownButton inherits Rectangle {
         padding-left: 9px;
         padding-right: 8px;
         spacing: 6px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.shown-text();
@@ -342,6 +346,7 @@ component DropdownButton inherits Rectangle {
             width: 10px;
             height: 10px;
             colorize: Theme.secondary-text;
+            vertical-alignment: center;
             accessible-role: none;
         }
     }
@@ -451,15 +456,16 @@ component CardHeaderRow inherits Rectangle {
     in property <string> title;
     in property <string> description: "";
 
-    height: max(58px, content.preferred-height);
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
     background: transparent;
 
     content := HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 16px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.lg;
+        cross-axis-alignment: center;
 
         VerticalLayout {
             alignment: center;
@@ -611,9 +617,10 @@ component PerAppRuleRow inherits Rectangle {
     hover := TouchArea { }
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 8px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        spacing: SettingsSpacing.sm;
+        cross-axis-alignment: center;
 
         Text {
             text: root.exe;
@@ -627,14 +634,16 @@ component PerAppRuleRow inherits Rectangle {
 
         Text {
             text: "→";
+            width: 16px;
             font-size: 12px;
             color: Theme.secondary-text;
+            horizontal-alignment: center;
             vertical-alignment: center;
             accessible-role: none;
         }
 
         DropdownButton {
-            width: 150px;
+            width: SettingsSpacing.control-width;
             horizontal-stretch: 0;
             label: "Profile for " + root.exe;
             placeholder: "Choose a profile";
@@ -678,9 +687,10 @@ component ProfileRow inherits Rectangle {
     hover := TouchArea { }
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 4px;
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        spacing: SettingsSpacing.xs;
+        cross-axis-alignment: center;
 
         Text {
             text: root.active ? "★" : "";
@@ -1080,8 +1090,9 @@ export component ProfilesPage inherits VerticalLayout {
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: SettingsSpacing.sm;
                     alignment: end;
+                    cross-axis-alignment: center;
 
                     ThemeButton {
                         text: "Cancel";
@@ -1111,10 +1122,10 @@ export component ProfilesPage inherits VerticalLayout {
             }
 
             VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 4px;
-                padding-bottom: 12px;
+                padding-left: SettingsSpacing.row-padding-x;
+                padding-right: SettingsSpacing.row-padding-x;
+                padding-top: SettingsSpacing.xs;
+                padding-bottom: SettingsSpacing.md;
 
                 Text {
                     text: root.next-profile-keys == "Off"
@@ -1209,10 +1220,11 @@ export component ProfilesPage inherits VerticalLayout {
                     spacing: 8px;
 
                     HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        padding-top: 12px;
-                        spacing: 8px;
+                        padding-left: SettingsSpacing.row-padding-x;
+                        padding-right: SettingsSpacing.row-padding-x;
+                        padding-top: SettingsSpacing.md;
+                        spacing: SettingsSpacing.sm;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: "Add rule";
@@ -1232,9 +1244,11 @@ export component ProfilesPage inherits VerticalLayout {
                     }
 
                     HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 8px;
+                        height: 30px;
+                        padding-left: SettingsSpacing.row-padding-x;
+                        padding-right: SettingsSpacing.row-padding-x;
+                        spacing: SettingsSpacing.sm;
+                        cross-axis-alignment: center;
 
                         DropdownButton {
                             label: "Running app";
@@ -1253,6 +1267,8 @@ export component ProfilesPage inherits VerticalLayout {
                         }
 
                         DropdownButton {
+                            width: SettingsSpacing.control-width;
+                            horizontal-stretch: 0;
                             label: "Profile for the running app";
                             placeholder: "Choose a profile";
                             options: root.per-app-profiles;
@@ -1276,9 +1292,11 @@ export component ProfilesPage inherits VerticalLayout {
                     }
 
                     HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 8px;
+                        height: 30px;
+                        padding-left: SettingsSpacing.row-padding-x;
+                        padding-right: SettingsSpacing.row-padding-x;
+                        spacing: SettingsSpacing.sm;
+                        cross-axis-alignment: center;
 
                         Rectangle {
                             horizontal-stretch: 1;
@@ -1324,7 +1342,7 @@ export component ProfilesPage inherits VerticalLayout {
                         }
 
                         DropdownButton {
-                            width: 100px;
+                            width: SettingsSpacing.control-width;
                             horizontal-stretch: 0;
                             label: "Profile for the typed app";
                             placeholder: "Choose a profile";
