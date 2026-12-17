@@ -69,7 +69,8 @@ pub const CONNECTION_OPTIONS: [&str; 6] = [
 /// Everything one monitor report shows, already collected from the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportData {
-    /// Monitor brand and model, e.g. `MSI PRO MP251`.
+    /// Brand and model shown in the report, e.g. `MSI PRO MP251` or the
+    /// brand and EDID name when Windows only gave a generic description.
     pub model: String,
     /// EDID manufacturer and product code, when the ID has them.
     pub edid: Option<EdidId>,
@@ -116,7 +117,8 @@ pub struct UsbHubDevice {
 /// the present USB hub-related devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubReportData {
-    /// Monitor brand and model, e.g. `MSI PRO MP251`.
+    /// Brand and model shown in the report, e.g. `MSI PRO MP251` or the
+    /// brand and EDID name when Windows only gave a generic description.
     pub model: String,
     /// EDID manufacturer and product code, when the ID has them.
     pub edid: Option<EdidId>,
@@ -1191,6 +1193,19 @@ mod tests {
             strip_serials("Line one\nSerial: ABC123\nLine two\n"),
             "Line one\nLine two\n"
         );
+    }
+
+    #[test]
+    fn report_includes_the_edid_model_name_and_maker_code() {
+        let mut data = sample_report();
+        data.model = "Dell P2422H".to_owned();
+        data.edid = Some(EdidId::new("DEL", 0xA0F1));
+        data.quirk_entry = None;
+
+        let text = format_report(&data);
+
+        assert!(text.contains("Model: Dell P2422H"));
+        assert!(text.contains("EDID: DEL 0xA0F1"));
     }
 
     #[test]
