@@ -7,6 +7,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 ### Improved
 
 - **New flyout layout:** the header shows only the centred Lumenix logo and name, with a bottom bar for the profile dropdown, **Link screens** and **Settings**. While linked brightness is on, an **All screens** card above the bottom bar moves every screen together, and the screen cards hide their own brightness sliders.
+- **Real monitor names:** when Windows only calls a screen "Generic PnP Monitor", Lumenix now reads the brand and model from the monitor's EDID, so cards and reports show names such as **Dell P2422H** or **MSI MP251 E14L** instead of the generic driver name.
 
 ### Fixed
 

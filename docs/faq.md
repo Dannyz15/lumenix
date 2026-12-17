@@ -4,7 +4,7 @@
 
 ### Which monitors does Lumenix support?
 
-Any external monitor that answers DDC/CI, built-in laptop panels through Windows WMI, and the USB monitors listed in [Supported monitors](supported-monitors.md). The built-in quirks entries add friendly names and per-model fixes, and you can add your own in `%APPDATA%\Lumenix\quirks.toml`. See [USB hubs, docks and adapters](hubs.md) if you use a hub or dock.
+Any external monitor that answers DDC/CI, built-in laptop panels through Windows WMI, and the USB monitors listed in [Supported monitors](supported-monitors.md). The built-in quirks entries add friendly names and per-model fixes, and you can add your own in `%APPDATA%\Lumenix\quirks.toml`. When Windows only calls a screen "Generic PnP Monitor", Lumenix reads the brand and model from the monitor's EDID, so the card shows a real name such as **Dell P2422H** instead. See [USB hubs, docks and adapters](hubs.md) if you use a hub or dock.
 
 ### Why does Windows show "Windows protected your PC"?
 

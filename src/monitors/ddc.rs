@@ -17,6 +17,7 @@
 /// The real backend, talking to Windows.
 #[cfg(windows)]
 mod imp {
+    use std::collections::HashMap;
     use std::fmt;
     use std::mem::{size_of, take};
     use std::ptr;
@@ -36,9 +37,10 @@ mod imp {
     };
     use windows::core::{BOOL, PCWSTR};
 
+    use crate::monitors::identity::EdidIdentity;
     use crate::monitors::{
         Backend, BackendKind, Error, MonitorId, MonitorInfo, Result, VcpCode, VcpValue,
-        check_write, vcp,
+        check_write, identity, vcp,
     };
 
     /// How many times a failed DDC/CI request is sent again before the monitor
@@ -89,6 +91,9 @@ mod imp {
         id: MonitorId,
         /// Description reported by Windows. Empty if it has none.
         description: String,
+        /// Maker code and name read from the monitor's EDID, when Windows
+        /// only gave a generic description and WMI knew the monitor.
+        edid: Option<EdidIdentity>,
         /// Whether the monitor failed the brightness check on the last
         /// enumeration. A silent monitor is still listed, so the worker can
         /// dim it in software, but no DDC/CI requests are sent to it.
@@ -210,9 +215,12 @@ mod imp {
                 let probe = monitor.id.clone();
                 monitor.silent =
                     retry(&probe, || self.transport.get_vcp(&monitor, vcp::BRIGHTNESS)).is_err();
-                if monitor.description.is_empty() {
-                    unnamed += 1;
-                    monitor.description = format!("Monitor {unnamed}");
+                match identity::display_name(&monitor.description, monitor.edid.as_ref(), None) {
+                    Some(name) => monitor.description = name,
+                    None => {
+                        unnamed += 1;
+                        monitor.description = format!("Monitor {unnamed}");
+                    }
                 }
                 kept.push(monitor);
             }
@@ -252,6 +260,9 @@ mod imp {
     impl Transport for Win32 {
         fn open(&mut self) -> Result<Vec<DdcMonitor>> {
             let mut monitors = Vec::new();
+            // WMI is only asked for once per enumeration, and only when a
+            // monitor needs its EDID name. Enumeration runs on the worker.
+            let mut identities: Option<HashMap<String, EdidIdentity>> = None;
             for hmonitor in hmonitors()? {
                 // Without a device path there is no stable ID, so the monitor is skipped.
                 let Some(path) = device_path(hmonitor) else {
@@ -269,13 +280,22 @@ mod imp {
                     // `PHYSICAL_MONITOR` is packed, so its fields are copied out
                     // before they are used.
                     let description = physical.szPhysicalMonitorDescription;
+                    let description = utf16(&description);
+                    let edid = if identity::needs_edid_name(&description) {
+                        let identities = identities.get_or_insert_with(identity::wmi_identities);
+                        identity::monitor_instance_key(&path)
+                            .and_then(|key| identities.get(&key).cloned())
+                    } else {
+                        None
+                    };
                     let id = match index {
                         0 => path.clone(),
                         _ => format!("{path}#{index}"),
                     };
                     monitors.push(DdcMonitor {
                         id: MonitorId(id),
-                        description: utf16(&description),
+                        description,
+                        edid,
                         silent: false,
                         handle: PhysicalMonitor(physical),
                     });
@@ -678,6 +698,7 @@ mod imp {
                 monitor: DdcMonitor {
                     id: MonitorId(id.into()),
                     description: description.into(),
+                    edid: None,
                     silent: false,
                     handle: PhysicalMonitor(PHYSICAL_MONITOR::default()),
                 },
@@ -692,6 +713,7 @@ mod imp {
                 monitor: DdcMonitor {
                     id: MonitorId(id.into()),
                     description: "Laptop screen".into(),
+                    edid: None,
                     silent: false,
                     handle: PhysicalMonitor(PHYSICAL_MONITOR::default()),
                 },
@@ -808,6 +830,51 @@ mod imp {
             assert_eq!(
                 names(&mut fake.backend())?,
                 ["Monitor 1", "Laptop screen", "Monitor 2"]
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn generic_and_empty_descriptions_use_edid_names_with_numbered_fallbacks() -> Result<()> {
+            let mut generic = answering("one", "Generic PnP Monitor", 100);
+            generic.monitor.edid = Some(EdidIdentity {
+                maker_code: "CND".into(),
+                name: "MP251 E14L".into(),
+            });
+            let mut empty = answering("two", "", 100);
+            empty.monitor.edid = Some(EdidIdentity {
+                maker_code: "DEL".into(),
+                name: "P2422H".into(),
+            });
+            let mut unknown_maker = answering("three", "Generic Non-PnP Monitor", 100);
+            unknown_maker.monitor.edid = Some(EdidIdentity {
+                maker_code: "XYZ".into(),
+                name: "Custom 27".into(),
+            });
+            let mut no_edid_name = answering("four", "Default Monitor", 100);
+            no_edid_name.monitor.edid = Some(EdidIdentity {
+                maker_code: "CMN".into(),
+                name: String::new(),
+            });
+            let good_description = answering("five", "Dell P2422H", 100);
+
+            let fake = Fake::new([
+                generic,
+                empty,
+                unknown_maker,
+                no_edid_name,
+                good_description,
+            ]);
+
+            assert_eq!(
+                names(&mut fake.backend())?,
+                [
+                    "MSI MP251 E14L",
+                    "Dell P2422H",
+                    "Custom 27",
+                    "Monitor 1",
+                    "Dell P2422H"
+                ]
             );
             Ok(())
         }

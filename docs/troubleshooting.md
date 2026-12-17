@@ -84,7 +84,7 @@ When a screen has a problem (no working controls, a Software fallback or a faile
 2. Click **Copy** to put it on the clipboard, or **Open GitHub issue** to open the monitor report form in your browser.
 3. In the GitHub form, say what works and what doesn't, then submit the issue yourself. Lumenix never uploads anything by itself.
 
-The report has the model name, EDID manufacturer and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. Serial fields are removed, and the report has no device path, user folder or user name. If the GitHub link would be too long (about 8000 characters), the report is left out of the link and copied to the clipboard so you can paste it into the **Report data** box.
+The report has the model name (including the brand and EDID name when Windows only reports a generic screen name), EDID maker code and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. Serial fields are removed, and the report has no device path, user folder or user name. If the GitHub link would be too long (about 8000 characters), the report is left out of the link and copied to the clipboard so you can paste it into the **Report data** box.
 
 ## Report my hub
 
