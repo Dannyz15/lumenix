@@ -8,6 +8,11 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **New flyout layout:** the header shows only the centred Lumenix logo and name, with a bottom bar for the profile dropdown, **Link screens** and **Settings**. While linked brightness is on, an **All screens** card above the bottom bar moves every screen together, and the screen cards hide their own brightness sliders.
 
+### Fixed
+
+- **Tray scroll with Link screens on:** scrolling over the tray icon now moves every screen together and keeps the gaps between them, whichever **Tray scroll target** is chosen.
+- **On-screen popup:** the brightness pill no longer flashes as a small window before appearing in its final place.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.

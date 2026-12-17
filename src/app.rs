@@ -2711,8 +2711,11 @@ fn linked_active(config: &Config, cards: &Cards) -> bool {
 }
 
 /// Whether scrolling over the tray icon moves the linked master.
+///
+/// While linked brightness is active the tray scroll always moves the master,
+/// whatever the tray scroll target is.
 fn linked_tray_scroll(config: &Config, cards: &Cards) -> bool {
-    config.tray_scroll.target == ScrollTarget::All && linked_active(config, cards)
+    linked_active(config, cards)
 }
 
 /// The flyout's linked brightness state: the bottom bar's link icon, the
@@ -6290,6 +6293,9 @@ fn apply_hotkey(action: HotkeyAction, context: &ApplyContext<'_>) -> Vec<Monitor
 
 /// Change the screens the tray scroll targets, like a brightness hotkey.
 ///
+/// While linked brightness is active the scroll moves the linked master and
+/// keeps the gaps between the screens, whatever the tray scroll target is.
+/// Otherwise the target picks the screens: all screens or the taskbar screen.
 /// The manual claims and the auto brightness pause come from the same path as
 /// a hotkey, so auto brightness steps aside in the same way. The on-screen
 /// popup shows the new level of every changed screen.
@@ -6298,48 +6304,89 @@ fn apply_tray_scroll(
     settings_window: Option<&SettingsWindow>,
     context: &ApplyContext<'_>,
 ) {
-    let config = context.settings.borrow().config.tray_scroll;
-
-    // Linked brightness: scrolling every screen moves the master, so the gaps
-    // are kept, like a brightness hotkey. Scrolling only the taskbar screen
-    // goes through the per-screen path below, which changes that screen's gap.
-    let linked = {
+    let needs_primary = {
         let settings = context.settings.borrow();
         let cards = context.cards.borrow();
+        settings.config.tray_scroll.target == ScrollTarget::Taskbar
+            && !linked_tray_scroll(&settings.config, &cards)
+    };
+    let primary = if needs_primary {
+        osd::primary_monitor_id()
+    } else {
+        None
+    };
+    let Some(shown) = apply_tray_scroll_with_primary(
+        steps,
+        primary.as_ref(),
+        settings_window,
+        TrayScrollState {
+            model: context.model,
+            cards: context.cards,
+            settings: context.settings,
+            worker: context.worker,
+            auto: context.auto,
+        },
+    ) else {
+        return;
+    };
+    show_osd(context.osd, OsdSource::TrayScroll, &shown);
+    mark_profile_custom(context.window, context.settings);
+}
+
+/// The screen state a tray scroll changes.
+struct TrayScrollState<'a> {
+    model: &'a VecModel<CardData>,
+    cards: &'a RefCell<Cards>,
+    settings: &'a RefCell<Settings>,
+    worker: &'a WorkerHandle,
+    auto: &'a RefCell<AutoState>,
+}
+
+/// Apply one tray-scroll step with the taskbar screen already resolved.
+///
+/// `primary` is the taskbar screen for an unlinked `Taskbar` target. Returns
+/// the new level of every changed screen for the on-screen popup, or `None`
+/// when the scroll changes nothing.
+fn apply_tray_scroll_with_primary(
+    steps: i32,
+    primary: Option<&MonitorId>,
+    settings_window: Option<&SettingsWindow>,
+    state: TrayScrollState<'_>,
+) -> Option<Vec<(MonitorId, u8)>> {
+    let config = state.settings.borrow().config.tray_scroll;
+
+    // Linked brightness: scrolling moves the master, so the gaps are kept,
+    // like a brightness hotkey, whatever the tray scroll target is.
+    let linked = {
+        let settings = state.settings.borrow();
+        let cards = state.cards.borrow();
         linked_tray_scroll(&settings.config, &cards)
     };
     if linked {
-        let master = context.settings.borrow().config.linked.master_level();
+        let master = state.settings.borrow().config.linked.master_level();
         let next = tray_scroll::stepped_level(master, steps, config.step.percent());
         if next == master {
-            return;
+            return None;
         }
-        pause_auto_for_manual_change(settings_window, context.settings, context.auto);
+        pause_auto_for_manual_change(settings_window, state.settings, state.auto);
         let shown = apply_linked_master(
             next,
-            context.model,
-            context.cards,
-            context.settings,
-            context.worker,
-            context.auto,
+            state.model,
+            state.cards,
+            state.settings,
+            state.worker,
+            state.auto,
         );
-        show_osd(context.osd, OsdSource::TrayScroll, &shown);
-        mark_profile_custom(context.window, context.settings);
-        return;
+        return Some(shown);
     }
 
-    let primary = match config.target {
-        ScrollTarget::Taskbar => osd::primary_monitor_id(),
-        ScrollTarget::All => None,
-    };
-
     let targets = {
-        let cards = context.cards.borrow();
-        tray_scroll::target_monitors(config.target, &cards.states, primary.as_ref())
+        let cards = state.cards.borrow();
+        tray_scroll::target_monitors(config.target, &cards.states, primary)
     };
 
     let changes: Vec<(usize, MonitorId, VcpValue, u8)> = {
-        let cards = context.cards.borrow();
+        let cards = state.cards.borrow();
         targets
             .iter()
             .filter_map(|id| {
@@ -6359,26 +6406,25 @@ fn apply_tray_scroll(
             .collect()
     };
     if changes.is_empty() {
-        return;
+        return None;
     }
 
-    pause_auto_for_manual_change(settings_window, context.settings, context.auto);
+    pause_auto_for_manual_change(settings_window, state.settings, state.auto);
 
     let mut shown = Vec::with_capacity(changes.len());
     for (row, id, value, level) in changes {
         apply_manual_brightness(
             row,
             value,
-            context.model,
-            context.cards,
-            context.settings,
-            context.worker,
-            context.auto,
+            state.model,
+            state.cards,
+            state.settings,
+            state.worker,
+            state.auto,
         );
         shown.push((id, level));
     }
-    show_osd(context.osd, OsdSource::TrayScroll, &shown);
-    mark_profile_custom(context.window, context.settings);
+    Some(shown)
 }
 
 /// Change every monitor with a known brightness by `step`, clamped to its max.
@@ -7451,15 +7497,15 @@ mod tests {
 
         assert!(!linked_tray_scroll(&config, &cards));
 
-        // With two hardware screens and the All screens target it links.
+        // With two hardware screens it links, whatever the tray scroll target.
         let first = state_with("HW-1", BackendKind::Ddc, Some(value(50, 100)));
         let second = state_with("HW-2", BackendKind::Usb, Some(value(70, 100)));
         let available = Cards::from_states(&[first, second]);
+        config.tray_scroll.target = ScrollTarget::All;
         assert!(linked_tray_scroll(&config, &available));
 
-        // Only the All screens target uses the master.
         config.tray_scroll.target = ScrollTarget::Taskbar;
-        assert!(!linked_tray_scroll(&config, &available));
+        assert!(linked_tray_scroll(&config, &available));
     }
 
     #[test]
@@ -8536,7 +8582,7 @@ mod tests {
     }
 
     #[test]
-    fn a_per_screen_tray_scroll_with_linked_on_changes_only_that_screen() -> TestResult {
+    fn a_per_screen_manual_change_with_linked_on_changes_only_that_screen() -> TestResult {
         let LinkedTwoScreens {
             worker,
             cards,
@@ -9307,6 +9353,158 @@ mod tests {
             SingleInstance::acquire_named(&name)?.is_some(),
             "the mutex should be free after the first instance exits"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn linked_tray_scroll_with_taskbar_target_moves_the_linked_master() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(50, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+        settings.borrow_mut().config.tray_scroll.target = ScrollTarget::Taskbar;
+        assert!(linked_tray_scroll(
+            &settings.borrow().config,
+            &cards.borrow()
+        ));
+
+        let shown = apply_tray_scroll_with_primary(
+            -1,
+            Some(&msi_id()),
+            None,
+            TrayScrollState {
+                model: &model,
+                cards: &cards,
+                settings: &settings,
+                worker: &worker,
+                auto: &auto,
+            },
+        )
+        .ok_or("the linked tray scroll should change brightness")?;
+
+        assert_eq!(shown, vec![(msi_id(), 45), (laptop_id.clone(), 75)]);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(45, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(75, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(45));
+        assert_eq!(model_brightness(&model, 1), Some(75));
+        let linked = &settings.borrow().config.linked;
+        assert_eq!(linked.master_level(), 75);
+        assert_eq!(linked.offset(&msi_id()), Some(-30));
+        assert_eq!(linked.offset(&laptop_id), Some(0));
+        wait_for_brightnesses(&worker, &[(msi_id(), 45), (laptop_id, 75)])?;
+        Ok(())
+    }
+
+    #[test]
+    fn linked_tray_scroll_clamps_every_screen_between_zero_and_one_hundred() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(5, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+        {
+            let mut settings = settings.borrow_mut();
+            settings.config.tray_scroll.target = ScrollTarget::Taskbar;
+            settings.config.tray_scroll.step = ScrollStep::Ten;
+        }
+
+        let shown = apply_tray_scroll_with_primary(
+            -1,
+            Some(&msi_id()),
+            None,
+            TrayScrollState {
+                model: &model,
+                cards: &cards,
+                settings: &settings,
+                worker: &worker,
+                auto: &auto,
+            },
+        )
+        .ok_or("the linked tray scroll should change brightness")?;
+        assert_eq!(shown, vec![(msi_id(), 0), (laptop_id.clone(), 70)]);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(0, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(70, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(0));
+        assert_eq!(model_brightness(&model, 1), Some(70));
+        assert_eq!(settings.borrow().config.linked.offset(&msi_id()), Some(-75));
+
+        let shown = apply_tray_scroll_with_primary(
+            100,
+            Some(&msi_id()),
+            None,
+            TrayScrollState {
+                model: &model,
+                cards: &cards,
+                settings: &settings,
+                worker: &worker,
+                auto: &auto,
+            },
+        )
+        .ok_or("the linked tray scroll should change brightness")?;
+        assert_eq!(shown, vec![(msi_id(), 25), (laptop_id.clone(), 100)]);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(25, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(100, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(25));
+        assert_eq!(model_brightness(&model, 1), Some(100));
+        let linked = &settings.borrow().config.linked;
+        assert_eq!(linked.master_level(), 100);
+        assert_eq!(linked.offset(&msi_id()), Some(-75));
+        assert_eq!(linked.offset(&laptop_id), Some(0));
+        wait_for_brightnesses(&worker, &[(msi_id(), 25), (laptop_id, 100)])?;
+        Ok(())
+    }
+
+    #[test]
+    fn unlinked_tray_scroll_with_taskbar_target_changes_only_the_primary_screen() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(50, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+        {
+            let mut settings = settings.borrow_mut();
+            features::set_enabled(&mut settings.config, Feature::LinkedBrightness, false);
+            settings.config.tray_scroll.target = ScrollTarget::Taskbar;
+        }
+        assert!(!linked_tray_scroll(
+            &settings.borrow().config,
+            &cards.borrow()
+        ));
+
+        let shown = apply_tray_scroll_with_primary(
+            1,
+            Some(&msi_id()),
+            None,
+            TrayScrollState {
+                model: &model,
+                cards: &cards,
+                settings: &settings,
+                worker: &worker,
+                auto: &auto,
+            },
+        )
+        .ok_or("the unlinked tray scroll should change the taskbar screen")?;
+
+        assert_eq!(shown, vec![(msi_id(), 55)]);
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(55, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(55));
+        assert_eq!(model_brightness(&model, 1), Some(80));
+        let settings = settings.borrow();
+        assert_eq!(settings.config.linked.master_level(), 80);
+        assert_eq!(settings.config.linked.offset(&msi_id()), Some(-30));
+        assert_eq!(settings.config.linked.offset(&laptop_id), Some(0));
+        wait_for_brightness(&worker, &msi_id(), 55)?;
         Ok(())
     }
 }

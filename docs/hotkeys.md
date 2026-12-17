@@ -45,7 +45,7 @@ Find its options in **Settings → Features → App**, directly under **Tray scr
 
 Lumenix only listens for the wheel while the pointer is over its tray icon and stops as soon as the pointer leaves. It also works for an icon in the hidden-icons flyout while that flyout is open. Small wheel movements from a precision touchpad add up until they make a whole notch.
 
-If **Linked brightness** is on and the target is **All screens**, scrolling moves the linked master and keeps the gaps between screens. With the **Screen with the taskbar** target, only that screen's brightness changes. When Windows does not name a primary screen, the **Screen with the taskbar** target falls back to all screens.
+If **Linked brightness** is on, scrolling always moves the linked master and keeps the gaps between screens, whatever the **Tray scroll target** is. With linked brightness off, the target decides which screens change; when Windows does not name a primary screen, the **Screen with the taskbar** target falls back to all screens.
 
 The settings live in the `[tray_scroll]` table of `%APPDATA%\Lumenix\config.toml` (`target = "all"` or `"taskbar"`, `step = 5` or `10`). Turn the whole feature off with the **Tray scroll** switch or `tray_scroll = false` in `[features]`.
 
