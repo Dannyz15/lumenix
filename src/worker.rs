@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,101 @@ pub const DEFAULT_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 /// How often the worker checks backends for brightness changes made outside
 /// Lumenix while one of them is listening for them.
 const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a brightness value Lumenix wrote is treated as its own echo.
+///
+/// Windows brightness events and read-backs can arrive after a newer write has
+/// already moved the target, so matching only the last value is not enough.
+pub(crate) const BRIGHTNESS_ECHO_WINDOW: Duration = Duration::from_secs(2);
+
+/// Recent brightness values Lumenix wrote or read back on each monitor.
+///
+/// A Windows event or delayed read that matches one of these values within
+/// [`BRIGHTNESS_ECHO_WINDOW`] is Lumenix's own echo, not an outside change.
+#[derive(Debug, Default)]
+pub(crate) struct BrightnessEchoes {
+    recent: BTreeMap<MonitorId, Vec<(u16, Instant)>>,
+}
+
+impl BrightnessEchoes {
+    /// Remember a value for `id` at `now`, dropping expired entries.
+    pub(crate) fn record(&mut self, id: &MonitorId, value: u16, now: Instant) {
+        self.prune(now);
+        let values = self.recent.entry(id.clone()).or_default();
+        values.retain(|(recorded, _)| *recorded != value);
+        values.push((value, now));
+        // A long scroll can record many values; keep the newest ones.
+        const MAX_VALUES: usize = 64;
+        if values.len() > MAX_VALUES {
+            let excess = values.len() - MAX_VALUES;
+            values.drain(..excess);
+        }
+    }
+
+    /// Whether `value` was recorded for `id` within the echo window.
+    pub(crate) fn is_echo(&mut self, id: &MonitorId, value: u16, now: Instant) -> bool {
+        self.prune(now);
+        self.recent
+            .get(id)
+            .is_some_and(|values| values.iter().any(|(recorded, _)| *recorded == value))
+    }
+
+    /// Whether a read of `value` is a stale read-back of an older write.
+    ///
+    /// A value matching the newest write is not stale: it updates the card to
+    /// the value the user already sees. An older written value that arrives
+    /// after a newer target must not pull the card back.
+    pub(crate) fn is_stale_read(&mut self, id: &MonitorId, value: u16, now: Instant) -> bool {
+        self.prune(now);
+        let Some(values) = self.recent.get(id) else {
+            return false;
+        };
+        match values.last() {
+            Some((latest, _)) if *latest == value => false,
+            _ => values.iter().any(|(recorded, _)| *recorded == value),
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.recent.retain(|_, values| {
+            values.retain(|(_, at)| now.saturating_duration_since(*at) < BRIGHTNESS_ECHO_WINDOW);
+            !values.is_empty()
+        });
+    }
+}
+
+/// A [`BrightnessEchoes`] shared between the UI handle and the worker, holding
+/// the brightness targets the UI asked for.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedBrightnessEchoes(Arc<Mutex<BrightnessEchoes>>);
+
+impl SharedBrightnessEchoes {
+    /// Remember a brightness target the UI sent to the worker.
+    pub(crate) fn record(&self, id: &MonitorId, value: u16) {
+        self.lock().record(id, value, Instant::now());
+    }
+
+    /// Whether the UI wrote `value` for `id` within the echo window.
+    pub(crate) fn is_echo(&self, id: &MonitorId, value: u16) -> bool {
+        self.lock().is_echo(id, value, Instant::now())
+    }
+
+    fn is_echo_at(&self, id: &MonitorId, value: u16, now: Instant) -> bool {
+        self.lock().is_echo(id, value, now)
+    }
+
+    /// Whether a read of `value` matches an older write, not the newest one.
+    pub(crate) fn is_stale_read(&self, id: &MonitorId, value: u16) -> bool {
+        self.lock().is_stale_read(id, value, Instant::now())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BrightnessEchoes> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
 
 /// A request from the UI to the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,6 +355,9 @@ pub struct WorkerHandle {
     commands: Option<Sender<Command>>,
     events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
+    /// Brightness targets sent from the UI, shared with the worker so delayed
+    /// read-backs and Windows echoes can be told apart from outside changes.
+    brightness_echoes: SharedBrightnessEchoes,
 }
 
 impl WorkerHandle {
@@ -266,10 +365,34 @@ impl WorkerHandle {
     ///
     /// An error means the worker thread is gone, so the command was not run.
     pub fn send(&self, command: Command) -> std::result::Result<(), SendError<Command>> {
-        match self.commands.as_ref() {
+        let target = match &command {
+            Command::SetBrightness { id, value } => Some((id.clone(), *value)),
+            Command::SetVcp { id, code, value } if *code == vcp::BRIGHTNESS => {
+                Some((id.clone(), *value))
+            }
+            _ => None,
+        };
+        let result = match self.commands.as_ref() {
             Some(sender) => sender.send(command),
             None => Err(SendError(command)),
+        };
+        if result.is_ok()
+            && let Some((id, value)) = target
+        {
+            self.brightness_echoes.record(&id, value);
         }
+        result
+    }
+
+    /// Whether a brightness value matches one the UI recently wrote.
+    pub fn is_brightness_echo(&self, id: &MonitorId, value: u16) -> bool {
+        self.brightness_echoes.is_echo(id, value)
+    }
+
+    /// Whether a brightness read-back matches an older write instead of the
+    /// latest target.
+    pub fn is_stale_brightness_read(&self, id: &MonitorId, value: u16) -> bool {
+        self.brightness_echoes.is_stale_read(id, value)
     }
 
     /// The worker's results, oldest first. Poll it with [`Receiver::try_recv`]
@@ -312,6 +435,10 @@ pub struct Worker {
     /// Brightness last known for each monitor. It filters echoes of Lumenix's
     /// own writes out of external brightness events.
     brightness: BTreeMap<MonitorId, VcpValue>,
+    /// Brightness targets the UI sent, shared with [`WorkerHandle`].
+    own_targets: SharedBrightnessEchoes,
+    /// Values Lumenix wrote or read back, to filter delayed Windows events.
+    own_echoes: BrightnessEchoes,
     options: WorkerOptions,
     /// Writes the UI asked for that haven't reached a monitor yet.
     queue: WriteQueue,
@@ -355,6 +482,7 @@ impl Worker {
     ) -> WorkerHandle {
         let (commands, command_queue) = mpsc::channel();
         let (events, event_queue) = mpsc::channel();
+        let own_targets = SharedBrightnessEchoes::default();
         let worker = Worker {
             backends,
             owners: HashMap::new(),
@@ -363,6 +491,8 @@ impl Worker {
             silent: HashSet::new(),
             picture_controls: BTreeMap::new(),
             brightness: BTreeMap::new(),
+            own_targets: own_targets.clone(),
+            own_echoes: BrightnessEchoes::default(),
             options,
             queue: WriteQueue::new(write_interval),
             events,
@@ -376,6 +506,7 @@ impl Worker {
             commands: Some(commands),
             events: event_queue,
             thread,
+            brightness_echoes: own_targets,
         }
     }
 
@@ -658,8 +789,15 @@ impl Worker {
             current: value.current.min(value.max),
             max: value.max,
         };
-        // Ignore echoes of the value Lumenix just wrote or read; a real
-        // Windows change always differs from the last known value.
+        // Ignore echoes of any value Lumenix wrote or read within the recent
+        // window, even an older one that arrives after a newer write. Also
+        // skip the value we already know; a real Windows change differs.
+        let now = Instant::now();
+        if self.own_targets.is_echo_at(&id, value.current, now)
+            || self.own_echoes.is_echo(&id, value.current, now)
+        {
+            return;
+        }
         if self.brightness.get(&id) == Some(&value) {
             return;
         }
@@ -1040,6 +1178,9 @@ impl Worker {
                 self.with_vcp_backend(&id, code, |backend| backend.set_vcp(&id, code, write.value))
             }
         };
+        if written.is_ok() && matches!(write.kind, WriteKind::Brightness) {
+            self.own_echoes.record(&id, write.value, Instant::now());
+        }
         // Monitors may clamp or round a value, so ask what it is now. A failed
         // write is reported as is, without more calls to a monitor that may be gone.
         let read_back = written.and_then(|()| match write.kind {
@@ -1186,6 +1327,7 @@ impl Worker {
             && code == vcp::BRIGHTNESS
         {
             self.brightness.insert(id.clone(), *value);
+            self.own_echoes.record(&id, value.current, Instant::now());
         }
         let event = match result {
             Ok(value) => Event::Value { id, code, value },
@@ -1941,6 +2083,97 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_echo_from_an_earlier_write_is_not_reported_after_a_newer_write() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let laptop_id = laptop().id;
+
+        handle.send(Command::SetBrightness {
+            id: laptop_id.clone(),
+            value: 30,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (laptop_id.clone(), vcp::BRIGHTNESS, brightness(30))
+        );
+        handle.send(Command::SetBrightness {
+            id: laptop_id.clone(),
+            value: 35,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (laptop_id.clone(), vcp::BRIGHTNESS, brightness(35))
+        );
+
+        // Windows delivers the echo of the earlier 30 after the newer write,
+        // followed by a real external change to 40.
+        {
+            let mut fake = fake.lock()?;
+            fake.change_brightness_externally(&laptop_id, 30)?;
+            fake.change_brightness_externally(&laptop_id, 40)?;
+        }
+        match next_event(&handle)? {
+            Event::ExternalBrightness { id, value } => {
+                assert_eq!(id, laptop_id);
+                assert_eq!(value, brightness(40));
+            }
+            other => {
+                return Err(
+                    format!("expected only the real external change, got {other:?}").into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_real_external_change_after_the_echo_window_is_followed() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        let laptop_id = laptop().id;
+
+        handle.send(Command::SetBrightness {
+            id: laptop_id.clone(),
+            value: 30,
+        })?;
+        assert_eq!(
+            next_value(&handle)?,
+            (laptop_id.clone(), vcp::BRIGHTNESS, brightness(30))
+        );
+
+        thread::sleep(BRIGHTNESS_ECHO_WINDOW + Duration::from_millis(100));
+        fake.lock()?.change_brightness_externally(&laptop_id, 45)?;
+        match next_event(&handle)? {
+            Event::ExternalBrightness { id, value } => {
+                assert_eq!(id, laptop_id);
+                assert_eq!(value, brightness(45));
+            }
+            other => {
+                return Err(format!("expected the external change, got {other:?}").into());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn echo_history_ignores_older_writes_but_not_the_latest_or_expired_values() {
+        let id = msi_id();
+        let base = Instant::now();
+        let mut echoes = BrightnessEchoes::default();
+        echoes.record(&id, 30, base);
+        echoes.record(&id, 40, base);
+
+        assert!(echoes.is_echo(&id, 30, base + Duration::from_millis(500)));
+        assert!(echoes.is_stale_read(&id, 30, base + Duration::from_millis(500)));
+        assert!(!echoes.is_stale_read(&id, 40, base + Duration::from_millis(500)));
+        assert!(!echoes.is_stale_read(&id, 38, base + Duration::from_millis(500)));
+
+        let after_window = base + BRIGHTNESS_ECHO_WINDOW + Duration::from_millis(1);
+        assert!(!echoes.is_echo(&id, 40, after_window));
+        assert!(!echoes.is_stale_read(&id, 30, after_window));
+    }
+
+    #[test]
     fn refresh_brightness_rereads_every_screen_without_writing() -> TestResult {
         let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
         refresh(&handle)?;
@@ -2146,6 +2379,34 @@ mod tests {
         assert_eq!(
             internal.lock()?.writes,
             vec![(laptop().id, vcp::BRIGHTNESS, 30)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn several_scroll_notches_coalesce_into_one_final_brightness_write() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+
+        // Keep the backend locked until every notch is queued, as happens
+        // when a slow DDC write is in flight while the wheel keeps turning.
+        let held = fake.lock()?;
+        handle.send(Command::Refresh)?;
+        for value in [55u16, 60, 65] {
+            handle.send(Command::SetBrightness {
+                id: msi_id(),
+                value,
+            })?;
+        }
+        drop(held);
+
+        assert_eq!(
+            next_value(&handle)?,
+            (msi_id(), vcp::BRIGHTNESS, brightness(65))
+        );
+        assert_eq!(
+            fake.lock()?.writes,
+            vec![(msi_id(), vcp::BRIGHTNESS, 65)],
+            "only the newest notch may reach the monitor"
         );
         Ok(())
     }
