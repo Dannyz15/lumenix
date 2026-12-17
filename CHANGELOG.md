@@ -9,6 +9,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 - **Link screens is now a link icon in the flyout header:** it sits next to the Settings button, is purple when on and grey when off, and is hidden while a screen uses software dimming. When linked brightness is on, moving any screen's brightness slider moves every screen together and keeps the gaps between them.
 - **Clearer Settings → Monitors text:** HDR shows **On** or **Off**, and working controls use plain words such as "Brightness, contrast, colour preset, RGB gains, input, power" instead of VCP codes.
 
+### Fixed
+
+- **Smoother tray scroll and brightness hotkeys:** scrolling over the tray icon or holding the brightness hotkeys now changes brightness straight away, without the screen or the on-screen popup jumping back to an old value. The popup updates its value while it stays visible instead of fading in again on every notch.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
