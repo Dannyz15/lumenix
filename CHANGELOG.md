@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Real monitor names:** when Windows only calls a screen "Generic PnP Monitor", Lumenix now reads the brand and model from the monitor's EDID, so cards and reports show names such as **Dell P2422H** or **MSI MP251 E14L** instead of the generic driver name.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.

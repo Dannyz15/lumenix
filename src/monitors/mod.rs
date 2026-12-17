@@ -10,6 +10,7 @@ pub mod connection;
 pub mod ddc;
 pub mod fake;
 pub mod hdr;
+pub mod identity;
 pub mod inputs;
 pub mod probe;
 pub mod quirks;
