@@ -2289,12 +2289,16 @@ fn claim_manual(auto: &RefCell<AutoState>, settings: &RefCell<Settings>, id: Mon
     auto.arbiter.request(id, Source::Manual, level, until);
 }
 
-/// Apply one manual brightness value to a card.
+/// Apply one manual brightness value to a single card.
 ///
-/// This is the shared write path for a manual slider or hotkey step. It
-/// replaces the monitor's previous Manual claim, updates the card at once (so
-/// the next hotkey steps from the value the user just chose, not an older
+/// This is the shared write path for a per-screen tray scroll or hotkey step.
+/// It replaces the monitor's previous Manual claim, updates the card at once
+/// (so the next step starts from the value the user just chose, not an older
 /// worker reply) and queues the write.
+///
+/// When linked brightness is on this changes only that screen's offset; the
+/// card brightness slider goes through [`apply_slider_brightness`], which
+/// moves every screen together.
 fn apply_manual_brightness(
     row: usize,
     value: VcpValue,
@@ -2340,6 +2344,130 @@ fn apply_manual_brightness(
     });
     let cards = cards.borrow();
     set_row(model, &cards, row);
+}
+
+/// Apply one card brightness slider value.
+///
+/// With linked brightness on, moving any screen's slider moves every screen
+/// by the same gap: the moved screen's new level becomes the master and the
+/// other screens keep their offsets, clamped to 0-100. Otherwise only the
+/// moved screen changes.
+fn apply_slider_brightness(
+    row: usize,
+    value: VcpValue,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let linked = {
+        let settings = settings.borrow();
+        let cards = cards.borrow();
+        linked_active(&settings.config, &cards)
+    };
+    if linked {
+        apply_linked_screen_brightness(row, value, model, cards, settings, worker, auto);
+    } else {
+        apply_manual_brightness(row, value, model, cards, settings, worker, auto);
+    }
+}
+
+/// Move every screen from one card's brightness slider while linked is on.
+///
+/// The moved screen's new level becomes the master. Every other screen keeps
+/// its current gap and is clamped to 0-100, and the moved screen gets exactly
+/// the value the slider asked for so it never jumps.
+fn apply_linked_screen_brightness(
+    row: usize,
+    value: VcpValue,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    settings: &RefCell<Settings>,
+    worker: &WorkerHandle,
+    auto: &RefCell<AutoState>,
+) {
+    let new_level = level_from_value(value.current, value.max);
+    let targets: Vec<(usize, MonitorId, VcpValue, u8)> = {
+        let cards = cards.borrow();
+        let Some(moved) = cards.data.get(row) else {
+            return;
+        };
+        let Some(old) = moved.brightness else {
+            return;
+        };
+        if old.max == 0 || value.max == 0 {
+            return;
+        }
+        let old_level = level_from_value(old.current, old.max);
+        let delta = i32::from(new_level) - i32::from(old_level);
+        cards
+            .data
+            .iter()
+            .enumerate()
+            .filter_map(|(index, card)| {
+                let brightness = card.brightness?;
+                if brightness.max == 0 {
+                    return None;
+                }
+                if index == row {
+                    return Some((index, card.id.clone(), value, new_level));
+                }
+                let current_level = i32::from(level_from_value(brightness.current, brightness.max));
+                let target = (current_level + delta).clamp(0, 100) as u8;
+                Some((
+                    index,
+                    card.id.clone(),
+                    VcpValue {
+                        current: scale_level(target, brightness.max),
+                        max: brightness.max,
+                    },
+                    target,
+                ))
+            })
+            .collect()
+    };
+
+    {
+        let mut settings = settings.borrow_mut();
+        settings.config.linked.set_master(new_level);
+        settings.config.linked.offsets = targets
+            .iter()
+            .map(|(_, id, _, level)| {
+                (
+                    id.0.clone(),
+                    (i32::from(*level) - i32::from(new_level)) as i16,
+                )
+            })
+            .collect();
+        settings.save.touch(Instant::now());
+    }
+
+    for (target_row, id, target, level) in targets {
+        claim_manual(auto, settings, id.clone(), level);
+        settings
+            .borrow_mut()
+            .remember(&id, vcp::BRIGHTNESS, target.current);
+        let _ = worker.send(Command::SetBrightness {
+            id: id.clone(),
+            value: target.current,
+        });
+        {
+            let mut cards = cards.borrow_mut();
+            if let Some(card) = cards.data.get_mut(target_row) {
+                card.brightness = Some(target);
+            }
+            if let Some(state) = cards.states.iter_mut().find(|state| state.info.id == id)
+                && let Some(saved) = &mut state.brightness
+            {
+                saved.current = target.current;
+            }
+        }
+        {
+            let cards = cards.borrow();
+            set_row(model, &cards, target_row);
+        }
+    }
 }
 
 /// The per-monitor targets for the current master.
@@ -2694,45 +2822,38 @@ fn linked_tray_scroll(config: &Config, cards: &Cards) -> bool {
     config.tray_scroll.target == ScrollTarget::All && linked_active(config, cards)
 }
 
-/// The flyout's linked brightness row at the bottom of the window.
+/// The flyout header's link icon.
 ///
-/// The row is hidden while linked brightness is unavailable. When it is shown,
-/// the "Link screens" switch is always drawn and the "All screens" slider only
-/// appears while linked brightness is on.
+/// The icon is hidden while linked brightness is unavailable. When it is
+/// shown, its colour and accessible name follow whether linked brightness is
+/// on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LinkedRowState {
+struct LinkedIconState {
     visible: bool,
     enabled: bool,
-    show_slider: bool,
-    master: u8,
 }
 
-impl LinkedRowState {
-    /// Read the row from the same feature flag as Settings → Features.
+impl LinkedIconState {
+    /// Read the icon from the same feature flag as Settings → Features.
     fn read(config: &Config, linked_available: bool) -> Self {
         let enabled = linked_available && features::is_enabled(config, Feature::LinkedBrightness);
         Self {
             visible: linked_available,
             enabled,
-            show_slider: enabled,
-            master: config.linked.master_level(),
         }
     }
 }
 
-/// Show or hide the "Link screens" row, its switch state, the "All screens"
-/// slider and its value, keeping them in step with Settings → Features →
-/// Linked brightness.
+/// Show or hide the header's link icon and keep it in step with
+/// Settings → Features → Linked brightness.
 fn sync_linked(window: &Flyout, settings: &Settings, cards: &Cards) {
-    let row = LinkedRowState::read(&settings.config, linked_available(&cards.states));
-    window.set_linked_visible(row.visible);
-    window.set_linked_enabled(row.enabled);
-    window.set_linked_slider_visible(row.show_slider);
-    window.set_linked_master(i32::from(row.master));
+    let icon = LinkedIconState::read(&settings.config, linked_available(&cards.states));
+    window.set_linked_visible(icon.visible);
+    window.set_linked_enabled(icon.enabled);
 }
 
-/// Apply the "Link screens" switch to the config: set the same feature flag
-/// as Settings → Features and capture the current gaps when it turns on.
+/// Apply the header link icon to the config: set the same feature flag as
+/// Settings → Features and capture the current gaps when it turns on.
 ///
 /// Returns `false` without changing the saved setting while linked brightness
 /// is unavailable, so it comes back in the state the user left it.
@@ -4323,7 +4444,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
             let settings_window = settings_window.upgrade();
             pause_auto_for_manual_change(settings_window.as_ref(), &profile_settings, &auto_state);
         }
-        apply_manual_brightness(
+        apply_slider_brightness(
             row,
             value,
             &slider_model,
@@ -4363,39 +4484,6 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
 
     window.on_open_hdr_settings(move || {
         open_in_browser(HDR_SETTINGS_URI);
-    });
-
-    let handle = Rc::clone(worker);
-    let state = Rc::clone(cards);
-    let profile_settings = Rc::clone(settings);
-    let auto_state = Rc::clone(auto);
-    let slider_model = Rc::clone(model);
-    let settings_window = settings_window_weak.clone();
-    let weak = window.as_weak();
-    window.on_linked_brightness_changed(move |value| {
-        let linked = {
-            let settings = profile_settings.borrow();
-            let cards = state.borrow();
-            linked_active(&settings.config, &cards)
-        };
-        if !linked {
-            return;
-        }
-        {
-            let settings_window = settings_window.upgrade();
-            pause_auto_for_manual_change(settings_window.as_ref(), &profile_settings, &auto_state);
-        }
-        apply_linked_master(
-            level_value(value),
-            &slider_model,
-            &state,
-            &profile_settings,
-            &handle,
-            &auto_state,
-        );
-        if let Some(window) = weak.upgrade() {
-            mark_profile_custom(&window, &profile_settings);
-        }
     });
 
     let linked_settings = Rc::clone(settings);
@@ -6855,6 +6943,29 @@ mod tests {
         }
     }
 
+    /// Wait until the worker reports every expected brightness, in any order.
+    fn wait_for_brightnesses(handle: &WorkerHandle, expected: &[(MonitorId, u16)]) -> TestResult {
+        let mut remaining: Vec<(MonitorId, u16)> = expected.to_vec();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !remaining.is_empty() {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            match handle.events().recv_timeout(timeout)? {
+                Event::Value { id, code, value } if code == vcp::BRIGHTNESS => {
+                    if let Some(index) = remaining.iter().position(|(expected_id, level)| {
+                        *expected_id == id && *level == value.current
+                    }) {
+                        remaining.swap_remove(index);
+                    }
+                }
+                Event::Error { error, .. } => {
+                    return Err(std::io::Error::other(format!("worker error: {error}")).into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn model_brightness(model: &VecModel<CardData>, row: usize) -> Option<i32> {
         model.row_data(row).map(|data| data.brightness)
     }
@@ -7213,7 +7324,7 @@ mod tests {
         let settings = RefCell::new(settings);
         let auto = RefCell::new(AutoState::default());
 
-        // Hotkey / All screens moves each screen on its own, not the master.
+        // Hotkeys and the All screens tray scroll move each screen on its own.
         let changes = step_all_brightness(
             hotkeys::BRIGHTNESS_STEP,
             &model,
@@ -7229,7 +7340,7 @@ mod tests {
         assert_eq!(cards.borrow().data[0].brightness, Some(value(60, 100)));
         assert_eq!(cards.borrow().data[1].brightness, Some(value(90, 100)));
 
-        // The All screens master slider is a no-op while unavailable.
+        // Moving the linked master is a no-op while unavailable.
         let shown = apply_linked_master(20, &model, &cards, &settings, &worker, &auto);
         assert!(shown.is_empty());
         assert_eq!(cards.borrow().data[0].brightness, Some(value(60, 100)));
@@ -8189,8 +8300,109 @@ mod tests {
         Ok(())
     }
 
+    struct LinkedTwoScreens {
+        worker: WorkerHandle,
+        cards: RefCell<Cards>,
+        model: VecModel<CardData>,
+        settings: RefCell<Settings>,
+        auto: RefCell<AutoState>,
+    }
+
+    fn linked_two_screens(
+        first_brightness: u16,
+        second_brightness: u16,
+    ) -> TestResult<LinkedTwoScreens> {
+        let worker = running_worker()?;
+        let mut first = msi_state();
+        first.brightness = Some(value(first_brightness, 100));
+        let mut second = msi_state();
+        second.info = FakeMonitor::laptop_panel().info;
+        second.brightness = Some(value(second_brightness, 100));
+        second.caps = None;
+        second.values.clear();
+        let cards = RefCell::new(Cards::from_states(&[first, second]));
+        let model = VecModel::<CardData>::default();
+        set_all_rows(&model, &cards.borrow());
+        let mut settings = test_settings(false, PausePolicy::OneHour);
+        settings.config.features.linked_brightness = true;
+        let levels = linked_levels(&cards.borrow());
+        settings.config.linked.capture(levels);
+        Ok(LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings: RefCell::new(settings),
+            auto: RefCell::new(AutoState::default()),
+        })
+    }
+
     #[test]
-    fn a_screen_slider_changes_only_its_linked_offset() -> TestResult {
+    fn a_screen_slider_moves_every_screen_by_the_same_gap_when_linked() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(50, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+
+        apply_slider_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(70, 100)));
+        assert_eq!(model_brightness(&model, 0), Some(40));
+        assert_eq!(model_brightness(&model, 1), Some(70));
+        let linked = &settings.borrow().config.linked;
+        assert_eq!(linked.master_level(), 40);
+        assert_eq!(linked.offset(&msi_id()), Some(0));
+        assert_eq!(linked.offset(&laptop_id), Some(30));
+        wait_for_brightnesses(&worker, &[(msi_id(), 40), (laptop_id, 70)])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_linked_screen_slider_clamps_the_other_screens_at_100() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(50, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+
+        apply_slider_brightness(0, value(90, 100), &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(90, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(100, 100)));
+        assert_eq!(model_brightness(&model, 1), Some(100));
+        wait_for_brightnesses(&worker, &[(msi_id(), 90), (laptop_id, 100)])?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_linked_screen_slider_clamps_the_other_screens_at_0() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(20, 10)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
+
+        apply_slider_brightness(0, value(0, 100), &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(0, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(0, 100)));
+        assert_eq!(model_brightness(&model, 1), Some(0));
+        wait_for_brightnesses(&worker, &[(msi_id(), 0), (laptop_id, 0)])?;
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_screen_slider_with_linked_off_moves_only_that_screen() -> TestResult {
         let worker = running_worker()?;
         let mut first = msi_state();
         first.brightness = Some(value(50, 100));
@@ -8202,26 +8414,58 @@ mod tests {
         let cards = RefCell::new(Cards::from_states(&[first, second]));
         let model = VecModel::<CardData>::default();
         set_all_rows(&model, &cards.borrow());
-        let mut settings = test_settings(false, PausePolicy::OneHour);
-        settings.config.features.linked_brightness = true;
-        let levels = linked_levels(&cards.borrow());
-        settings.config.linked.capture(levels);
-        let settings = RefCell::new(settings);
+        let settings = RefCell::new(test_settings(false, PausePolicy::OneHour));
         let auto = RefCell::new(AutoState::default());
+
+        apply_slider_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
+
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
+        assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
+        assert_eq!(model_brightness(&model, 1), Some(80));
+        assert_eq!(settings.borrow().config.linked.master_level(), 50);
+        assert!(settings.borrow().config.linked.offsets.is_empty());
+        wait_for_brightness(&worker, &msi_id(), 40)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_per_screen_tray_scroll_with_linked_on_changes_only_that_screen() -> TestResult {
+        let LinkedTwoScreens {
+            worker,
+            cards,
+            model,
+            settings,
+            auto,
+        } = linked_two_screens(50, 80)?;
+        let laptop_id = FakeMonitor::laptop_panel().info.id;
 
         apply_manual_brightness(0, value(40, 100), &model, &cards, &settings, &worker, &auto);
 
         let linked = &settings.borrow().config.linked;
         assert_eq!(linked.master_level(), 80);
         assert_eq!(linked.offset(&msi_id()), Some(-40));
-        assert_eq!(linked.offset(&FakeMonitor::laptop_panel().info.id), Some(0));
+        assert_eq!(linked.offset(&laptop_id), Some(0));
+        assert_eq!(cards.borrow().data[0].brightness, Some(value(40, 100)));
         assert_eq!(cards.borrow().data[1].brightness, Some(value(80, 100)));
         wait_for_brightness(&worker, &msi_id(), 40)?;
         Ok(())
     }
 
     #[test]
-    fn flyout_layout_has_no_auto_card_and_links_screens_under_the_cards() {
+    fn linked_icon_is_hidden_when_a_screen_uses_software_dimming() {
+        let (cards, _model, _hardware_id, _software_id) = unavailable_linked_cards();
+        let mut config = Config::default();
+        config.features.linked_brightness = true;
+
+        let icon = LinkedIconState::read(&config, linked_available(&cards.borrow().states));
+
+        assert!(!icon.visible);
+        assert!(!icon.enabled);
+        assert!(features::is_enabled(&config, Feature::LinkedBrightness));
+    }
+
+    #[test]
+    fn flyout_has_the_link_icon_in_the_header_and_no_linked_row() {
         let flyout = include_str!("../ui/flyout.slint");
         assert!(!flyout.contains("Auto brightness"));
         assert!(!flyout.contains("auto-enabled"));
@@ -8229,56 +8473,69 @@ mod tests {
         assert!(!flyout.contains("auto-toggled"));
         assert!(!flyout.contains("auto-settings-clicked"));
         assert!(!flyout.contains("LinkedCard"));
-        assert!(flyout.contains("component LinkedRow"));
+        assert!(!flyout.contains("component LinkedRow"));
+        assert!(!flyout.contains("component FlyoutSwitch"));
+        assert!(!flyout.contains("All screens"));
+        assert!(!flyout.contains("linked-slider-visible"));
+        assert!(!flyout.contains("linked-master"));
+        assert!(!flyout.contains("linked-brightness-changed"));
         assert!(flyout.contains("icons/link.svg"));
-        assert!(flyout.contains("text: \"Link screens\""));
-        assert!(flyout.contains("label: \"Link screens\""));
-        assert!(flyout.contains("label: \"All screens\""));
-        assert!(flyout.contains("if (root.enabled && root.show-slider) : SliderRow"));
-        assert!(flyout.contains("if (root.linked-visible) : LinkedRow"));
+        assert!(flyout.contains("if root.linked-visible : IconButton"));
+        assert!(
+            flyout.contains("label: root.linked-enabled ? \"Link screens: on\" : \"Link screens\"")
+        );
+        assert!(flyout.contains("clicked => { root.linked-toggled(!root.linked-enabled); }"));
 
+        let header = flyout
+            .find("HorizontalLayout {\n                    height: 34px;")
+            .unwrap_or_else(|| panic!("the flyout should have a header"));
         let cards = flyout
             .find("for card[index] in root.cards : MonitorCard")
             .unwrap_or_else(|| panic!("the flyout should list the monitor cards"));
-        let row = flyout
-            .find("LinkedRow {")
-            .unwrap_or_else(|| panic!("the flyout should show the linked row"));
+        let link = flyout
+            .find("if root.linked-visible : IconButton")
+            .unwrap_or_else(|| panic!("the flyout should show the link icon"));
+        let settings = flyout
+            .find("if root.show-settings : IconButton")
+            .unwrap_or_else(|| panic!("the flyout should show the settings button"));
         assert!(
-            row > cards,
-            "the linked row belongs below the monitor cards"
+            header < link && link < cards,
+            "the link icon belongs in the header"
+        );
+        assert!(
+            header < settings && settings < cards,
+            "the settings button belongs in the header"
+        );
+        assert!(
+            link < settings,
+            "the link icon sits next to the settings button"
         );
     }
 
     #[test]
-    fn the_linked_row_view_model_shows_all_screens_only_when_on() {
+    fn the_linked_icon_state_shows_when_available_and_follows_the_feature() {
         let mut config = Config::default();
-        let row = LinkedRowState::read(&config, true);
-        assert!(row.visible);
-        assert!(!row.enabled);
-        assert!(!row.show_slider);
-        assert_eq!(row.master, 50);
+        let icon = LinkedIconState::read(&config, true);
+        assert!(icon.visible);
+        assert!(!icon.enabled);
 
         config.features.linked_brightness = true;
         config.linked.set_master(72);
-        let row = LinkedRowState::read(&config, true);
-        assert!(row.visible);
-        assert!(row.enabled);
-        assert!(row.show_slider);
-        assert_eq!(row.master, 72);
+        let icon = LinkedIconState::read(&config, true);
+        assert!(icon.visible);
+        assert!(icon.enabled);
 
-        // Unavailable hides the row and treats linked as off while keeping
+        // Unavailable hides the icon and treats linked as off while keeping
         // the saved master for when it can come back.
-        let hidden = LinkedRowState::read(&config, false);
+        let hidden = LinkedIconState::read(&config, false);
         assert!(!hidden.visible);
         assert!(!hidden.enabled);
-        assert!(!hidden.show_slider);
-        assert_eq!(hidden.master, 72);
+        assert_eq!(config.linked.master_level(), 72);
 
         config.features.linked_brightness = false;
-        let row = LinkedRowState::read(&config, true);
-        assert!(row.visible);
-        assert!(!row.enabled);
-        assert!(!row.show_slider);
+        let icon = LinkedIconState::read(&config, true);
+        assert!(icon.visible);
+        assert!(!icon.enabled);
     }
 
     #[test]
@@ -8293,24 +8550,23 @@ mod tests {
         second.values.clear();
         let cards = Cards::from_states(&[first, second]);
 
-        let off = LinkedRowState::read(&config, true);
+        let off = LinkedIconState::read(&config, true);
         assert!(off.visible);
         assert!(!off.enabled);
-        assert!(!off.show_slider);
 
         assert!(set_linked_enabled(true, &mut config, &cards));
         assert!(features::is_enabled(&config, Feature::LinkedBrightness));
-        let on = LinkedRowState::read(&config, true);
+        let on = LinkedIconState::read(&config, true);
+        assert!(on.visible);
         assert!(on.enabled);
-        assert!(on.show_slider);
-        assert_eq!(on.master, 80);
+        assert_eq!(config.linked.master_level(), 80);
         assert_eq!(config.linked.offset(&msi_id()), Some(-30));
 
         assert!(set_linked_enabled(false, &mut config, &cards));
         assert!(!features::is_enabled(&config, Feature::LinkedBrightness));
-        let off = LinkedRowState::read(&config, true);
+        let off = LinkedIconState::read(&config, true);
+        assert!(off.visible);
         assert!(!off.enabled);
-        assert!(!off.show_slider);
     }
 
     #[test]

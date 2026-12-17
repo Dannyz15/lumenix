@@ -24,7 +24,7 @@ No. Factory reset (`0x04`) is refused by every backend and by the command line, 
 
 Yes. You get one card per screen, and monitors are identified by device ID rather than their position in a list. Controls appear only on screens that support them.
 
-When you have at least two screens and all of them use hardware brightness control, the **Link screens** row appears at the bottom of the flyout. Turn it on to get an **All screens** slider that moves the screens together and keeps the gaps between them. The row is hidden while any screen uses software dimming.
+When you have at least two screens and all of them use hardware brightness control, a **Link screens** link icon appears in the flyout header next to the **Settings** button. Click it to turn linked brightness on or off; it is purple when on and grey when off. While it is on, moving any screen's brightness slider moves the screens together and keeps the gaps between them. The icon is hidden while any screen uses software dimming.
 
 ### What happens when I uninstall Lumenix?
 
