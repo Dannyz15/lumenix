@@ -560,6 +560,7 @@ component InputChoice inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 6px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.selected ? "✓" : "";
@@ -639,6 +640,7 @@ component InputSelector inherits VerticalLayout {
             padding-left: 8px;
             padding-right: 8px;
             spacing: 8px;
+            cross-axis-alignment: center;
 
             Text {
                 text: "Input";
@@ -814,6 +816,7 @@ component DisclosureButton inherits Rectangle {
 
     HorizontalLayout {
         spacing: 6px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.text;
@@ -969,6 +972,7 @@ component ProfileMenuItem inherits Rectangle {
         padding-left: 6px;
         padding-right: 8px;
         spacing: 4px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.checkable && root.selected ? "✓" : "";
@@ -1046,6 +1050,7 @@ component CheckRow inherits Rectangle {
 
     HorizontalLayout {
         spacing: 8px;
+        cross-axis-alignment: center;
 
         Rectangle {
             width: 16px;
@@ -1273,6 +1278,7 @@ component UpdateNotice inherits Rectangle {
         HorizontalLayout {
             height: 26px;
             spacing: 6px;
+            cross-axis-alignment: center;
 
             if (!root.busy) : LinkButton {
                 text: "What's new";
@@ -1342,6 +1348,7 @@ component PictureDropdown inherits VerticalLayout {
             padding-left: 8px;
             padding-right: 8px;
             spacing: 8px;
+            cross-axis-alignment: center;
 
             Text {
                 text: root.label;
@@ -1552,6 +1559,7 @@ component MonitorCard inherits VerticalLayout {
                         HorizontalLayout {
                             padding-left: 6px;
                             padding-right: 6px;
+                            cross-axis-alignment: center;
 
                             Text {
                                 text: root.card.badge;
@@ -1600,6 +1608,7 @@ component MonitorCard inherits VerticalLayout {
                 if (root.has-note-links) : HorizontalLayout {
                     alignment: start;
                     spacing: 4px;
+                    cross-axis-alignment: center;
 
                     if (root.hdr-note) : LinkButton {
                         text: "Open Windows HDR settings";
@@ -2053,6 +2062,7 @@ export component Flyout inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: end;
+                            cross-axis-alignment: center;
 
                             PanelButton {
                                 text: "Cancel";
@@ -2178,6 +2188,7 @@ export component Flyout inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: end;
+                            cross-axis-alignment: center;
 
                             PanelButton {
                                 text: "Cancel";

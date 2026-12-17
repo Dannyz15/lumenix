@@ -8,6 +8,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **Link screens is now a link icon in the flyout header:** it sits next to the Settings button, is purple when on and grey when off, and is hidden while a screen uses software dimming. When linked brightness is on, moving any screen's brightness slider moves every screen together and keeps the gaps between them.
 - **Clearer Settings → Monitors text:** HDR shows **On** or **Off**, and working controls use plain words such as "Brightness, contrast, colour preset, RGB gains, input, power" instead of VCP codes.
+- **Neater rows:** every row in Settings and the flyout now lines up on one vertical centre, with columns straight across profile rows, per-app rules and the add-rule rows.
 
 ### Fixed
 
