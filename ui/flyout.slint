@@ -65,7 +65,7 @@ export struct CardData {
     picture-controls: [PictureControlData],
 }
 
-// A small, theme-aware icon button used by the header.
+// A small, theme-aware icon button used by the bottom bar.
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -873,8 +873,8 @@ component DisclosureButton inherits Rectangle {
     }
 }
 
-// The header button that opens the profile dropdown. It shows the active
-// profile, "Custom", or "No profile".
+// The button in the bottom bar that opens the profile dropdown. It shows the
+// active profile, "Custom", or "No profile".
 component ProfileButton inherits Rectangle {
     in property <string> text;
     in property <bool> open: false;
@@ -1472,6 +1472,9 @@ component PictureSection inherits VerticalLayout {
 component MonitorCard inherits VerticalLayout {
     in property <CardData> card;
     in property <bool> input-power-enabled: false;
+    // While linked brightness is on, the All screens card replaces the card's
+    // own brightness slider row.
+    in property <bool> linked-enabled: false;
     callback brightness-changed(value: int);
     callback sdr-brightness-changed(value: int);
     callback open-hdr-settings;
@@ -1632,7 +1635,7 @@ component MonitorCard inherits VerticalLayout {
                 }
             }
 
-            if (root.card.brightness-max > 0) : SliderRow {
+            if (!root.linked-enabled && root.card.brightness-max > 0) : SliderRow {
                 use-icon: true;
                 icon: @image-url("icons/sun.svg");
                 value: root.card.brightness;
@@ -1755,6 +1758,72 @@ component MonitorCard inherits VerticalLayout {
     }
 }
 
+// The All screens card shown right above the bottom bar while linked
+// brightness is on. Its slider moves the linked master and keeps the gaps
+// between the screens.
+component AllScreensCard inherits VerticalLayout {
+    in property <int> value: 50;
+    callback changed(value: int);
+
+    padding: 0;
+    spacing: 4px;
+
+    card-surface := Rectangle {
+        height: content.preferred-height;
+        border-radius: 8px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+
+        content := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 24px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    background: transparent;
+
+                    Image {
+                        source: @image-url("icons/link.svg");
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        colorize: Theme.secondary-text;
+                        accessible-role: none;
+                    }
+                }
+
+                Text {
+                    text: "All screens";
+                    height: 24px;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            SliderRow {
+                use-icon: true;
+                icon: @image-url("icons/sun.svg");
+                value: root.value;
+                maximum: 100;
+                tint: Theme.accent;
+                accessible-label-text: "All screens";
+                changed(value) => { root.changed(value); }
+            }
+        }
+    }
+}
+
 export component Flyout inherits Window {
     title: "Lumenix";
     preferred-width: 360px;
@@ -1785,11 +1854,13 @@ export component Flyout inherits Window {
     in property <string> profile-error: "";
     in property <bool> profile-save-confirm: false;
 
-    // Linked brightness: the header's link icon is hidden while a screen uses
-    // software dimming or there are fewer than two screens. When it is on,
-    // moving any screen's brightness slider moves every screen together.
+    // Linked brightness: the bottom bar's link icon is hidden while a screen
+    // uses software dimming or there are fewer than two screens. While linked
+    // brightness is on, each card hides its brightness slider and the All
+    // screens card above the bottom bar moves the master.
     in property <bool> linked-visible: false;
     in property <bool> linked-enabled: false;
+    in property <int> linked-master: 50;
 
     // Input and power controls stay hidden until the feature switch is on.
     in property <bool> input-power-enabled: false;
@@ -1877,6 +1948,7 @@ export component Flyout inherits Window {
     callback sdr-brightness-changed(index: int, value: int);
     callback open-hdr-settings;
     callback linked-toggled(enabled: bool);
+    callback linked-brightness-changed(value: int);
     callback contrast-changed(index: int, value: int);
     callback preset-selected(index: int, preset: int);
     callback gain-changed(index: int, channel: int, value: int);
@@ -1887,7 +1959,7 @@ export component Flyout inherits Window {
     callback open-hubs;
     callback picture-changed(index: int, code: int, value: int);
     callback settings-clicked;
-    // The gear opens the Settings window from the header.
+    // The gear opens the Settings window from the bottom bar.
     in property <bool> show-settings: true;
     callback close-requested;
 
@@ -1973,9 +2045,9 @@ export component Flyout inherits Window {
 
                 HorizontalLayout {
                     height: 34px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 6px;
+                    spacing: 8px;
+                    alignment: center;
+                    cross-axis-alignment: center;
 
                     Image {
                         source: @image-url("icons/lumenix-small.svg");
@@ -1988,27 +2060,7 @@ export component Flyout inherits Window {
                         text: "Lumenix";
                         font-size: 20px;
                         font-weight: 700;
-                        horizontal-stretch: 1;
                         vertical-alignment: center;
-                    }
-
-                    ProfileButton {
-                        text: root.profile-label;
-                        open: root.profile-menu-open;
-                        clicked => { root.profile-menu-open = !root.profile-menu-open; }
-                    }
-
-                    if root.linked-visible : IconButton {
-                        icon: @image-url("icons/link.svg");
-                        label: root.linked-enabled ? "Link screens: on" : "Link screens";
-                        tint: root.linked-enabled ? Theme.accent : Theme.secondary-text;
-                        clicked => { root.linked-toggled(!root.linked-enabled); }
-                    }
-
-                    if root.show-settings : IconButton {
-                        icon: @image-url("icons/settings.svg");
-                        label: "Settings";
-                        clicked => { root.settings-clicked(); }
                     }
                 }
 
@@ -2245,6 +2297,7 @@ export component Flyout inherits Window {
                     for card[index] in root.cards : MonitorCard {
                         card: card;
                         input-power-enabled: root.input-power-enabled;
+                        linked-enabled: root.linked-enabled;
                         brightness-changed(value) => { root.brightness-changed(index, value); }
                         sdr-brightness-changed(value) => { root.sdr-brightness-changed(index, value); }
                         open-hdr-settings => { root.open-hdr-settings(); }
@@ -2257,6 +2310,43 @@ export component Flyout inherits Window {
                         hubs-clicked => { root.open-hubs(); }
                         report-hub-clicked => { root.report-hub(index); }
                         picture-changed(code, value) => { root.picture-changed(index, code, value); }
+                    }
+
+                    if (root.linked-visible && root.linked-enabled) : AllScreensCard {
+                        value: root.linked-master;
+                        changed(value) => { root.linked-brightness-changed(value); }
+                    }
+                }
+
+                // The bottom bar: profiles on the left, Link screens and
+                // Settings on the right. The spacer keeps the gear in the same
+                // place when the link button is hidden.
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    ProfileButton {
+                        text: root.profile-label;
+                        open: root.profile-menu-open;
+                        clicked => { root.profile-menu-open = !root.profile-menu-open; }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.linked-visible : IconButton {
+                        icon: @image-url("icons/link.svg");
+                        label: root.linked-enabled ? "Link screens: on" : "Link screens";
+                        tint: root.linked-enabled ? Theme.accent : Theme.secondary-text;
+                        clicked => { root.linked-toggled(!root.linked-enabled); }
+                    }
+
+                    if root.show-settings : IconButton {
+                        icon: @image-url("icons/settings.svg");
+                        label: "Settings";
+                        clicked => { root.settings-clicked(); }
                     }
                 }
 
@@ -2271,14 +2361,15 @@ export component Flyout inherits Window {
                 clicked => { root.profile-menu-open = false; }
             }
 
-            // The dropdown floats over the cards, under the profile button.
-            // Its height follows the items and never reaches the window edge.
+            // The dropdown floats over the cards, above the profile button in
+            // the bottom bar. Its height follows the items and never reaches
+            // the window edge.
             if (root.profile-menu-open) : Rectangle {
-                x: parent.width - self.width - 16px;
-                y: 54px;
+                x: 16px;
+                y: parent.height - self.height - 16px - 34px - 8px;
                 width: 208px;
                 height: min(menu-content.preferred-height,
-                    max(parent.height - self.y - 16px, 0px));
+                    max(parent.height - 16px - 34px - 8px - 16px, 0px));
                 border-radius: 8px;
                 background: Palette.background;
                 border-width: 1px;
