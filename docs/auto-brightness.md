@@ -54,7 +54,7 @@ Times must be valid and not repeated; Lumenix sorts the list into time order and
 
 ## Smooth changes
 
-Lumenix moves each monitor about 1 % of its range every two seconds. A change is a smooth ramp rather than a jump, and the card sliders and remembered values follow along. If **Linked brightness** is on, auto brightness moves the linked master so the gaps between screens stay the same.
+Lumenix moves each monitor about 1 % of its range every two seconds. A change is a smooth ramp rather than a jump, and the sliders and remembered values follow along. If **Linked brightness** is on, auto brightness moves the linked master so the gaps between screens stay the same and the **All screens** slider follows along.
 
 Auto brightness settings are stored in `%APPDATA%\Lumenix\config.toml` and survive a restart. A pause is only kept for the current run.
 

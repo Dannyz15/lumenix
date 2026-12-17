@@ -1,6 +1,6 @@
 # Settings reference
 
-Open **Settings** with the gear button in the flyout header, or with **Settings…** in the tray menu. The Settings window has a sidebar with seven pages: **General**, **Hotkeys**, **Profiles**, **Monitors**, **Auto brightness**, **Features** and **About**. The Lumenix version is shown at the bottom of the sidebar.
+Open **Settings** with the gear button in the flyout bottom bar, or with **Settings…** in the tray menu. The Settings window has a sidebar with seven pages: **General**, **Hotkeys**, **Profiles**, **Monitors**, **Auto brightness**, **Features** and **About**. The Lumenix version is shown at the bottom of the sidebar.
 
 Every page uses the same rounded cards: rows have a label and short description on the left and their control on the right, with separators between rows. Helper text sits under its section title or inside a card.
 
@@ -88,7 +88,7 @@ Directly under **Tray scroll** are its two options:
 
 | Feature | Default | What it does |
 | --- | --- | --- |
-| **Linked brightness** | Off | Moves every screen together and keeps the gaps between them. Only usable with at least two screens and when every screen has hardware brightness control (DDC/CI, laptop or USB). Otherwise the switch is disabled with a note. Also adds a **Link screens** icon to the flyout header: purple when on, grey when off, and hidden when linked brightness isn't available. While linked is on, moving any screen's brightness slider moves every screen together. |
+| **Linked brightness** | Off | Moves every screen together and keeps the gaps between them. Only usable with at least two screens and when every screen has hardware brightness control (DDC/CI, laptop or USB). Otherwise the switch is disabled with a note. Also adds a **Link screens** icon to the flyout bottom bar: purple when on, grey when off, and hidden when linked brightness isn't available. While linked is on, an **All screens** card above the bottom bar shows a 0-100 slider that moves every screen together and keeps the gaps, and each screen card hides its own brightness slider. |
 | **Software dimming** | On | Dims screens that can't change brightness themselves, such as screens without DDC/CI or behind a blocking hub, with a **Software** brightness slider. It uses the display's gamma ramp first, then a dark overlay if Windows refuses the ramp, and never dims below 20 %. Turning it off restores dimmed screens and removes their software controls. |
 | **HDR SDR brightness** | On | While Windows HDR is on, shows an **SDR brightness** slider on external screens that support it. Built-in laptop panels never show it. If Windows refuses writes, the slider is replaced by a note and **Open Windows HDR settings** link. Turning it off hides the control and stops HDR reads. |
 

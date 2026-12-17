@@ -29,10 +29,10 @@ Left-click the tray icon to open the flyout. Lumenix runs as a single instance: 
 
 Left-click the tray icon to open the flyout above it. Left-click again, press **Esc**, or click anywhere else to hide it. Right-click the icon for **Open Lumenix**, **Profiles**, **Check for updates**, **Settings.**, **Start with Windows** and **Quit**. While an update is ready, an **Install update v...** item also appears in the menu.
 
-The flyout header has the profile menu, the Lumenix name and a **Settings** button. Below it is one card per screen:
+The flyout header shows only the centred Lumenix logo and name. Below it is one card per screen, and the bottom bar has the profile menu on the left with **Link screens** and **Settings** on the right:
 
 - **Monitor card:** the screen's name and a badge for how Lumenix controls it, such as **DDC**, **Laptop**, **USB**, **Software** or **Fake** (in `--fake` mode).
-- **Brightness slider:** drag it to change that screen's brightness. The card shows the value the monitor reports back.
+- **Brightness slider:** drag it to change that screen's brightness. The card shows the value the monitor reports back. While linked brightness is on, each screen card hides this slider and the **All screens** card above the bottom bar moves every screen together.
 - **SDR brightness:** when Windows HDR is on for an external screen, an **SDR brightness** slider appears under the normal brightness slider. If Windows makes the setting read-only, the card's **ⓘ** note says "SDR content brightness: change it in Windows HDR settings" and has an **Open Windows HDR settings** link.
 - **Colour:** click **Colour** to expand it. It has **Contrast**, **Presets** and **Red**, **Green** and **Blue** gain sliders when the monitor supports them. RGB gains apply in the **Custom** preset; moving a gain switches the monitor to **Custom** first if it offers that preset.
 - **Picture:** click **Picture** to expand it. Monitors that offer picture controls show a dropdown for list controls such as display mode and brand modes, and sliders for controls such as sharpness and gamma.
@@ -40,11 +40,11 @@ The flyout header has the profile menu, the Lumenix name and a **Settings** butt
 
 The controls on a card depend on what the monitor actually supports and on the switches in **Settings → Features**. For example, **Input & power** is off by default; when it is on, cards whose monitor reports an input or power mode also show an **Input** picker and a power button.
 
-With at least two screens, a **Link screens** link icon appears in the flyout header next to the **Settings** button when every screen uses hardware brightness control. Click it to turn linked brightness on or off; it is purple when on and grey when off. While it is on, moving any screen's brightness slider moves every screen together and keeps the gaps between them. The icon is hidden while any screen uses software dimming.
+With at least two screens, a **Link screens** link icon appears in the flyout bottom bar next to the **Settings** button when every screen uses hardware brightness control. Click it to turn linked brightness on or off; it is purple when on and grey when off. While it is on, an **All screens** card sits above the bottom bar with a 0-100 slider that moves every screen together and keeps the gaps between them, and each screen card hides its own brightness slider. The icon and card are hidden while any screen uses software dimming.
 
 ## Settings
 
-Open Settings with the **Settings** button in the flyout header or **Settings.** in the tray menu. It opens a normal Windows 11 window with a sidebar:
+Open Settings with the **Settings** button in the flyout bottom bar or **Settings.** in the tray menu. It opens a normal Windows 11 window with a sidebar:
 
 - **General:** **Theme** (Follow Windows, Light or Dark), **Accent colour** (Lumenix violet or Windows accent), **Start with Windows** and **Start hidden in the tray**.
 - **Hotkeys:** change the keys for brightness, profiles, input and power, turn them off or reset them, and switch **Use global hotkeys** on or off.

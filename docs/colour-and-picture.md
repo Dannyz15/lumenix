@@ -43,7 +43,7 @@ A control is only offered when the monitor lists it and **Auto-detect** confirms
 - **Sharpness** and **Gamma** sliders, when the monitor reports them.
 - Brand-specific picture controls from Lumenix's quirks database, such as **Blue light**. A named brand mode uses a dropdown; a continuous one uses a slider.
 
-List controls only accept values the monitor lists. Sliders are clamped to the monitor's maximum. Changing a picture control goes through the worker thread, like every other monitor change, and marks the profile header **Custom** when a profile is active.
+List controls only accept values the monitor lists. Sliders are clamped to the monitor's maximum. Changing a picture control goes through the worker thread, like every other monitor change, and marks the profile button **Custom** when a profile is active.
 
 **Settings → Monitors** lists each screen's picture controls read-only. Turn **Picture modes** off in **Settings → Features** to hide the **Picture** section on every card and the picture controls on the Monitors page.
 
@@ -53,6 +53,6 @@ Profiles save brightness only, unless you tick **Include colour settings** when 
 
 When the profile is applied, Lumenix writes brightness first, then the colour settings (preset before the RGB gains), then the picture controls. Values are only written to controls the monitor reports now, and the RGB gains are only written when the saved preset is Custom. A profile like this shows **Colour ✓** in **Settings → Profiles**; one saved without colour shows **Colour —**.
 
-After you apply a profile, changing a colour or picture control changes the profile header to **Custom** when that profile is active. Lumenix still remembers that profile as the starting point for the next-profile hotkey. See [Profiles](profiles.md).
+After you apply a profile, changing a colour or picture control changes the profile button to **Custom** when that profile is active. Lumenix still remembers that profile as the starting point for the next-profile hotkey. See [Profiles](profiles.md).
 
 <!-- screenshot: Picture section open on a monitor card with a display mode dropdown and a sharpness slider -->

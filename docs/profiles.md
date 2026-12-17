@@ -2,13 +2,13 @@
 
 A profile is a named set of screen values that you can switch back to. Lumenix saves brightness in every profile. You can optionally include colour and picture settings too. Profiles are stored in your settings file, so they survive restarts.
 
-<!-- screenshot: profile dropdown open in the flyout header with saved profiles and "Save current as…" -->
+<!-- screenshot: profile dropdown open in the flyout bottom bar with saved profiles and "Save current as…" -->
 
 ## Saving a profile
 
 You can save a profile from two places:
 
-- Click the profile button in the flyout header and choose **Save current as…**.
+- Click the profile button in the flyout bottom bar and choose **Save current as…**.
 - Open **Settings → Profiles** and click **Save current as…** in the **My profiles** card header.
 
 The save panel asks for a **Profile name** and has an **Include colour settings** checkbox. Leave the box unticked to save brightness only.
@@ -22,7 +22,7 @@ Values are recorded per monitor device, not by its position in the list. If a mo
 
 ## Switching profiles
 
-- **Flyout:** click the profile button in the header. The dropdown lists your profiles, with a check mark on the active one, and clicking a profile applies it. It also has **Save current as…**, **Rename…** and **Delete…** for the active profile.
+- **Flyout:** click the profile button in the bottom bar. The dropdown lists your profiles, with a check mark on the active one, and clicking a profile applies it. It also has **Save current as…**, **Rename…** and **Delete…** for the active profile.
 - **Tray menu:** right-click the Lumenix tray icon and open the **Profiles** submenu. It lists the same profiles with a check mark on the active one. When there are none it says **No profiles yet**.
 - **Hotkey:** the default **Next profile** hotkey is `Ctrl+Alt+P`. It applies the next profile in your list order, wrapping around at the end. If no profile is active, it applies the first one. With no saved profiles it does nothing. You can change the key in **Settings → Hotkeys**.
 

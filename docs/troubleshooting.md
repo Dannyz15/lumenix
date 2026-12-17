@@ -29,7 +29,7 @@ Software dimming makes the screen darker in software:
 - The screen never dims below 20 %, so it stays readable.
 - The original gamma ramp is put back when brightness returns to 100 %, when **Software dimming** is turned off, or when Lumenix exits. If Lumenix crashed while a ramp was dimmed, it restores the ramp on the next start.
 - Software controls are brightness only. Colour, picture, input and power controls stay hidden on that screen. Brightness hotkeys, profiles, idle dimming, auto brightness and restore after sleep still work.
-- The **Link screens** icon in the flyout header is hidden while any screen uses software dimming, because linked brightness needs hardware brightness control on every screen.
+- The **Link screens** icon in the flyout bottom bar is hidden while any screen uses software dimming, because linked brightness needs hardware brightness control on every screen.
 
 The badge is not a fault: it tells you Lumenix is using its fallback. If you turn **Software dimming** off in **Settings → Features**, Lumenix stops using software backends and restores any dimmed screen at once; screens without hardware brightness control then have no brightness slider.
 
