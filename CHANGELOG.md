@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tray scroll only over the tray icon:** scrolling the mouse wheel in Windows menus or other places no longer changes brightness. Lumenix now checks the pointer is over its tray icon on every scroll and stops listening as soon as it leaves.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
