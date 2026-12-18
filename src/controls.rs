@@ -235,7 +235,7 @@ pub fn apply(card: &mut Card, code: VcpCode, value: VcpValue) {
             if let Some(control) = card
                 .picture_controls
                 .iter_mut()
-                .find(|control| control.code == code)
+                .find(|control| control.covers(code))
             {
                 control.current = value.current;
             }
@@ -567,6 +567,23 @@ mod tests {
         // A code the card doesn't show can't add or change a control.
         apply(&mut card, vcp::GAMMA, value(2, 5));
         assert_eq!(card.picture_controls.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_updates_combined_black_level_from_any_channel() -> TestResult {
+        let mut state = msi_state()?;
+        state.picture_controls = vec![PictureControl {
+            code: vcp::RED_BLACK_LEVEL,
+            label: "Black level".into(),
+            kind: PictureKind::Range { min: 0, max: 100 },
+            current: 50,
+        }];
+        let mut card = card(&state);
+
+        apply(&mut card, vcp::GREEN_BLACK_LEVEL, value(70, 100));
+
+        assert_eq!(card.picture_controls[0].current, 70);
         Ok(())
     }
 

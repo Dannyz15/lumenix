@@ -6,7 +6,8 @@
 //!   including input-source and power-mode controls),
 //! - a laptop panel (brightness only, no capabilities),
 //! - a USB HID monitor (brightness only, USB badge and note),
-//! - a fake picture monitor with display mode, sharpness, gamma and a
+//! - a fake picture monitor with display mode, image mode, colour temperature,
+//!   saturation, hue, RGB black levels, sharpness, gamma, scaling and a
 //!   quirk-provided Blue light vendor code,
 //! - unsupported codes, slow replies, injected failures, lying controls,
 //!   presets that switch to Custom on gain writes, and values the monitor
@@ -26,9 +27,11 @@ pub const MSI_MP251_CAPS: &str = "(prot(monitor)type(LCD)model(CND)cmds(01 02 03
 /// Capabilities string of the simulated picture monitor used by `--fake`.
 ///
 /// Lists display mode `0xDC` (Standard/Default, Productivity, Movie, Games),
-/// sharpness `0x87` and gamma `0x72`. The `0xE3` Blue light vendor code comes
-/// from the matching `quirks/fake.toml` entry.
-pub const PICTURE_MONITOR_CAPS: &str = "type(LCD)model(PIC)vcp(10 12 DC(00 01 03 05) 87 72)";
+/// image mode `0xDB`, colour temperature `0x0C`, RGB black levels `0x6C`/`0x6E`/
+/// `0x70`, scaling `0x86`, saturation `0x8A`, hue `0x90`, sharpness `0x87`
+/// and gamma `0x72`. The `0xE3` Blue light vendor code and the image-mode
+/// names come from the matching `quirks/fake.toml` entry.
+pub const PICTURE_MONITOR_CAPS: &str = "type(LCD)model(PIC)vcp(10 12 0C 6C 6E 70 86(01 02 03 04 05) 8A 90 DB(01 02 03) DC(00 01 03 05) 87 72)";
 
 /// One simulated monitor.
 #[derive(Debug, Clone)]
@@ -130,8 +133,10 @@ impl FakeMonitor {
 
     /// A monitor with picture controls for trying the card in `--fake` mode.
     ///
-    /// Display mode is Movie, sharpness 60, gamma 2 and Blue light Low; the
-    /// Blue light vendor code comes from the matching built-in quirk.
+    /// Display mode is Movie, image mode Vivid, colour temperature 6500K,
+    /// saturation 60, hue 50, black level 50 on all three channels, scaling
+    /// No scaling, sharpness 60, gamma 2 and Blue light Low; the Blue light
+    /// vendor code comes from the matching built-in quirk.
     pub fn picture_monitor() -> Self {
         let mut values = HashMap::new();
         let mut set = |code: VcpCode, current: u16, max: u16| {
@@ -139,6 +144,14 @@ impl FakeMonitor {
         };
         set(vcp::BRIGHTNESS, 65, 100);
         set(vcp::CONTRAST, 75, 100);
+        set(vcp::COLOR_TEMPERATURE, 6500, 9300);
+        set(vcp::RED_BLACK_LEVEL, 50, 100);
+        set(vcp::GREEN_BLACK_LEVEL, 50, 100);
+        set(vcp::BLUE_BLACK_LEVEL, 50, 100);
+        set(vcp::SCALING, 0x01, 0x05);
+        set(vcp::SATURATION, 60, 100);
+        set(vcp::HUE, 50, 100);
+        set(vcp::IMAGE_MODE, 0x02, 0x03);
         set(vcp::DISPLAY_MODE, 0x03, 0x05);
         set(vcp::SHARPNESS, 60, 100);
         set(vcp::GAMMA, 2, 5);
@@ -413,11 +426,44 @@ mod tests {
         assert!(caps.supports(vcp::SHARPNESS));
         assert!(caps.supports(vcp::GAMMA));
         assert_eq!(
+            caps.allowed_values(vcp::SCALING),
+            Some(&[0x01u16, 0x02, 0x03, 0x04, 0x05][..])
+        );
+        assert_eq!(
+            caps.allowed_values(vcp::IMAGE_MODE),
+            Some(&[0x01u16, 0x02, 0x03][..])
+        );
+        for code in [
+            vcp::COLOR_TEMPERATURE,
+            vcp::RED_BLACK_LEVEL,
+            vcp::GREEN_BLACK_LEVEL,
+            vcp::BLUE_BLACK_LEVEL,
+            vcp::SATURATION,
+            vcp::HUE,
+        ] {
+            assert!(caps.supports(code), "picture monitor should list {code}");
+            assert!(picture.values.contains_key(&code));
+        }
+        assert_eq!(
+            picture.values.get(&vcp::COLOR_TEMPERATURE).copied(),
+            Some(VcpValue {
+                current: 6500,
+                max: 9300
+            })
+        );
+        assert_eq!(
             picture
                 .values
                 .get(&vcp::DISPLAY_MODE)
                 .map(|value| value.current),
             Some(0x03)
+        );
+        assert_eq!(
+            picture
+                .values
+                .get(&vcp::IMAGE_MODE)
+                .map(|value| value.current),
+            Some(0x02)
         );
         assert_eq!(
             picture

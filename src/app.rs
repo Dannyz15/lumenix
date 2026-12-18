@@ -4545,7 +4545,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         let Ok(code) = u8::try_from(code) else {
             return;
         };
-        let command = {
+        let commands = {
             let cards = state.borrow();
             let Some(card) = cards.data.get(index) else {
                 return;
@@ -4557,14 +4557,18 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
             else {
                 return;
             };
-            vendor::write_command(monitor, VcpCode(code), vcp_value(value))
+            vendor::write_commands(monitor, VcpCode(code), vcp_value(value))
         };
-        let Ok(command) = command else {
+        let Ok(commands) = commands else {
             return;
         };
-        if handle.send(command).is_ok()
-            && let Some(window) = weak.upgrade()
-        {
+        let mut sent = false;
+        for command in commands {
+            if handle.send(command).is_ok() {
+                sent = true;
+            }
+        }
+        if sent && let Some(window) = weak.upgrade() {
             mark_profile_custom(&window, &profile_settings);
         }
     });
@@ -5409,7 +5413,7 @@ impl Cards {
         if let Some(control) = state
             .picture_controls
             .iter_mut()
-            .find(|control| control.code == code)
+            .find(|control| control.covers(code))
         {
             control.current = value.current;
         }
@@ -5439,7 +5443,7 @@ impl Cards {
                         if let Some(control) = state
                             .picture_controls
                             .iter_mut()
-                            .find(|control| control.code == *code)
+                            .find(|control| control.covers(*code))
                         {
                             control.current = *value;
                         }
@@ -5502,7 +5506,7 @@ fn set_card_value(card: &mut Card, code: VcpCode, value: u16) {
             if let Some(control) = card
                 .picture_controls
                 .iter_mut()
-                .find(|control| control.code == code)
+                .find(|control| control.covers(code))
             {
                 control.current = value;
             }

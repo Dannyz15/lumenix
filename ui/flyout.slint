@@ -10,7 +10,8 @@ import { Theme } from "theme.slint";
 
 // One picture control on a monitor card: a named list or a continuous range.
 export struct PictureControlData {
-    // The VCP code as an integer (0xDC, 0x87, 0x72, 0xE0-0xFF).
+    // The VCP code as an integer (0xDC, 0xDB, 0x0C, 0x6C, 0x86, 0x87, 0x72,
+    // 0x8A, 0x90 or 0xE0-0xFF).
     code: int,
     label: string,
     is-list: bool,
@@ -406,7 +407,9 @@ component SliderRow inherits VerticalLayout {
             enabled: root.enabled;
             accessible-label-text: root.accessible-label-text;
             horizontal-stretch: 1;
-            changed(value) => { root.changed(round(value)); }
+            changed(value) => {
+                root.changed(round(round(value / root.step) * root.step));
+            }
         }
 
         Rectangle {
@@ -1459,6 +1462,9 @@ component PictureSection inherits VerticalLayout {
                 label: control.label;
                 value: control.current;
                 maximum: control.maximum;
+                // Colour temperature in Kelvin uses 100 K steps; raw scales
+                // (and every other slider) use single steps.
+                step: control.code == 12 && control.maximum >= 1000 ? 100 : 1;
                 tint: Theme.accent;
                 accessible-label-text: control.label + ", " + root.monitor;
                 changed(value) => { root.changed(control.code, value); }
