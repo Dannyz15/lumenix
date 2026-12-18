@@ -8,6 +8,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **More picture controls:** monitors that report them now show controls for image mode, colour temperature, saturation, hue, black level and scaling in the **Picture** section, alongside display mode, sharpness and gamma. They are saved in profiles with **Include colour settings**.
 
+### Fixed
+
+- **On-screen popup:** the brightness pill no longer flashes a light-blue window frame when it appears again after fading out.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
