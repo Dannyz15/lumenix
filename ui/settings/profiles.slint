@@ -477,6 +477,7 @@ component CardHeaderRow inherits Rectangle {
                 font-size: 13px;
                 font-weight: 600;
                 color: Palette.foreground;
+                wrap: word-wrap;
                 vertical-alignment: center;
                 accessible-role: text;
             }
@@ -490,7 +491,15 @@ component CardHeaderRow inherits Rectangle {
             }
         }
 
-        @children
+        // Keep the header control centred on a two-line title + description
+        // block, like the switches on Features.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            cross-axis-self-alignment: stretch;
+
+            @children
+        }
     }
 }
 
@@ -919,7 +928,7 @@ export component ProfilesPage inherits VerticalLayout {
     }
 
     vertical-stretch: 0;
-    spacing: 18px;
+    spacing: SettingsSpacing.page-gap;
 
     PageHeader {
         title: "Profiles";
@@ -947,10 +956,7 @@ export component ProfilesPage inherits VerticalLayout {
                 spacing: 0;
 
                 if (root.rows.length == 0) : VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 12px;
-                    padding-bottom: 12px;
+                    padding: SettingsSpacing.card-padding;
 
                     Text {
                         text: "No profiles yet. Set your screens the way you like, then click Save current as…";
@@ -989,8 +995,8 @@ export component ProfilesPage inherits VerticalLayout {
 
             // One panel replaces the list while it is open, so it is always in view.
             if (root.panel != 0) : VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                padding: SettingsSpacing.card-padding;
+                spacing: SettingsSpacing.md;
 
                 Text {
                     text: root.panel == 1
@@ -1003,7 +1009,7 @@ export component ProfilesPage inherits VerticalLayout {
                 }
 
                 if (root.panel != 3) : VerticalLayout {
-                    spacing: 6px;
+                    spacing: SettingsSpacing.sm;
 
                     Text {
                         text: "Profile name";
@@ -1159,9 +1165,9 @@ export component ProfilesPage inherits VerticalLayout {
             }
 
             if (!root.per-app-enabled) : VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-bottom: 10px;
+                padding-left: SettingsSpacing.row-padding-x;
+                padding-right: SettingsSpacing.row-padding-x;
+                padding-bottom: SettingsSpacing.row-padding-y;
 
                 Text {
                     text: "Turn this on to use these rules.";
@@ -1204,7 +1210,7 @@ export component ProfilesPage inherits VerticalLayout {
                 }
 
                 if (root.per-app-profiles.length == 0) : VerticalLayout {
-                    padding: 16px;
+                    padding: SettingsSpacing.card-padding;
 
                     Text {
                         text: "Save a profile first.";
@@ -1216,8 +1222,8 @@ export component ProfilesPage inherits VerticalLayout {
                 }
 
                 if (root.per-app-profiles.length > 0) : VerticalLayout {
-                    padding-bottom: 12px;
-                    spacing: 8px;
+                    padding-bottom: SettingsSpacing.md;
+                    spacing: SettingsSpacing.sm;
 
                     HorizontalLayout {
                         padding-left: SettingsSpacing.row-padding-x;
@@ -1367,8 +1373,8 @@ export component ProfilesPage inherits VerticalLayout {
                     }
 
                     if (root.per-app-error != "") : VerticalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
+                        padding-left: SettingsSpacing.row-padding-x;
+                        padding-right: SettingsSpacing.row-padding-x;
 
                         Text {
                             text: root.per-app-error;

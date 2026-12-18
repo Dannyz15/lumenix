@@ -43,7 +43,7 @@ This page shows what Lumenix knows about each screen, with each monitor in one c
 - **HDR** **On** or **Off**,
 - **Working controls** in plain words, such as "Brightness, contrast, colour preset, RGB gains, input, power",
 - **Picture controls** listed read-only when the monitor reports any,
-- **Monitor details** read-only from the monitor itself: **Type**, **Reported model**, **DDC/CI version** and **Reported controls** from its capabilities string, plus **Firmware version**, **Usage hours** and **Display technology** when the monitor answers those reads. Codes Lumenix doesn't know, including brand-specific codes `0xE0`–`0xFF`, are listed under **Other codes the monitor reports (not changed by Lumenix)** with their current values. A laptop panel shows **Laptop screen (WMI)** and a screen without DDC/CI shows **No DDC/CI answer**. These reads never change anything on the monitor,
+- **Monitor details** read-only from the monitor itself: **Type**, **Reported model**, **DDC/CI version** and **Reported controls** from its capabilities string, plus **Firmware version**, **Usage hours** and **Display technology** when the monitor answers those reads. Codes Lumenix doesn't know, including brand-specific codes `0xE0`–`0xFF`, are listed under **Other codes the monitor reports (not changed by Lumenix)** with their current values. A laptop panel shows a **Source** row with **Laptop screen (WMI)** and a screen without DDC/CI shows **Source: No DDC/CI answer**. These reads never change anything on the monitor,
 - **Quirk entry**, if a quirks entry matched it,
 - **Needs attention** with the reason when there is a problem.
 
@@ -130,7 +130,7 @@ The page starts with the Lumenix logo, the app name and version, followed by:
 - **What's new**: the built-in release notes for one version at a time. Choose a version from the dropdown (newest first; it starts on the version you are running). Its release date appears on the right and **View all releases on GitHub ↗** opens the releases page.
 - **Links**: **Website and GitHub**, **Releases**, **Report a problem** and **Licence**.
 - **Third-party licences**: notes on open-source software.
-- **Built with Slint**: the Slint attribution in its own small card at the very bottom of the page.
+- **Built with Slint**: the Slint attribution centred in a full-width card at the very bottom of the page.
 
 Updates are only downloaded and installed when you click **Install**, and every update is checked for a valid Lumenix signature before it is installed.
 

@@ -6,11 +6,12 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
-- **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
+- **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show a **Source** row with **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
 - **More picture controls:** monitors that report them now show controls for image mode, colour temperature, saturation, hue, black level and scaling in the **Picture** section, alongside display mode, sharpness and gamma. They are saved in profiles with **Include colour settings**.
 
 ### Improved
 
+- **Every Settings page lines up:** hotkey columns share one width, descriptions use the full row, choice buttons have equal widths, slider rows share columns and the **Built with Slint** box is centred in a full-width card.
 - **Settings → About:** **What's new** now shows one version at a time, chosen from a dropdown, with a link to all releases on GitHub.
 
 ### Fixed

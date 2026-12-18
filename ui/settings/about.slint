@@ -37,7 +37,6 @@ component ChangelogLineView inherits VerticalLayout {
         font-weight: 600;
         color: Theme.accent-text;
         wrap: word-wrap;
-        max-width: SettingsSpacing.text-max-width;
         accessible-role: text;
     }
 
@@ -46,7 +45,6 @@ component ChangelogLineView inherits VerticalLayout {
         font-size: 12px;
         color: Palette.foreground;
         wrap: word-wrap;
-        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 
@@ -55,7 +53,6 @@ component ChangelogLineView inherits VerticalLayout {
         font-size: 12px;
         color: Theme.secondary-text;
         wrap: word-wrap;
-        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 }
@@ -368,7 +365,6 @@ export component AboutPage inherits VerticalLayout {
                     font-size: 11px;
                     color: Theme.secondary-text;
                     wrap: word-wrap;
-                    max-width: SettingsSpacing.text-max-width;
                     accessible-role: none;
                 }
             }
@@ -563,22 +559,15 @@ export component AboutPage inherits VerticalLayout {
 
         SectionTitle { text: "Built with Slint"; }
 
-        HorizontalLayout {
-            alignment: start;
-            cross-axis-alignment: center;
+        SettingsCard {
+            VerticalLayout {
+                padding: SettingsSpacing.card-padding;
+                spacing: 0;
+                cross-axis-alignment: center;
 
-            SettingsCard {
-                width: 232px;
-
-                VerticalLayout {
-                    padding: SettingsSpacing.card-padding;
-                    spacing: 0;
-                    cross-axis-alignment: center;
-
-                    AboutSlint {
-                        width: 196px;
-                        height: 116px;
-                    }
+                AboutSlint {
+                    width: 196px;
+                    height: 116px;
                 }
             }
         }
