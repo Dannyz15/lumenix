@@ -25,7 +25,9 @@ export global SettingsSpacing {
     out property <length> row-padding-x: 16px;
     out property <length> row-padding-y: 10px;
     out property <length> control-width: 150px;
-    out property <length> text-max-width: 460px;
+    // Slider rows share these columns across Settings pages.
+    out property <length> slider-label-width: 104px;
+    out property <length> slider-value-width: 40px;
 }
 
 // The title and one-line description at the top of a page.
@@ -49,7 +51,6 @@ export component PageHeader inherits VerticalLayout {
         font-size: 13px;
         color: Theme.secondary-text;
         wrap: word-wrap;
-        max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
     }
 }
@@ -72,7 +73,6 @@ export component HelperText inherits Text {
     font-size: 11px;
     color: Theme.secondary-text;
     wrap: word-wrap;
-    max-width: SettingsSpacing.text-max-width;
     accessible-role: none;
 }
 
@@ -118,6 +118,7 @@ export component SettingsRow inherits Rectangle {
                 text: root.title;
                 font-size: 13px;
                 color: root.muted ? Theme.disabled-text : Palette.foreground;
+                wrap: word-wrap;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -129,7 +130,6 @@ export component SettingsRow inherits Rectangle {
                     ? Theme.error-text
                     : (root.muted ? Theme.disabled-text : Theme.secondary-text);
                 wrap: word-wrap;
-                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
 
@@ -138,7 +138,6 @@ export component SettingsRow inherits Rectangle {
                 font-size: 11px;
                 color: root.muted ? Theme.disabled-text : Theme.secondary-text;
                 wrap: word-wrap;
-                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
@@ -258,6 +257,7 @@ export component ToggleRow inherits Rectangle {
                 text: root.title;
                 font-size: 13px;
                 color: root.enabled ? Palette.foreground : Theme.disabled-text;
+                wrap: word-wrap;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -267,7 +267,6 @@ export component ToggleRow inherits Rectangle {
                 font-size: 11px;
                 color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
                 wrap: word-wrap;
-                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
@@ -648,6 +647,10 @@ export component ChoiceButton inherits Rectangle {
 
     height: 30px;
     min-width: 72px;
+    // Equal preferred widths plus stretch make every choice in a row the same
+    // width, whatever the text lengths.
+    preferred-width: 80px;
+    horizontal-stretch: 1;
     border-radius: 4px;
     background: root.selected
         ? Theme.accent
@@ -754,7 +757,6 @@ export component ChoiceRow inherits Rectangle {
                 font-size: 11px;
                 color: Theme.secondary-text;
                 wrap: word-wrap;
-                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }
@@ -805,6 +807,7 @@ export component LinkRow inherits Rectangle {
                 text: root.title;
                 font-size: 13px;
                 color: Theme.accent-text;
+                wrap: word-wrap;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -815,7 +818,6 @@ export component LinkRow inherits Rectangle {
                 color: Theme.secondary-text;
                 vertical-alignment: center;
                 wrap: word-wrap;
-                max-width: SettingsSpacing.text-max-width;
                 accessible-role: none;
             }
         }

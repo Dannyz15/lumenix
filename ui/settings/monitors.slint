@@ -353,17 +353,21 @@ export component MonitorsPage inherits VerticalLayout {
 
                     SettingsDivider { }
 
-                    if (row.details-status != "") : MonitorInfoRow {
-                        label: "Monitor details";
-                        value: row.details-status;
-                    }
+                    MonitorDetailsHeader { }
 
-                    if (row.details-status == "") : VerticalLayout {
+                    if (row.details-status != "") : VerticalLayout {
                         vertical-stretch: 0;
                         spacing: 0;
 
-                        MonitorDetailsHeader { }
+                        SettingsDivider { }
 
+                        MonitorInfoRow {
+                            label: "Source";
+                            value: row.details-status;
+                        }
+                    }
+
+                    if (row.details-status == "") : VerticalLayout {
                         if (row.details-type != "") : VerticalLayout {
                             vertical-stretch: 0;
                             spacing: 0;
@@ -547,7 +551,6 @@ export component MonitorsPage inherits VerticalLayout {
                             font-size: 11px;
                             color: Theme.secondary-text;
                             wrap: word-wrap;
-                            max-width: SettingsSpacing.text-max-width;
                             accessible-role: none;
                         }
 
@@ -581,7 +584,6 @@ export component MonitorsPage inherits VerticalLayout {
                                 ? Theme.error-text
                                 : Theme.secondary-text;
                             wrap: word-wrap;
-                            max-width: SettingsSpacing.text-max-width;
                             accessible-live-region: polite;
                         }
 
