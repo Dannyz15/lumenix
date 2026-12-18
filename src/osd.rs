@@ -15,6 +15,13 @@
 //! scale. The pill's physical rectangle is therefore applied again once the
 //! native window exists (see `PLACE_RETRY`), otherwise it would be too big and
 //! off-centre on a scaled screen.
+//!
+//! The native window is mapped once and never hidden again. winit rewrites a
+//! window's extended style on every hide/show and asks Windows to redraw the
+//! frame, which can flash a default light-blue frame before Slint paints the
+//! pill. Instead the pill stays mapped, fully transparent and click-through
+//! while hidden, and is only revealed after its content has been painted in
+//! its final rectangle.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -48,9 +55,16 @@ const TICK: Duration = Duration::from_millis(40);
 /// the physical size asked for as if it were logical and scales it again, so
 /// at 125 % the pill comes out 25 % too big, anchored at its left edge. The
 /// centre then sits right of the screen's centre. Placing the pill again once
-/// the HWND exists fixes the size and the centre; this only has to happen for
-/// the first show.
+/// the HWND exists fixes the size and the centre. The same timer waits for the
+/// first painted frame before a reveal.
 const PLACE_RETRY: Duration = Duration::from_millis(10);
+
+/// How long to wait for a frame when the renderer has no rendering notifier.
+///
+/// The default renderer tells us with `AfterRendering` as soon as a frame is
+/// done. The software renderer does not support that callback, so after a
+/// redraw request this short fallback lets a few frames pass before revealing.
+const PAINT_FALLBACK: Duration = Duration::from_millis(32);
 
 /// The pill's size in logical pixels. Keep in step with `ui/osd.slint`.
 pub const PILL_SIZE: Size = Size {
@@ -182,16 +196,22 @@ fn show_mode(shown: bool, fading: bool) -> ShowMode {
     }
 }
 
-/// Placement and visibility state of one pill.
+/// Placement, styling and visibility state of one pill.
 ///
 /// Kept apart from the Slint window so the show and placement rules can be
 /// tested without creating a native window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PillState {
-    /// Whether the native window is mapped.
-    visible: bool,
+    /// Whether the native window has been mapped and must never be hidden again.
+    mapped: bool,
+    /// Whether the OSD window style has been applied to this native window.
+    styled: bool,
     /// Whether the native window exists and has its final physical rect.
     placed: bool,
+    /// Whether Slint has rendered the content since this reveal was requested.
+    painted: bool,
+    /// Whether a change asked for this pill to be shown and it is waiting to reveal.
+    pending: bool,
     /// Whether the Slint `shown` property is true, so the pill draws and fades in.
     shown: bool,
     /// Whether the pill is currently fading out.
@@ -204,22 +224,82 @@ impl PillState {
         show_mode(self.shown, self.fading)
     }
 
-    /// Mark the native window mapped for a reveal.
-    fn map(&mut self) {
-        self.visible = true;
+    /// Mark a newly prepared window as mapped but not yet requested to show.
+    ///
+    /// The window stays fully transparent until a change calls
+    /// [`Self::begin_reveal`].
+    fn prepare(&mut self) {
+        self.mapped = true;
+        self.pending = false;
+        self.placed = false;
+        self.painted = false;
         self.shown = false;
         self.fading = false;
     }
 
-    /// Record whether the native window has its final rect. Returns whether
-    /// the pill should now be revealed with `set_shown(true)`.
-    fn on_placement(&mut self, placed: bool) -> bool {
+    /// Mark the native window mapped for a reveal.
+    fn map(&mut self) {
+        self.mapped = true;
+        self.placed = false;
+        self.painted = false;
+    }
+
+    /// Ask for the pill to be revealed once it is styled, placed and painted.
+    fn begin_reveal(&mut self) {
+        self.pending = true;
+        self.placed = false;
+        self.painted = false;
+        self.shown = false;
+        self.fading = false;
+    }
+
+    /// Whether the native window still needs its one-time OSD style.
+    fn needs_style(self) -> bool {
+        !self.styled
+    }
+
+    /// Record that the OSD style was applied to the native window.
+    fn mark_styled(&mut self) {
+        self.styled = true;
+    }
+
+    /// Record whether the native window has its final physical rect.
+    fn on_placement(&mut self, placed: bool) {
         self.placed = placed;
-        let reveal = self.visible && self.placed && !self.shown && !self.fading;
-        if reveal {
-            self.shown = true;
+        if !placed {
+            self.painted = false;
         }
-        reveal
+    }
+
+    /// Record that Slint rendered a frame after the reveal request and final
+    /// placement. A frame rendered before placement does not count.
+    fn on_painted(&mut self) {
+        if self.pending && self.placed {
+            self.painted = true;
+        }
+    }
+
+    /// Whether the pill may become visible now: mapped, styled, placed and
+    /// painted, with no fade in progress.
+    fn ready_to_reveal(self) -> bool {
+        self.pending
+            && self.mapped
+            && self.styled
+            && self.placed
+            && self.painted
+            && !self.shown
+            && !self.fading
+    }
+
+    /// Reveal the pill when it is ready. Returns whether `set_shown(true)`
+    /// should be called.
+    fn reveal_if_ready(&mut self) -> bool {
+        if !self.ready_to_reveal() {
+            return false;
+        }
+        self.pending = false;
+        self.shown = true;
+        true
     }
 
     /// Whether the fade timer has anything to do for this pill.
@@ -237,11 +317,14 @@ impl PillState {
         true
     }
 
-    /// Mark the native window hidden; the native window is kept for reuse.
+    /// Mark the pill hidden. The native window stays mapped and styled, so
+    /// the next show never changes its frame style or hides the window.
     fn hide(&mut self) {
-        self.visible = false;
+        self.pending = false;
         self.shown = false;
         self.fading = false;
+        self.placed = false;
+        self.painted = false;
     }
 }
 
@@ -251,8 +334,14 @@ struct Entry {
     window: OsdWindow,
     /// The physical rectangle the pill should occupy.
     rect: Rect,
-    /// Placement and visibility of this pill.
+    /// Placement, styling and visibility of this pill.
     pill: PillState,
+    /// Set by the rendering notifier after every rendered frame.
+    frame_rendered: Rc<Cell<bool>>,
+    /// Whether this window has a rendering notifier installed.
+    has_notifier: bool,
+    /// Fallback time at which a painted frame may be assumed without a notifier.
+    paint_deadline: Instant,
     /// When the visible time ends and the fade starts.
     deadline: Instant,
 }
@@ -340,7 +429,7 @@ impl Osd {
 
         let now = Instant::now();
         let mut state = self.state.borrow_mut();
-        let mut needs_place = false;
+        let mut needs_settle = false;
         let mut displays: Option<Vec<platform::Display>> = None;
 
         for (id, level) in changes {
@@ -368,11 +457,15 @@ impl Osd {
                 None => {
                     let window = OsdWindow::new()?;
                     prepare_window(&window, self.theme.get());
+                    let (frame_rendered, has_notifier) = watch_frames(&window);
                     let entry = Entry {
                         id: id.clone(),
                         window,
                         rect,
                         pill: PillState::default(),
+                        frame_rendered,
+                        has_notifier,
+                        paint_deadline: now,
                         deadline: now,
                     };
                     state.windows.push(entry);
@@ -386,31 +479,42 @@ impl Osd {
             entry.rect = rect;
             set_window_rect(&entry.window, rect);
 
-            // Put the no-activate bits on the hidden native window before it is
-            // shown; winit may have rewritten the extended style on its hide.
-            window_style::apply_osd(entry.window.window());
-            let foreground = window_style::foreground_window();
-            if !entry.pill.visible {
-                entry.window.show()?;
+            // Map a brand-new native window while its content is still fully
+            // transparent. Keep it mapped from now on: winit rewrites the
+            // extended style and redraws the frame on every hide/show.
+            if !entry.pill.mapped {
+                let foreground = window_style::foreground_window();
+                if let Err(error) = entry.window.show() {
+                    window_style::restore_foreground(foreground);
+                    return Err(error);
+                }
+                entry.pill.map();
+                window_style::restore_foreground(foreground);
             }
-            entry.pill.map();
-            // Set the physical rectangle again now that the window exists, so a
+
+            entry.pill.begin_reveal();
+            entry.frame_rendered.set(false);
+            // Hide the pill content until a frame with the new value has been
+            // rendered in its final rect, even if an older fade is still running.
+            entry.window.set_content_visible(false);
+
+            // Style once, before the content ever becomes visible. Set the
+            // physical rectangle again now that the window exists, so a
             // different DPI scale on another screen cannot resize or move the
             // pill. Slint may only create the window on a later event-loop
-            // pass; the placer below finishes the job when it does. Keep the
-            // pill transparent until then so no small window flashes first.
-            let placed = place(&entry.window, rect);
-            let revealed = entry.pill.on_placement(placed);
-            needs_place |= !placed;
-            window_style::restore_foreground(foreground);
-            if revealed {
-                entry.window.set_shown(true);
-                entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
+            // pass; the settle timer finishes the job when it does.
+            style_once(&entry.window, &mut entry.pill);
+            if place(&entry.window, rect) {
+                entry.pill.on_placement(true);
+                entry.frame_rendered.set(false);
+                entry.window.window().request_redraw();
+                entry.paint_deadline = now + PAINT_FALLBACK;
             }
+            needs_settle = true;
         }
 
         drop(state);
-        if needs_place {
+        if needs_settle {
             self.start_place_timer();
         }
         self.start_timer();
@@ -421,20 +525,14 @@ impl Osd {
     pub fn hide_all(&self) {
         let mut state = self.state.borrow_mut();
         for entry in &mut state.windows {
+            entry.window.set_content_visible(false);
             entry.window.set_shown(false);
-            if entry.pill.visible {
-                if let Err(error) = entry.window.hide() {
-                    eprintln!("lumenix: cannot hide the on-screen popup: {error}");
-                }
-                // winit rewrites the extended style on a hide; put the
-                // no-activate and click-through bits back.
-                window_style::apply_osd(entry.window.window());
-            }
+            entry.frame_rendered.set(false);
             entry.pill.hide();
         }
     }
 
-    /// Create hidden windows for every monitor already listed.
+    /// Create transparent windows for every monitor already listed.
     fn prepare_known_monitors(&self) {
         let displays = platform::displays();
         let pending = {
@@ -447,6 +545,7 @@ impl Osd {
                 .collect::<Vec<_>>()
         };
 
+        let mut needs_settle = false;
         for (id, name) in pending {
             let Ok(window) = OsdWindow::new() else {
                 continue;
@@ -458,30 +557,43 @@ impl Osd {
             window.set_monitor_name(name.into());
             window.set_brightness(0);
 
-            // Create the native window and its style now, while no one is
-            // waiting for the popup, then hide it again before it draws.
+            // Map the window now, while no one is waiting for the popup, and
+            // keep it mapped but fully transparent. Slint's `shown` and
+            // `content-visible` both default to false.
+            let (frame_rendered, has_notifier) = watch_frames(&window);
             let foreground = window_style::foreground_window();
             if let Err(error) = window.show() {
+                window_style::restore_foreground(foreground);
                 eprintln!("lumenix: cannot prepare the on-screen popup: {error}");
                 continue;
             }
-            window_style::apply_osd(window.window());
             window_style::restore_foreground(foreground);
-            // The window now exists; fix its physical size for this monitor's
-            // DPI before it is hidden again.
-            set_window_rect(&window, rect);
-            if let Err(error) = window.hide() {
-                eprintln!("lumenix: cannot hide the on-screen popup: {error}");
+
+            let now = Instant::now();
+            let mut pill = PillState::default();
+            pill.prepare();
+            // The window may exist already; otherwise the settle timer styles
+            // and places it once Slint creates the native window.
+            style_once(&window, &mut pill);
+            if place(&window, rect) {
+                pill.on_placement(true);
+            } else {
+                needs_settle = true;
             }
-            window_style::apply_osd(window.window());
 
             self.state.borrow_mut().windows.push(Entry {
                 id,
                 window,
                 rect,
-                pill: PillState::default(),
-                deadline: Instant::now(),
+                pill,
+                frame_rendered,
+                has_notifier,
+                paint_deadline: now,
+                deadline: now,
             });
+        }
+        if needs_settle {
+            self.start_place_timer();
         }
     }
 
@@ -490,7 +602,9 @@ impl Osd {
         start_fade_timer(Rc::downgrade(&self.state), Rc::clone(&self.timer));
     }
 
-    /// Keep placing pills until Slint has created their native windows.
+    /// Keep placing pills until Slint has created their native windows, and
+    /// reveal pending pills only after a frame has been painted in their final
+    /// rectangle.
     fn start_place_timer(&self) {
         let state = Rc::downgrade(&self.state);
         let timer = Rc::clone(&self.placer);
@@ -502,24 +616,55 @@ impl Osd {
                     return;
                 };
                 let now = Instant::now();
-                let mut pending = false;
+                let mut keep_running = false;
                 let mut revealed = false;
                 {
                     let mut state = state.borrow_mut();
                     for entry in &mut state.windows {
-                        if entry.pill.placed || !entry.pill.visible {
-                            continue;
+                        if entry.pill.mapped && !entry.pill.placed {
+                            let was_pending = entry.pill.pending;
+                            style_once(&entry.window, &mut entry.pill);
+                            if place(&entry.window, entry.rect) {
+                                entry.pill.on_placement(true);
+                                if was_pending {
+                                    entry.frame_rendered.set(false);
+                                    entry.window.window().request_redraw();
+                                    entry.paint_deadline = now + PAINT_FALLBACK;
+                                }
+                            } else {
+                                keep_running = true;
+                            }
                         }
-                        let placed = place(&entry.window, entry.rect);
-                        if entry.pill.on_placement(placed) {
-                            entry.window.set_shown(true);
-                            entry.deadline = now + Duration::from_millis(VISIBLE_MILLIS);
-                            revealed = true;
+
+                        if entry.pill.pending {
+                            if entry.pill.placed {
+                                let painted = if entry.has_notifier {
+                                    entry.frame_rendered.get()
+                                } else {
+                                    now >= entry.paint_deadline
+                                };
+                                if painted {
+                                    entry.pill.on_painted();
+                                    if entry.pill.reveal_if_ready() {
+                                        entry.frame_rendered.set(false);
+                                        entry.window.set_content_visible(true);
+                                        entry.window.set_shown(true);
+                                        entry.deadline =
+                                            now + Duration::from_millis(VISIBLE_MILLIS);
+                                        revealed = true;
+                                    }
+                                }
+                            }
+                            if entry.pill.pending {
+                                keep_running = true;
+                            }
                         }
-                        pending |= !placed;
+                        if entry.pill.mapped && !entry.pill.placed {
+                            keep_running = true;
+                        }
                     }
                 }
-                if !pending {
+                if !keep_running {
                     timer.stop();
                 }
                 if revealed {
@@ -560,12 +705,11 @@ fn tick(state: &mut State) -> bool {
             entry.window.set_shown(false);
         }
         if now.saturating_duration_since(entry.deadline) >= FADE {
-            if let Err(error) = entry.window.hide() {
-                eprintln!("lumenix: cannot hide the on-screen popup: {error}");
-            }
-            // winit rewrites the extended style on a hide; put the
-            // no-activate and click-through bits back before the next show.
-            window_style::apply_osd(entry.window.window());
+            // Keep the native window mapped and styled: hiding it would make
+            // winit rewrite the extended style and redraw the frame on the
+            // next show. Clearing the content makes the window transparent and
+            // click-through until the next reveal.
+            entry.window.set_content_visible(false);
             entry.pill.hide();
         } else {
             active = true;
@@ -605,6 +749,32 @@ fn set_window_rect(window: &OsdWindow, rect: Rect) {
         )));
 }
 
+/// Apply the OSD window style once, as soon as the native window exists.
+fn style_once(window: &OsdWindow, pill: &mut PillState) {
+    if !pill.needs_style() || !window_style::has_native_window(window.window()) {
+        return;
+    }
+    window_style::apply_osd(window.window());
+    pill.mark_styled();
+}
+
+/// Watch rendered frames of a pill so a reveal can wait for its first painted
+/// frame. Returns the signal set after each frame and whether the renderer
+/// supports a rendering notifier at all.
+fn watch_frames(window: &OsdWindow) -> (Rc<Cell<bool>>, bool) {
+    let frame_rendered = Rc::new(Cell::new(false));
+    let signal = Rc::clone(&frame_rendered);
+    let has_notifier = window
+        .window()
+        .set_rendering_notifier(move |state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) {
+                signal.set(true);
+            }
+        })
+        .is_ok();
+    (frame_rendered, has_notifier)
+}
+
 /// Move a pill to its physical rectangle now that its native window exists.
 ///
 /// Returns whether the window existed. Slint shows a window on a later
@@ -615,9 +785,6 @@ fn place(window: &OsdWindow, rect: Rect) -> bool {
         return false;
     }
     set_window_rect(window, rect);
-    // winit rewrites the extended style around a show; put the popup's own
-    // style and topmost position back while the handle is known to exist.
-    window_style::apply_osd(window.window());
     true
 }
 
@@ -1047,29 +1214,115 @@ mod tests {
     }
 
     #[test]
-    fn a_first_show_stays_hidden_until_the_pill_is_placed() {
+    fn a_first_show_stays_hidden_until_the_pill_is_placed_and_painted() {
         let mut pill = PillState::default();
         pill.map();
+        pill.mark_styled();
+        pill.begin_reveal();
 
-        assert!(!pill.on_placement(false));
-        assert!(pill.visible);
+        assert!(pill.mapped);
+        assert!(pill.pending);
         assert!(!pill.placed);
         assert!(!pill.shown);
         assert_eq!(pill.show_mode(), ShowMode::Reveal);
 
-        assert!(pill.on_placement(true));
+        pill.on_painted();
+        assert!(!pill.reveal_if_ready());
+
+        pill.on_placement(false);
+        pill.on_painted();
+        assert!(!pill.placed);
+        assert!(!pill.painted);
+        assert!(!pill.reveal_if_ready());
+
+        pill.on_placement(true);
         assert!(pill.placed);
+        assert!(!pill.painted);
+        assert!(!pill.reveal_if_ready());
+        assert!(!pill.shown);
+
+        pill.on_painted();
+        assert!(pill.painted);
+        assert!(pill.reveal_if_ready());
         assert!(pill.shown);
         assert_eq!(pill.show_mode(), ShowMode::Update);
+    }
+
+    #[test]
+    fn a_pill_hidden_and_shown_again_waits_for_placement_and_paint() {
+        let mut pill = PillState::default();
+        pill.prepare();
+        assert!(pill.mapped);
+        assert!(!pill.pending);
+        assert!(!pill.shown);
+        assert!(!pill.is_active());
+
+        pill.mark_styled();
+        pill.begin_reveal();
+        pill.on_placement(true);
+        pill.on_painted();
+        assert!(pill.reveal_if_ready());
+        assert!(pill.shown);
+
+        assert!(pill.begin_fade());
+        assert!(!pill.shown);
+        assert!(pill.fading);
+        assert!(pill.is_active());
+        pill.hide();
+        assert!(pill.mapped);
+        assert!(!pill.pending);
+        assert!(!pill.placed);
+        assert!(!pill.painted);
+        assert!(!pill.shown);
+        assert!(!pill.fading);
+        assert!(!pill.is_active());
+        assert_eq!(pill.show_mode(), ShowMode::Reveal);
+
+        pill.begin_reveal();
+        assert!(!pill.shown);
+        assert!(!pill.reveal_if_ready());
+
+        pill.on_placement(true);
+        assert!(!pill.reveal_if_ready());
+
+        pill.on_painted();
+        assert!(pill.reveal_if_ready());
+        assert!(pill.shown);
+        assert_eq!(pill.show_mode(), ShowMode::Update);
+    }
+
+    #[test]
+    fn styles_are_applied_once_per_native_window() {
+        let mut pill = PillState::default();
+        pill.prepare();
+        assert!(pill.needs_style());
+        pill.mark_styled();
+        assert!(!pill.needs_style());
+
+        pill.begin_reveal();
+        pill.on_placement(true);
+        pill.on_painted();
+        assert!(pill.reveal_if_ready());
+        assert!(pill.begin_fade());
+        pill.hide();
+        assert!(pill.mapped);
+        assert!(!pill.needs_style());
+
+        pill.begin_reveal();
+        assert!(!pill.needs_style());
     }
 
     #[test]
     fn a_pending_pill_is_not_faded_before_it_is_shown() {
         let mut pill = PillState::default();
         pill.map();
+        pill.mark_styled();
+        pill.begin_reveal();
         assert!(!pill.is_active());
 
-        assert!(pill.on_placement(true));
+        pill.on_placement(true);
+        pill.on_painted();
+        assert!(pill.reveal_if_ready());
         assert!(pill.is_active());
         assert!(pill.begin_fade());
         assert!(!pill.shown);
@@ -1077,7 +1330,7 @@ mod tests {
         assert!(pill.is_active());
 
         pill.hide();
-        assert!(!pill.visible);
+        assert!(pill.mapped);
         assert!(!pill.is_active());
     }
 

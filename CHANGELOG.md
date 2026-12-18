@@ -8,6 +8,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
 
+### Fixed
+
+- **On-screen popup:** the brightness pill no longer flashes a light-blue window frame when it appears again after fading out.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
