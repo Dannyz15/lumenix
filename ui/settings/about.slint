@@ -141,7 +141,9 @@ component VersionDropdown inherits Rectangle {
     in property <int> current-index: -1;
     callback chosen(index: int);
 
-    width: 240px;
+    // Fits the longest dropdown label ("1.0.0 — 2026-12-16") with the
+    // standard dropdown padding and chevron, without stretching across the row.
+    width: 180px;
     height: 30px;
     horizontal-stretch: 0;
     border-radius: 4px;
