@@ -4,6 +4,9 @@
 // profile changes brightness. The native window is borderless, click-through
 // and never takes focus; this file only draws the pill. The size must stay in
 // step with `PILL_SIZE` in `src/osd.rs`, which positions the window.
+//
+// The native window stays mapped while hidden and is fully transparent when
+// `content-visible` is false, so winit never has to hide and show it again.
 
 import { Palette } from "std-widgets.slint";
 
@@ -26,79 +29,89 @@ export component Osd inherits Window {
     // pill has been visible for about 1.5 s.
     in property <bool> shown: false;
 
+    // Rust keeps this false while the pill waits to be placed and painted
+    // after a show, so the window stays fully transparent until then.
+    in property <bool> content-visible: false;
+
     Rectangle {
         width: 100%;
         height: 100%;
-        border-radius: 14px;
-        // Opaque, like the flyout's surface: the window itself is transparent
-        // so the rounded corners show the desktop, but nothing may show
-        // through the pill.
-        background: Palette.background;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
-        opacity: root.shown ? 1 : 0;
-        animate opacity {
-            duration: 160ms;
-            easing: ease-out;
-        }
+        opacity: root.content-visible ? 1 : 0;
 
-        HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 12px;
-
-            Text {
-                text: "☀";
-                font-size: 22px;
-                color: Theme.accent;
-                vertical-alignment: center;
-                accessible-role: none;
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 14px;
+            // Opaque, like the flyout's surface: the window itself is transparent
+            // so the rounded corners show the desktop, but nothing may show
+            // through the pill.
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Theme.card-stroke;
+            opacity: root.shown ? 1 : 0;
+            animate opacity {
+                duration: 160ms;
+                easing: ease-out;
             }
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 7px;
-                alignment: center;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 12px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Text {
-                        text: root.monitor-name;
-                        color: Palette.foreground;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-
-                    Text {
-                        text: "\{root.brightness}%";
-                        color: Palette.foreground;
-                        font-weight: 600;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
+                Text {
+                    text: "☀";
+                    font-size: 22px;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                    accessible-role: none;
                 }
 
-                track := Rectangle {
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.rail;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+                    alignment: center;
 
-                    // The fill grows from the track's left edge. A Rectangle
-                    // centres its children unless `x` is set, which used to
-                    // draw a short fill in the middle of the track.
-                    Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: track.width * root.brightness / 100;
-                        height: track.height;
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: root.monitor-name;
+                            color: Palette.foreground;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: "\{root.brightness}%";
+                            color: Palette.foreground;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+
+                    track := Rectangle {
+                        height: 6px;
                         border-radius: 3px;
-                        background: Theme.accent;
+                        background: Theme.rail;
+
+                        // The fill grows from the track's left edge. A Rectangle
+                        // centres its children unless `x` is set, which used to
+                        // draw a short fill in the middle of the track.
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: track.width * root.brightness / 100;
+                            height: track.height;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
                     }
                 }
             }

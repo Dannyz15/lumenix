@@ -151,8 +151,9 @@ pub fn apply_settings(_window: &Window, _dark: bool) -> Option<isize> {
 
 /// Style the on-screen popup: always on top, click-through and never focused.
 ///
-/// Call this after every show and hide, because winit rewrites the extended
-/// style when it changes a window's visibility.
+/// Call this once per native window, when its handle first exists and before
+/// the popup content is revealed. Calling it again while the pill is mapped
+/// would make Windows redraw the frame and can flash a default window frame.
 #[cfg(windows)]
 pub fn apply_osd(window: &Window) -> Option<isize> {
     platform::apply_osd(window)
@@ -299,7 +300,7 @@ mod platform {
         Some(native)
     }
 
-    /// Style the on-screen popup and raise it above other windows.
+    /// Style the on-screen popup once and raise it above other windows.
     pub fn apply_osd(window: &Window) -> Option<isize> {
         let (hwnd, native) = native_hwnd(window)?;
         style_osd(hwnd);
