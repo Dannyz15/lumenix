@@ -34,6 +34,18 @@ cargo test
 - **Monitor safety:** never send factory reset (`0x04`) automatically. Clamp every DDC write to the allowed range. Probing may only write back the value it just read.
 - Keep `unsafe` to small, documented blocks around Win32 calls.
 
+## UI layout rules (every window: flyout, Settings, popup, dialogs)
+
+- **Vertically centre** every row: icons, labels, controls and values share one centre line.
+- **Line up columns:** on one card or page, labels start at the same x, controls start at the same x, and values end at the card's right padding.
+- **No empty gaps inside a row:**
+  - size controls to their content (a dropdown is as wide as its longest option plus the arrow, not the full row)
+  - give the row's spare space to a flexible spacer before a right-aligned value, date or link
+- **Headers are centred** (the flyout logo and name). Section titles and card content are left-aligned to the same edge.
+- **Same spacing everywhere:** use the shared card/row components and spacing in `ui/settings/components.slint` and `ui/theme.slint`; don't invent new paddings.
+- A window must fit its screen's work area. Long content scrolls inside a fixed header and footer.
+- Check your UI change at 100% and 125% scaling, and with long names, before opening the PR.
+
 ## Forbidden
 
 - Editing anything in `.github/` (workflows, CODEOWNERS, templates), `deny.toml` or `AGENTS.md`. Ask in the PR instead.
