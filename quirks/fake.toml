@@ -7,3 +7,9 @@ display_name = "Fake Picture Monitor"
 [quirks.vendor_codes."0xE3"]
 label = "Blue light"
 values = { 0 = "Off", 1 = "Low", 2 = "High" }
+
+# Image mode names for the fake monitor; scaling uses the MCCS names.
+[quirks.value_maps."0xDB"]
+"0x01" = "sRGB"
+"0x02" = "Vivid"
+"0x03" = "Cinema"

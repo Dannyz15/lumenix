@@ -90,6 +90,7 @@ pub mod vcp {
     use super::VcpCode;
 
     pub const FACTORY_RESET: VcpCode = VcpCode(0x04);
+    pub const COLOR_TEMPERATURE: VcpCode = VcpCode(0x0C);
     pub const BRIGHTNESS: VcpCode = VcpCode(0x10);
     pub const CONTRAST: VcpCode = VcpCode(0x12);
     pub const COLOR_PRESET: VcpCode = VcpCode(0x14);
@@ -97,9 +98,16 @@ pub mod vcp {
     pub const GREEN_GAIN: VcpCode = VcpCode(0x18);
     pub const BLUE_GAIN: VcpCode = VcpCode(0x1A);
     pub const INPUT_SOURCE: VcpCode = VcpCode(0x60);
+    pub const RED_BLACK_LEVEL: VcpCode = VcpCode(0x6C);
+    pub const GREEN_BLACK_LEVEL: VcpCode = VcpCode(0x6E);
+    pub const BLUE_BLACK_LEVEL: VcpCode = VcpCode(0x70);
     pub const GAMMA: VcpCode = VcpCode(0x72);
+    pub const SCALING: VcpCode = VcpCode(0x86);
     pub const SHARPNESS: VcpCode = VcpCode(0x87);
+    pub const SATURATION: VcpCode = VcpCode(0x8A);
+    pub const HUE: VcpCode = VcpCode(0x90);
     pub const POWER_MODE: VcpCode = VcpCode(0xD6);
+    pub const IMAGE_MODE: VcpCode = VcpCode(0xDB);
     pub const DISPLAY_MODE: VcpCode = VcpCode(0xDC);
 
     /// Colour preset value meaning "User" mode (shown as "Custom"), where RGB
