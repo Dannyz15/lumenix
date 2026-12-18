@@ -186,7 +186,11 @@ component HotkeyRow inherits SettingsRow {
         }
     }
 
+    // Keep the trailing controls at a fixed width and let the label column
+    // take the rest of the row, wrapping inside it. That way every key box,
+    // Clear and Reset starts at the same x, and Reset ends at the card padding.
     HorizontalLayout {
+        horizontal-stretch: 0;
         spacing: SettingsSpacing.sm;
         alignment: center;
         cross-axis-alignment: center;

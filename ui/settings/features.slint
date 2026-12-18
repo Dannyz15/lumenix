@@ -48,17 +48,17 @@ component FeatureRow inherits SettingsRow {
         horizontal-stretch: 0;
 
         HorizontalLayout {
-            width: 152px;
             spacing: SettingsSpacing.sm;
             cross-axis-alignment: center;
 
-            // A fixed tag column keeps every switch on the same right edge.
-            HorizontalLayout {
+            // Reserve the tag column only for coming-soon rows, so available
+            // rows let the description stretch right up to the switch column.
+            if (!root.available) : HorizontalLayout {
                 width: 104px;
                 alignment: end;
                 cross-axis-alignment: center;
 
-                if (!root.available) : Rectangle {
+                Rectangle {
                     height: 20px;
                     border-radius: 10px;
                     background: Theme.card;
