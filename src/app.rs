@@ -9,7 +9,7 @@
 //! it; "Quit" in the tray menu is the way out.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ use crate::idle::{self, IdleAction, IdleDimming, IdleInput};
 use crate::input_power::{self, ConfirmKind, WakeOnInput};
 use crate::location::{self, Coordinates, LocationError};
 use crate::monitor_report::{self, HubReportData, ReportData, UsbHubDevice};
+use crate::monitors::details::MonitorDetails;
 use crate::monitors::vendor::{self, PictureControl, PictureKind};
 use crate::monitors::{BackendKind, Error as MonitorError, MonitorId, VcpCode, VcpValue, vcp};
 use crate::monitors_page;
@@ -251,6 +252,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         &updates.borrow(),
         &settings_state,
         &cards,
+        &worker,
     );
     sync_profiles(&window, &settings, &tray);
     sync_auto_points(&settings_window, &settings.borrow().config.auto.points);
@@ -364,6 +366,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 &updates.borrow(),
                 &settings_state,
                 &cards,
+                &worker,
             );
             sync_auto_window(Some(&settings_window), &settings, &auto.borrow());
             sync_linked(&window, &settings, &cards.borrow());
@@ -972,6 +975,7 @@ fn sync_settings_window(
     updates: &UpdateCheck,
     state: &SettingsState,
     cards: &RefCell<Cards>,
+    worker: &WorkerHandle,
 ) {
     let config = &settings.config;
     let dark = window.get_dark();
@@ -1022,7 +1026,7 @@ fn sync_settings_window(
     );
 
     sync_feature_switches(window, settings, state, cards);
-    sync_monitors_page(window, cards, state);
+    sync_monitors_page(window, cards, state, worker);
 
     // A capture unregisters the keys. If the page or the window went away, or
     // another app took the foreground, put them back rather than leaving them
@@ -1039,14 +1043,39 @@ fn sync_settings_window(
 }
 
 /// Build and send the Monitors page rows and report preview.
-fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &SettingsState) {
+fn sync_monitors_page(
+    window: &SettingsWindow,
+    cards: &RefCell<Cards>,
+    state: &SettingsState,
+    worker: &WorkerHandle,
+) {
     if !state.visible.get() || window.get_page() != 3 {
+        // Ask again the next time the page opens.
+        cards.borrow_mut().details_requested.clear();
         return;
     }
 
+    // Read the monitor details once when the page opens and again after each
+    // refresh, always on the worker thread.
+    let pending = {
+        let mut cards = cards.borrow_mut();
+        let ids: Vec<MonitorId> = cards
+            .states
+            .iter()
+            .map(|state| state.info.id.clone())
+            .collect();
+        ids.into_iter()
+            .filter(|id| cards.details_requested.insert(id.clone()))
+            .collect::<Vec<_>>()
+    };
+    for id in pending {
+        let _ = worker.send(Command::MonitorDetails { id });
+    }
+
     let cards = cards.borrow();
-    let page = monitors_page::build_page_with_picture(
+    let page = monitors_page::build_page_with_details(
         &cards.states,
+        &cards.monitor_details,
         env!("CARGO_PKG_VERSION"),
         &monitor_report::windows_version(),
         cards.picture_enabled,
@@ -1069,6 +1098,27 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
                     .map(|line| SharedString::from(line.as_str()))
                     .collect::<Vec<_>>(),
             ))),
+            details_visible: row.details.has_rows(),
+            details_status: row.details.status.as_deref().unwrap_or("").into(),
+            details_type: row.details.monitor_type.as_deref().unwrap_or("").into(),
+            details_model: row.details.model.as_deref().unwrap_or("").into(),
+            details_ddc_version: row.details.ddc_ci_version.as_deref().unwrap_or("").into(),
+            details_firmware: row.details.firmware_version.as_deref().unwrap_or("").into(),
+            details_usage_hours: row.details.usage_hours.as_deref().unwrap_or("").into(),
+            details_display_technology: row
+                .details
+                .display_technology
+                .as_deref()
+                .unwrap_or("")
+                .into(),
+            details_controls: row.details.reported_controls.as_str().into(),
+            details_other_codes: ModelRc::from(Rc::new(VecModel::from(
+                row.details
+                    .other_codes
+                    .iter()
+                    .map(|line| SharedString::from(line.as_str()))
+                    .collect::<Vec<_>>(),
+            ))),
         })
         .collect::<Vec<_>>();
     let signature = rows
@@ -1080,17 +1130,32 @@ fn sync_monitors_page(window: &SettingsWindow, cards: &RefCell<Cards>, state: &S
                 .map(|line| line.to_string())
                 .collect::<Vec<_>>()
                 .join("\u{1c}");
-            format!(
-                "{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}\u{1d}{}",
-                row.name,
-                row.connection,
-                row.backend,
-                row.hdr,
-                row.controls,
-                row.quirk,
-                row.issue,
-                pictures
-            )
+            let other_codes = row
+                .details_other_codes
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\u{1c}");
+            [
+                row.name.to_string(),
+                row.connection.to_string(),
+                row.backend.to_string(),
+                row.hdr.to_string(),
+                row.controls.to_string(),
+                row.quirk.to_string(),
+                row.issue.to_string(),
+                pictures,
+                row.details_status.to_string(),
+                row.details_type.to_string(),
+                row.details_model.to_string(),
+                row.details_ddc_version.to_string(),
+                row.details_firmware.to_string(),
+                row.details_usage_hours.to_string(),
+                row.details_display_technology.to_string(),
+                row.details_controls.to_string(),
+                other_codes,
+            ]
+            .join("\u{1d}")
         })
         .collect::<Vec<_>>()
         .join("\u{1e}");
@@ -5392,6 +5457,11 @@ struct Cards {
     states: Vec<MonitorState>,
     /// Whether the Picture modes feature shows picture controls on the cards.
     picture_enabled: bool,
+    /// Read-only monitor details read on the worker, keyed by monitor ID.
+    monitor_details: BTreeMap<MonitorId, MonitorDetails>,
+    /// Monitors whose details were requested since the page last opened or the
+    /// monitor list was refreshed.
+    details_requested: BTreeSet<MonitorId>,
 }
 
 impl Cards {
@@ -5404,6 +5474,8 @@ impl Cards {
             errors,
             states: states.to_vec(),
             picture_enabled: true,
+            monitor_details: BTreeMap::new(),
+            details_requested: BTreeSet::new(),
         }
     }
 
@@ -6155,6 +6227,9 @@ fn drain_events(
             }
             Event::ProbeError { id, error } => {
                 eprintln!("lumenix: probe failed for {id}: {error}");
+            }
+            Event::MonitorDetails { id, details } => {
+                cards.monitor_details.insert(id, details);
             }
             Event::HdrState { id, state } => {
                 if let Some(saved) = cards.states.iter_mut().find(|saved| saved.info.id == id) {

@@ -26,6 +26,17 @@ export struct MonitorRowData {
     issue: string,
     // Read-only picture control lines, e.g. "Display mode: Games".
     picture-controls: [string],
+    // Read-only details the monitor reports about itself.
+    details-visible: bool,
+    details-status: string,
+    details-type: string,
+    details-model: string,
+    details-ddc-version: string,
+    details-firmware: string,
+    details-usage-hours: string,
+    details-display-technology: string,
+    details-controls: string,
+    details-other-codes: [string],
 }
 
 // The name and backend badge at the top of a monitor card.
@@ -157,6 +168,71 @@ component MonitorPictureRow inherits Rectangle {
     }
 }
 
+// A small heading for the read-only monitor details block.
+component MonitorDetailsHeader inherits Rectangle {
+    height: 34px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.sm;
+        padding-bottom: SettingsSpacing.xs;
+        cross-axis-alignment: center;
+
+        Text {
+            text: "Monitor details";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            accessible-role: text;
+        }
+    }
+}
+
+// A label and a list of read-only lines inside a monitor card.
+component MonitorLinesRow inherits Rectangle {
+    in property <string> label;
+    in property <[string]> lines;
+
+    height: max(SettingsSpacing.row-min-height, content.preferred-height);
+    background: transparent;
+
+    content := HorizontalLayout {
+        padding-left: SettingsSpacing.row-padding-x;
+        padding-right: SettingsSpacing.row-padding-x;
+        padding-top: SettingsSpacing.row-padding-y;
+        padding-bottom: SettingsSpacing.row-padding-y;
+        spacing: SettingsSpacing.lg;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            width: 140px;
+            font-size: 13px;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            for line[index] in root.lines : Text {
+                text: "• " + line;
+                font-size: 12px;
+                color: Theme.secondary-text;
+                horizontal-alignment: right;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
 export component MonitorsPage inherits VerticalLayout {
     in property <[MonitorRowData]> rows: [];
     // Row whose report preview is open, or -1 when none is.
@@ -269,6 +345,121 @@ export component MonitorsPage inherits VerticalLayout {
                     SettingsDivider { }
 
                     MonitorPictureRow { controls: row.picture-controls; }
+                }
+
+                if (row.details-visible) : VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 0;
+
+                    SettingsDivider { }
+
+                    if (row.details-status != "") : MonitorInfoRow {
+                        label: "Monitor details";
+                        value: row.details-status;
+                    }
+
+                    if (row.details-status == "") : VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 0;
+
+                        MonitorDetailsHeader { }
+
+                        if (row.details-type != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Type";
+                                value: row.details-type;
+                            }
+                        }
+
+                        if (row.details-model != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Reported model";
+                                value: row.details-model;
+                            }
+                        }
+
+                        if (row.details-ddc-version != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "DDC/CI version";
+                                value: row.details-ddc-version;
+                            }
+                        }
+
+                        if (row.details-firmware != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Firmware version";
+                                value: row.details-firmware;
+                            }
+                        }
+
+                        if (row.details-usage-hours != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Usage hours";
+                                value: row.details-usage-hours;
+                            }
+                        }
+
+                        if (row.details-display-technology != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Display technology";
+                                value: row.details-display-technology;
+                            }
+                        }
+
+                        if (row.details-controls != "") : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorInfoRow {
+                                label: "Reported controls";
+                                value: row.details-controls;
+                            }
+                        }
+
+                        if (row.details-other-codes.length > 0) : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 0;
+
+                            SettingsDivider { }
+
+                            MonitorLinesRow {
+                                label: "Other codes the monitor reports (not changed by Lumenix)";
+                                lines: row.details-other-codes;
+                            }
+                        }
+                    }
                 }
 
                 SettingsDivider { }

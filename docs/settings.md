@@ -43,6 +43,7 @@ This page shows what Lumenix knows about each screen, with each monitor in one c
 - **HDR** **On** or **Off**,
 - **Working controls** in plain words, such as "Brightness, contrast, colour preset, RGB gains, input, power",
 - **Picture controls** listed read-only when the monitor reports any,
+- **Monitor details** read-only from the monitor itself: **Type**, **Reported model**, **DDC/CI version** and **Reported controls** from its capabilities string, plus **Firmware version**, **Usage hours** and **Display technology** when the monitor answers those reads. Codes Lumenix doesn't know, including brand-specific codes `0xE0`–`0xFF`, are listed under **Other codes the monitor reports (not changed by Lumenix)** with their current values. A laptop panel shows **Laptop screen (WMI)** and a screen without DDC/CI shows **No DDC/CI answer**. These reads never change anything on the monitor,
 - **Quirk entry**, if a quirks entry matched it,
 - **Needs attention** with the reason when there is a problem.
 
@@ -54,7 +55,7 @@ Each monitor card has these buttons aligned on the right in one row:
 
 A small card at the top of the page has a **Tested USB hubs and docks** row with a **Hubs that work** link.
 
-Reports are built on your PC and shown in the preview first. Lumenix never uploads them by itself. Serial fields are stripped, and the report has no device path, user folder or user name. A link with too much data to fit is left out of the URL, copied to the clipboard and you are asked to paste it into the report form.
+Reports are built on your PC and shown in the preview first. The monitor report includes the same **Monitor details** block, including the values of any other codes the monitor reports, so reports can help teach Lumenix brand-specific codes. Lumenix never uploads anything by itself. Serial fields are stripped, and the report has no device path, user folder or user name. A link with too much data to fit is left out of the URL, copied to the clipboard and you are asked to paste it into the report form.
 
 Your own model fixes and friendly names can go in `%APPDATA%\Lumenix\quirks.toml`. A missing or invalid file is ignored and never stops Lumenix starting.
 

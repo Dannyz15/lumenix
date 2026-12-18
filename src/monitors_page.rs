@@ -5,9 +5,10 @@
 //! connection detection and software routing, so the page and the report read
 //! the same data as the monitor cards.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::monitor_report::{self, ReportData};
+use crate::monitors::details::{self, MonitorDetails, MonitorDetailsView};
 use crate::monitors::probe;
 use crate::monitors::quirks::Quirk;
 use crate::monitors::{BackendKind, MonitorId, VcpCode, caps, vcp};
@@ -37,6 +38,8 @@ pub struct MonitorPageRow {
     pub problem_text: String,
     /// Read-only picture control lines, e.g. `Display mode: Games`.
     pub picture_controls: Vec<String>,
+    /// Read-only monitor details read from the monitor and its capabilities.
+    pub details: MonitorDetailsView,
     /// Everything the report preview and GitHub link need.
     pub report: ReportData,
 }
@@ -63,15 +66,42 @@ pub fn build_page_with_picture(
     windows_version: &str,
     picture_enabled: bool,
 ) -> MonitorsPage {
+    build_page_with_details(
+        states,
+        &BTreeMap::new(),
+        lumenix_version,
+        windows_version,
+        picture_enabled,
+    )
+}
+
+/// Build the Monitors page state with read-only monitor details from the worker.
+pub fn build_page_with_details(
+    states: &[MonitorState],
+    details: &BTreeMap<MonitorId, MonitorDetails>,
+    lumenix_version: &str,
+    windows_version: &str,
+    picture_enabled: bool,
+) -> MonitorsPage {
     let rows = states
         .iter()
-        .map(|state| page_row(state, lumenix_version, windows_version, picture_enabled))
+        .map(|state| {
+            let monitor_details = details.get(&state.info.id);
+            page_row(
+                state,
+                monitor_details,
+                lumenix_version,
+                windows_version,
+                picture_enabled,
+            )
+        })
         .collect();
     MonitorsPage { rows }
 }
 
 fn page_row(
     state: &MonitorState,
+    monitor_details: Option<&MonitorDetails>,
     lumenix_version: &str,
     windows_version: &str,
     picture_enabled: bool,
@@ -112,6 +142,23 @@ fn page_row(
         Vec::new()
     };
 
+    let reported_caps = state
+        .caps_text
+        .as_deref()
+        .and_then(|text| caps::parse(text).ok())
+        .or_else(|| state.caps.clone());
+    let empty_details = MonitorDetails::default();
+    let details_view = if is_laptop_panel(state) {
+        MonitorDetailsView::with_status(details::LAPTOP_STATUS)
+    } else if !ddc_answers(state) {
+        MonitorDetailsView::with_status(details::NO_DDC_STATUS)
+    } else {
+        details::build_details(
+            reported_caps.as_ref(),
+            monitor_details.unwrap_or(&empty_details),
+        )
+    };
+
     let report = ReportData {
         model: model.clone(),
         edid,
@@ -125,6 +172,7 @@ fn page_row(
         backend: backend_kind,
         quirk_entry: quirk_entry.clone(),
         works,
+        details: details_view.clone(),
         lumenix_version: lumenix_version.to_owned(),
         windows_version: windows_version.to_owned(),
     };
@@ -143,6 +191,7 @@ fn page_row(
         has_problem,
         problem_text,
         picture_controls,
+        details: details_view,
         report,
     }
 }
@@ -158,6 +207,15 @@ fn ddc_answers(state: &MonitorState) -> bool {
         && state.connection.connection != crate::monitors::connection::Connection::DisplayLink
         && state.note != crate::worker::DDC_TIP
         && (state.caps_text.is_some() || state.brightness.is_some() || !state.values.is_empty())
+}
+
+/// Whether this is the built-in laptop panel, which has no DDC/CI details.
+fn is_laptop_panel(state: &MonitorState) -> bool {
+    state.info.kind == BackendKind::Laptop
+        || (state.caps_text.is_none()
+            && state.info.kind != BackendKind::Software
+            && (state.connection.connection == crate::monitors::connection::Connection::Internal
+                || state.info.name.to_ascii_lowercase().contains("laptop")))
 }
 
 fn model_name(state: &MonitorState) -> String {
@@ -189,46 +247,11 @@ fn model_name(state: &MonitorState) -> String {
 /// Codes with no friendly name are left out; they still appear in the report.
 /// Red, green and blue gain are merged into "RGB gains".
 fn controls_text(working: &BTreeSet<VcpCode>) -> String {
-    if working.is_empty() {
-        return "No controls found".to_owned();
-    }
-    let mut names = Vec::new();
-    let mut has_rgb_gains = false;
-    for &code in working {
-        if matches!(code, vcp::RED_GAIN | vcp::GREEN_GAIN | vcp::BLUE_GAIN) {
-            if !has_rgb_gains {
-                names.push("RGB gains");
-                has_rgb_gains = true;
-            }
-            continue;
-        }
-        if let Some(name) = control_word(code) {
-            names.push(name);
-        }
-    }
-    if names.is_empty() {
-        return "No controls found".to_owned();
-    }
-    let mut text = names.join(", ");
-    if let Some(first) = text.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    text
-}
-
-/// The short lowercase name of one working control, or `None` when unknown.
-fn control_word(code: VcpCode) -> Option<&'static str> {
-    match code {
-        vcp::BRIGHTNESS => Some("brightness"),
-        vcp::CONTRAST => Some("contrast"),
-        vcp::COLOR_PRESET => Some("colour preset"),
-        vcp::INPUT_SOURCE => Some("input"),
-        vcp::POWER_MODE => Some("power"),
-        vcp::GAMMA => Some("gamma"),
-        vcp::SHARPNESS => Some("sharpness"),
-        vcp::DISPLAY_MODE => Some("display mode"),
-        VcpCode(0xCC) => Some("OSD language"),
-        _ => None,
+    let text = details::plain_controls(working.iter().copied());
+    if text.is_empty() {
+        "No controls found".to_owned()
+    } else {
+        text
     }
 }
 
@@ -625,6 +648,108 @@ mod tests {
     }
 
     #[test]
+    fn page_shows_monitor_details_and_report_includes_them() -> TestResult {
+        let mut msi = msi_state()?;
+        let caps_text = "type(LCD)model(CND)mccs_ver(2.2)vcp(10 12 B6 C0 C9 E2)";
+        msi.caps_text = Some(caps_text.into());
+        msi.caps = Some(caps::parse(caps_text)?);
+        let mut details = MonitorDetails::default();
+        details.insert(
+            crate::monitors::details::FIRMWARE_VERSION,
+            value(0x0102, u16::MAX),
+        );
+        details.insert(crate::monitors::details::USAGE_HOURS, value(1234, u16::MAX));
+        details.insert(
+            crate::monitors::details::DISPLAY_TECHNOLOGY,
+            value(0x02, 0x05),
+        );
+        details.insert(VcpCode(0xE2), value(3, 10));
+        let details = BTreeMap::from([(msi.info.id.clone(), details)]);
+
+        let page = build_page_with_details(&[msi], &details, "0.3.0", "Windows 11", true);
+
+        let row = &page.rows[0];
+        assert_eq!(row.details.monitor_type.as_deref(), Some("LCD"));
+        assert_eq!(row.details.model.as_deref(), Some("CND"));
+        assert_eq!(row.details.ddc_ci_version.as_deref(), Some("2.2"));
+        assert_eq!(row.details.firmware_version.as_deref(), Some("1.2"));
+        assert_eq!(row.details.usage_hours.as_deref(), Some("1,234 hours"));
+        assert_eq!(row.details.display_technology.as_deref(), Some("LCD"));
+        assert_eq!(row.details.reported_controls, "Brightness, contrast");
+        assert_eq!(row.details.other_codes, ["0xE2 = 3 (max 10)"]);
+        assert!(row.report.details.has_rows());
+
+        let report = monitor_report::format_report(&row.report);
+        assert!(report.contains("Monitor details:"));
+        assert!(report.contains("- Type: LCD"));
+        assert!(report.contains("- Reported model: CND"));
+        assert!(report.contains("- DDC/CI version 2.2"));
+        assert!(report.contains("- Firmware version: 1.2"));
+        assert!(report.contains("- Usage hours: 1,234 hours"));
+        assert!(report.contains("- Display technology: LCD"));
+        assert!(report.contains("- Reported controls: Brightness, contrast"));
+        assert!(report.contains("- 0xE2 = 3 (max 10)"));
+        Ok(())
+    }
+
+    #[test]
+    fn page_shows_laptop_and_software_detail_status_without_ddc_rows() -> TestResult {
+        let laptop = laptop_state()?;
+        let software_page = {
+            let mut software = msi_state()?;
+            software.info.kind = BackendKind::Software;
+            software.software_brightness = true;
+            software.brightness = Some(value(50, 100));
+            software.caps = None;
+            software.caps_text = None;
+            software.values.clear();
+            software.note = crate::worker::DDC_TIP.into();
+            software
+        };
+
+        let page = build_page(&[laptop, software_page], "0.3.0", "Windows 11");
+
+        let laptop_row = &page.rows[0];
+        assert_eq!(
+            laptop_row.details.status.as_deref(),
+            Some("Laptop screen (WMI)")
+        );
+        assert!(laptop_row.details.monitor_type.is_none());
+        assert!(laptop_row.details.reported_controls.is_empty());
+        assert!(
+            monitor_report::format_report(&laptop_row.report).contains("- Laptop screen (WMI)")
+        );
+
+        let software_row = &page.rows[1];
+        assert_eq!(
+            software_row.details.status.as_deref(),
+            Some("No DDC/CI answer")
+        );
+        assert!(software_row.details.monitor_type.is_none());
+        assert!(monitor_report::format_report(&software_row.report).contains("- No DDC/CI answer"));
+        Ok(())
+    }
+
+    #[test]
+    fn page_leaves_out_unanswered_detail_rows() -> TestResult {
+        let mut msi = msi_state()?;
+        let caps_text = "type(LCD)model(CND)mccs_ver(2.2)vcp(10 12 B6 C0 C9)";
+        msi.caps_text = Some(caps_text.into());
+        msi.caps = Some(caps::parse(caps_text)?);
+        let page = build_page(&[msi], "0.3.0", "Windows 11");
+        let row = &page.rows[0];
+        assert_eq!(row.details.firmware_version, None);
+        assert_eq!(row.details.usage_hours, None);
+        assert_eq!(row.details.display_technology, None);
+        let report = monitor_report::format_report(&row.report);
+        assert!(!report.contains("Firmware version:"));
+        assert!(!report.contains("Usage hours:"));
+        assert!(!report.contains("Display technology:"));
+        assert!(report.contains("- DDC/CI version 2.2"));
+        Ok(())
+    }
+
+    #[test]
     fn monitors_page_shows_hdr_state_and_the_usb_backend() -> TestResult {
         let mut msi = msi_state()?;
         msi.hdr = crate::monitors::hdr::HdrState {
@@ -656,6 +781,94 @@ mod tests {
             page.rows[1].working_controls,
             BTreeSet::from([vcp::BRIGHTNESS])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_details_show_caps_fields_and_read_values_in_page_and_report() -> TestResult {
+        let mut msi = msi_state()?;
+        let caps_text = "type(LCD)model(CND)mccs_ver(2.2)vcp(10 12 16 18 1A 60 CC D6 B6 C0 C9 E2)";
+        msi.caps_text = Some(caps_text.into());
+        msi.caps = Some(caps::parse(caps_text)?);
+        let id = msi.info.id.clone();
+        let mut details = MonitorDetails::default();
+        details.insert(details::FIRMWARE_VERSION, value(0x0102, 0xFFFF));
+        details.insert(details::USAGE_HOURS, value(1234, 0xFFFF));
+        details.insert(details::DISPLAY_TECHNOLOGY, value(0x02, 0x03));
+        details.insert(VcpCode(0xE2), value(3, 10));
+        let read = BTreeMap::from([(id, details)]);
+
+        let page = build_page_with_details(&[msi], &read, "0.3.0", "Windows 11", true);
+        let row = &page.rows[0];
+
+        assert_eq!(row.details.monitor_type.as_deref(), Some("LCD"));
+        assert_eq!(row.details.model.as_deref(), Some("CND"));
+        assert_eq!(row.details.ddc_ci_version.as_deref(), Some("2.2"));
+        assert_eq!(row.details.firmware_version.as_deref(), Some("1.2"));
+        assert_eq!(row.details.usage_hours.as_deref(), Some("1,234 hours"));
+        assert_eq!(row.details.display_technology.as_deref(), Some("LCD"));
+        assert_eq!(
+            row.details.reported_controls,
+            "Brightness, contrast, RGB gains, input, OSD language, power"
+        );
+        assert_eq!(row.details.other_codes, ["0xE2 = 3 (max 10)"]);
+        assert!(row.details.has_rows());
+        assert_eq!(row.report.details, row.details);
+
+        let report = monitor_report::format_report(&row.report);
+        assert!(report.contains("- DDC/CI version 2.2"));
+        assert!(report.contains("- Firmware version: 1.2"));
+        assert!(report.contains("- Usage hours: 1,234 hours"));
+        assert!(report.contains("- 0xE2 = 3 (max 10)"));
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_details_leave_out_unanswered_reads() -> TestResult {
+        let mut msi = msi_state()?;
+        let caps_text = "type(LCD)model(CND)mccs_ver(2.2)vcp(10 B6 C0 C9)";
+        msi.caps_text = Some(caps_text.into());
+        msi.caps = Some(caps::parse(caps_text)?);
+        let id = msi.info.id.clone();
+        let mut details = MonitorDetails::default();
+        details.insert(details::FIRMWARE_VERSION, value(0x0102, 0xFFFF));
+        let read = BTreeMap::from([(id, details)]);
+
+        let page = build_page_with_details(&[msi], &read, "0.3.0", "Windows 11", true);
+        let row = &page.rows[0];
+
+        assert_eq!(row.details.firmware_version.as_deref(), Some("1.2"));
+        assert_eq!(row.details.usage_hours, None);
+        assert_eq!(row.details.display_technology, None);
+        assert!(row.details.other_codes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn laptop_and_software_screens_show_details_status_instead_of_ddc_fields() -> TestResult {
+        let mut laptop = laptop_state()?;
+        laptop.info.kind = BackendKind::Laptop;
+        let mut software = msi_state()?;
+        software.info.kind = BackendKind::Software;
+        software.software_brightness = true;
+
+        let page = build_page(&[laptop, software], "0.3.0", "Windows 11");
+
+        assert_eq!(
+            page.rows[0].details.status.as_deref(),
+            Some("Laptop screen (WMI)")
+        );
+        assert_eq!(page.rows[0].details.monitor_type, None);
+        assert_eq!(page.rows[0].details.reported_controls, "");
+        assert_eq!(
+            page.rows[1].details.status.as_deref(),
+            Some("No DDC/CI answer")
+        );
+        assert_eq!(page.rows[1].details.firmware_version, None);
+        assert!(
+            monitor_report::format_report(&page.rows[0].report).contains("- Laptop screen (WMI)")
+        );
+        assert!(monitor_report::format_report(&page.rows[1].report).contains("- No DDC/CI answer"));
         Ok(())
     }
 }

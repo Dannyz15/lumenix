@@ -6,6 +6,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### New
 
+- **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
 - **More picture controls:** monitors that report them now show controls for image mode, colour temperature, saturation, hue, black level and scaling in the **Picture** section, alongside display mode, sharpness and gamma. They are saved in profiles with **Include colour settings**.
 
 ### Improved

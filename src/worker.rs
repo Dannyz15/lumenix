@@ -26,6 +26,7 @@ use crate::monitors::{
     VcpValue,
     caps::{self, Capabilities},
     connection::{self, Connection, ConnectionInfo},
+    details::{self, MonitorDetails},
     hdr::{Hdr, HdrState},
     probe::{self, PROBE_VERSION, ProbeResult},
     quirks::{self, EdidId, Quirk, QuirkDb},
@@ -168,6 +169,9 @@ pub enum Command {
     RefreshBrightness,
     /// Probe one monitor again, always talking to it, and refresh its card.
     Probe { id: MonitorId },
+    /// Read the monitor's read-only details (firmware, hours, technology and
+    /// unknown codes) on the worker thread. This never writes to a monitor.
+    MonitorDetails { id: MonitorId },
     /// Read the HDR state of one monitor (on the worker thread).
     GetHdrState { id: MonitorId },
     /// Set Windows' "SDR content brightness" slider (0–100) for one monitor.
@@ -208,6 +212,11 @@ pub enum Event {
     Probe { key: String, result: ProbeResult },
     /// A [`Command::Probe`] failed before a result could be made.
     ProbeError { id: MonitorId, error: Error },
+    /// Answer to [`Command::MonitorDetails`]: the values that answered reads.
+    MonitorDetails {
+        id: MonitorId,
+        details: MonitorDetails,
+    },
     /// Answer to [`Command::GetHdrState`], or fresh state after setting the
     /// SDR white level.
     HdrState { id: MonitorId, state: HdrState },
@@ -432,6 +441,9 @@ pub struct Worker {
     /// Picture controls from the last refresh, so writes can be checked
     /// against the monitor's lists and maxima before reaching the backend.
     picture_controls: BTreeMap<MonitorId, Vec<PictureControl>>,
+    /// Raw capabilities parsed from the last refresh, used to read only the
+    /// codes a monitor reported for its details.
+    reported_caps: BTreeMap<MonitorId, Capabilities>,
     /// Brightness last known for each monitor. It filters echoes of Lumenix's
     /// own writes out of external brightness events.
     brightness: BTreeMap<MonitorId, VcpValue>,
@@ -490,6 +502,7 @@ impl Worker {
             software_brightness: BTreeMap::new(),
             silent: HashSet::new(),
             picture_controls: BTreeMap::new(),
+            reported_caps: BTreeMap::new(),
             brightness: BTreeMap::new(),
             own_targets: own_targets.clone(),
             own_echoes: BrightnessEchoes::default(),
@@ -610,6 +623,10 @@ impl Worker {
             ),
             Command::RefreshBrightness => self.refresh_brightness(),
             Command::Probe { id } => self.probe(&id),
+            Command::MonitorDetails { id } => {
+                let details = self.read_monitor_details(&id);
+                self.emit(Event::MonitorDetails { id, details });
+            }
             Command::GetHdrState { id } => {
                 if !self.owners.contains_key(&id) {
                     self.emit(Event::HdrError {
@@ -736,6 +753,14 @@ impl Worker {
         self.picture_controls = monitors
             .iter()
             .map(|state| (state.info.id.clone(), state.picture_controls.clone()))
+            .collect();
+        self.reported_caps = monitors
+            .iter()
+            .filter_map(|state| {
+                let text = state.caps_text.as_deref()?;
+                let parsed = caps::parse(text).ok()?;
+                Some((state.info.id.clone(), parsed))
+            })
             .collect();
         self.brightness = monitors
             .iter()
@@ -1255,6 +1280,48 @@ impl Worker {
             self.emit(Event::Probe { key, result });
         }
         Ok(())
+    }
+
+    /// Read the read-only details for one monitor.
+    ///
+    /// Only answering DDC/CI and fake monitors are asked; laptop, USB and
+    /// software-only screens return no DDC details. This only calls `get_vcp`
+    /// and never writes to a monitor.
+    fn read_monitor_details(&mut self, id: &MonitorId) -> MonitorDetails {
+        let Some(Owner::Base(index)) = self.owners.get(id).copied() else {
+            return MonitorDetails::default();
+        };
+        if self.silent.contains(id) {
+            return MonitorDetails::default();
+        }
+        let caps = self.reported_caps.get(id).cloned();
+        let Some(backend) = self.backends.get_mut(index) else {
+            return MonitorDetails::default();
+        };
+        if !matches!(backend.kind(), BackendKind::Ddc | BackendKind::Fake) {
+            return MonitorDetails::default();
+        }
+
+        let mut result = MonitorDetails::default();
+        for code in details::DETAIL_CODES {
+            if let Some(caps) = &caps
+                && !caps.supports(code)
+            {
+                continue;
+            }
+            if let Ok(value) = call_with_retry(backend.as_mut(), |b| b.get_vcp(id, code)) {
+                result.insert(code, value);
+            }
+        }
+        if let Some(caps) = &caps {
+            let (_, unknown) = details::split_reported_codes(caps);
+            for code in unknown {
+                if let Ok(value) = call_with_retry(backend.as_mut(), |b| b.get_vcp(id, code)) {
+                    result.insert(code, value);
+                }
+            }
+        }
+        result
     }
 
     /// Run a VCP call on the backend that owns the control. Brightness uses
@@ -4376,6 +4443,151 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
         ));
         assert_eq!(fake_hdr.attempts(), 1);
         assert!(fake_hdr.writes().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_details_are_read_only_and_omit_unanswered_codes() -> TestResult {
+        let caps_text = "type(LCD)model(DET)mccs_ver(2.2)vcp(10 12 B6 C0 C9 E2 02 04)";
+        let mut monitor = fixture_monitor(r"DISPLAY\TST00D1\TEST", "Details monitor", caps_text)?;
+        monitor.values.insert(
+            details::DISPLAY_TECHNOLOGY,
+            VcpValue {
+                current: 0x02,
+                max: 0x05,
+            },
+        );
+        monitor.values.insert(
+            details::USAGE_HOURS,
+            VcpValue {
+                current: 1234,
+                max: u16::MAX,
+            },
+        );
+        monitor.values.insert(
+            details::FIRMWARE_VERSION,
+            VcpValue {
+                current: 0x0102,
+                max: u16::MAX,
+            },
+        );
+        monitor.values.insert(
+            VcpCode(0xE2),
+            VcpValue {
+                current: 3,
+                max: 10,
+            },
+        );
+        // 0x02 is reported in caps but doesn't answer; factory reset 0x04 is
+        // left alone even though the fake monitor has a value for it.
+        monitor.values.remove(&VcpCode(0x02));
+        let fake = shared_fake(FakeBackend::new(vec![monitor]));
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], configured_options());
+        let outcome = refresh_collect(&handle)?;
+        let id = outcome
+            .monitors
+            .first()
+            .ok_or("the details monitor is missing")?
+            .info
+            .id
+            .clone();
+        let writes_before = fake.lock()?.writes.clone();
+
+        handle.send(Command::MonitorDetails { id: id.clone() })?;
+        let details = match next_event(&handle)? {
+            Event::MonitorDetails {
+                id: event_id,
+                details,
+            } => {
+                assert_eq!(event_id, id);
+                details
+            }
+            other => return Err(format!("expected monitor details, got {other:?}").into()),
+        };
+
+        assert_eq!(
+            details.get(details::FIRMWARE_VERSION),
+            Some(VcpValue {
+                current: 0x0102,
+                max: u16::MAX
+            })
+        );
+        assert_eq!(
+            details.get(details::USAGE_HOURS),
+            Some(VcpValue {
+                current: 1234,
+                max: u16::MAX
+            })
+        );
+        assert_eq!(
+            details.get(details::DISPLAY_TECHNOLOGY),
+            Some(VcpValue {
+                current: 0x02,
+                max: 0x05
+            })
+        );
+        assert_eq!(
+            details.get(VcpCode(0xE2)),
+            Some(VcpValue {
+                current: 3,
+                max: 10
+            })
+        );
+        assert_eq!(details.get(VcpCode(0x02)), None);
+        assert_eq!(details.get(vcp::FACTORY_RESET), None);
+        assert_eq!(
+            fake.lock()?.writes,
+            writes_before,
+            "reading monitor details must never write to a monitor"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_details_without_caps_use_answered_detail_reads_only() -> TestResult {
+        let mut monitor = FakeMonitor::laptop_panel();
+        monitor.info.id = MonitorId(r"DISPLAY\NOCAPS\TEST".into());
+        monitor.info.name = "No caps monitor".into();
+        monitor.values.insert(
+            details::FIRMWARE_VERSION,
+            VcpValue {
+                current: 0x0102,
+                max: u16::MAX,
+            },
+        );
+        let fake = shared_fake(FakeBackend::new(vec![monitor]));
+        let handle =
+            Worker::spawn_configured(vec![Box::new(fake.clone())], WorkerOptions::default());
+        let outcome = refresh_collect(&handle)?;
+        let id = outcome
+            .monitors
+            .first()
+            .ok_or("the monitor is missing")?
+            .info
+            .id
+            .clone();
+
+        handle.send(Command::MonitorDetails { id: id.clone() })?;
+        let details = match next_event(&handle)? {
+            Event::MonitorDetails {
+                id: event_id,
+                details,
+            } => {
+                assert_eq!(event_id, id);
+                details
+            }
+            other => return Err(format!("expected monitor details, got {other:?}").into()),
+        };
+
+        assert_eq!(
+            details
+                .get(details::FIRMWARE_VERSION)
+                .map(|value| value.current),
+            Some(0x0102)
+        );
+        assert_eq!(details.get(details::USAGE_HOURS), None);
+        assert_eq!(details.get(details::DISPLAY_TECHNOLOGY), None);
+        assert!(fake.lock()?.writes.is_empty());
         Ok(())
     }
 }
