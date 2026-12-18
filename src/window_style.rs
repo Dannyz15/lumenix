@@ -173,6 +173,25 @@ pub fn apply_osd(_window: &Window) -> Option<isize> {
     None
 }
 
+/// Show a hidden on-screen popup without activating it.
+///
+/// Slint's `Window::show()` calls winit's `set_visible(true)`, which shows a
+/// hidden window with `SW_SHOW` and can take the foreground. Showing the
+/// native window with `SW_SHOWNOACTIVATE` first means the later `SW_SHOW`
+/// finds it already visible and does not activate it, so the popup never
+/// takes focus from the app in front. Returns `false` when Slint has not
+/// created the native window yet.
+#[cfg(windows)]
+pub fn show_osd_no_activate(window: &Window) -> bool {
+    platform::show_osd_no_activate(window)
+}
+
+/// Outside Windows there is no native activation to avoid.
+#[cfg(not(windows))]
+pub fn show_osd_no_activate(_window: &Window) -> bool {
+    true
+}
+
 /// Whether Slint has created the native window behind `window`.
 ///
 /// Slint creates the native window on a later event-loop pass than `show()`,
@@ -280,9 +299,9 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW,
+        SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
     };
     use windows::core::BOOL;
 
@@ -326,6 +345,17 @@ mod platform {
         style_osd(hwnd);
         raise_above_other_windows(hwnd);
         Some(native)
+    }
+
+    /// Show a hidden on-screen popup without giving it the foreground.
+    pub fn show_osd_no_activate(window: &Window) -> bool {
+        let Some((hwnd, _)) = native_hwnd(window) else {
+            return false;
+        };
+        // SAFETY: `hwnd` is our own hidden popup window. `SW_SHOWNOACTIVATE`
+        // maps it without activating it or moving the foreground window.
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        true
     }
 
     /// Whether Slint has created the native window yet.

@@ -615,7 +615,14 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         });
     }
 
-    let show = show || (!tray_only && !settings.borrow().config.settings.start_hidden);
+    let show = opens_at_startup(
+        show,
+        tray_only,
+        settings.borrow().config.settings.start_hidden,
+    );
+    // Queue the startup show before the event loop runs. OSD preparation is
+    // triggered by worker events on the poll timer inside the loop and never
+    // takes activation, so the flyout stays visible and focused.
     if show && let Err(error) = show_flyout(&window, &state, &style_timer, &worker) {
         eprintln!("lumenix: cannot show the flyout: {error}");
     }
@@ -868,6 +875,11 @@ fn apply_theme(
     }
     window_style::apply_dark_mode(window.window(), resolved.dark);
     window_style::apply_dark_mode(settings_window.window(), resolved.dark);
+}
+
+/// Whether the flyout opens when the app starts.
+fn opens_at_startup(show: bool, tray_only: bool, start_hidden: bool) -> bool {
+    show || (!tray_only && !start_hidden)
 }
 
 /// Show the flyout in the taskbar corner and bring it to the foreground.
@@ -6775,6 +6787,17 @@ mod tests {
         assert_eq!(flyout_height(1119.0, Some(1016.0)), 1016.0);
         assert_eq!(flyout_height(1119.0, None), 1119.0);
         assert_eq!(flyout_height(400.0, Some(250.0)), 250.0);
+    }
+
+    #[test]
+    fn startup_show_opens_the_flyout_for_show_or_a_visible_start() {
+        // --show opens the flyout even when "Start hidden" is on.
+        assert!(opens_at_startup(true, false, true));
+        // A plain Start menu start opens it when "Start hidden" is off.
+        assert!(opens_at_startup(false, false, false));
+        // --tray and "Start hidden" keep it closed.
+        assert!(!opens_at_startup(false, true, false));
+        assert!(!opens_at_startup(false, false, true));
     }
 
     fn msi_card() -> Card {
