@@ -21,7 +21,9 @@
 //! frame, which can flash a default light-blue frame before Slint paints the
 //! pill. Instead the pill stays mapped, fully transparent and click-through
 //! while hidden, and is only revealed after its content has been painted in
-//! its final rectangle.
+//! its final rectangle. It is mapped with `SW_SHOWNOACTIVATE` before Slint's
+//! `show()`, so preparing or showing a popup never takes focus from the
+//! flyout or the app in front.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -224,24 +226,30 @@ impl PillState {
         show_mode(self.shown, self.fading)
     }
 
-    /// Mark a newly prepared window as mapped but not yet requested to show.
+    /// Start a newly created window that is still hidden and unmapped.
     ///
-    /// The window stays fully transparent until a change calls
-    /// [`Self::begin_reveal`].
+    /// Slint creates the native window on a later event-loop pass; it stays
+    /// fully transparent and unmapped until the settle timer has placed and
+    /// styled it, and only a change calls [`Self::begin_reveal`].
     fn prepare(&mut self) {
-        self.mapped = true;
-        self.pending = false;
+        self.mapped = false;
+        self.styled = false;
         self.placed = false;
         self.painted = false;
+        self.pending = false;
         self.shown = false;
         self.fading = false;
     }
 
-    /// Mark the native window mapped for a reveal.
+    /// Whether the native window still has to be mapped without activation.
+    fn needs_map(self) -> bool {
+        !self.mapped
+    }
+
+    /// Mark the native window mapped without activation. It stays mapped for
+    /// the rest of the app's life.
     fn map(&mut self) {
         self.mapped = true;
-        self.placed = false;
-        self.painted = false;
     }
 
     /// Ask for the pill to be revealed once it is styled, placed and painted.
@@ -256,6 +264,12 @@ impl PillState {
     /// Whether the native window still needs its one-time OSD style.
     fn needs_style(self) -> bool {
         !self.styled
+    }
+
+    /// Whether the OSD style may be applied now. It has to wait until winit
+    /// has shown the window, because showing rewrites the extended style.
+    fn can_style(self) -> bool {
+        self.mapped && self.needs_style()
     }
 
     /// Record that the OSD style was applied to the native window.
@@ -479,33 +493,27 @@ impl Osd {
             entry.rect = rect;
             set_window_rect(&entry.window, rect);
 
-            // Map a brand-new native window while its content is still fully
-            // transparent. Keep it mapped from now on: winit rewrites the
-            // extended style and redraws the frame on every hide/show.
-            if !entry.pill.mapped {
-                let foreground = window_style::foreground_window();
-                if let Err(error) = entry.window.show() {
-                    window_style::restore_foreground(foreground);
-                    return Err(error);
-                }
-                entry.pill.map();
-                window_style::restore_foreground(foreground);
-            }
-
             entry.pill.begin_reveal();
             entry.frame_rendered.set(false);
             // Hide the pill content until a frame with the new value has been
             // rendered in its final rect, even if an older fade is still running.
             entry.window.set_content_visible(false);
 
-            // Style once, before the content ever becomes visible. Set the
-            // physical rectangle again now that the window exists, so a
-            // different DPI scale on another screen cannot resize or move the
-            // pill. Slint may only create the window on a later event-loop
-            // pass; the settle timer finishes the job when it does.
-            style_once(&entry.window, &mut entry.pill);
+            // Place first, then map the brand-new native window while its
+            // content is still fully transparent. Keep it mapped from now on:
+            // winit rewrites the extended style and redraws the frame on every
+            // hide/show. Slint may only create the window on a later event-loop
+            // pass; the settle timer finishes placing, mapping and styling it
+            // when it does.
             if place(&entry.window, rect) {
                 entry.pill.on_placement(true);
+            }
+            if entry.pill.needs_map() {
+                map_once(&entry.window, &mut entry.pill)?;
+            }
+            // Style once, before the content ever becomes visible.
+            style_once(&entry.window, &mut entry.pill);
+            if entry.pill.placed && entry.pill.mapped && entry.pill.styled {
                 entry.frame_rendered.set(false);
                 entry.window.window().request_redraw();
                 entry.paint_deadline = now + PAINT_FALLBACK;
@@ -557,29 +565,15 @@ impl Osd {
             window.set_monitor_name(name.into());
             window.set_brightness(0);
 
-            // Map the window now, while no one is waiting for the popup, and
-            // keep it mapped but fully transparent. Slint's `shown` and
-            // `content-visible` both default to false.
+            // Do not call `window.show()` yet: Slint creates the native window
+            // hidden on a later event-loop pass. The settle timer then places
+            // it, shows it with `SW_SHOWNOACTIVATE` and styles it, so preparing
+            // the popup never takes focus from the flyout or another app.
+            // Slint's `shown` and `content-visible` both default to false.
             let (frame_rendered, has_notifier) = watch_frames(&window);
-            let foreground = window_style::foreground_window();
-            if let Err(error) = window.show() {
-                window_style::restore_foreground(foreground);
-                eprintln!("lumenix: cannot prepare the on-screen popup: {error}");
-                continue;
-            }
-            window_style::restore_foreground(foreground);
-
             let now = Instant::now();
             let mut pill = PillState::default();
             pill.prepare();
-            // The window may exist already; otherwise the settle timer styles
-            // and places it once Slint creates the native window.
-            style_once(&window, &mut pill);
-            if place(&window, rect) {
-                pill.on_placement(true);
-            } else {
-                needs_settle = true;
-            }
 
             self.state.borrow_mut().windows.push(Entry {
                 id,
@@ -591,6 +585,7 @@ impl Osd {
                 paint_deadline: now,
                 deadline: now,
             });
+            needs_settle = true;
         }
         if needs_settle {
             self.start_place_timer();
@@ -618,22 +613,52 @@ impl Osd {
                 let now = Instant::now();
                 let mut keep_running = false;
                 let mut revealed = false;
+                let mut failed = Vec::new();
                 {
                     let mut state = state.borrow_mut();
-                    for entry in &mut state.windows {
-                        if entry.pill.mapped && !entry.pill.placed {
-                            let was_pending = entry.pill.pending;
-                            style_once(&entry.window, &mut entry.pill);
+                    for (index, entry) in state.windows.iter_mut().enumerate() {
+                        let was_pending = entry.pill.pending;
+                        let mut changed = false;
+
+                        if !entry.pill.placed {
                             if place(&entry.window, entry.rect) {
                                 entry.pill.on_placement(true);
-                                if was_pending {
-                                    entry.frame_rendered.set(false);
-                                    entry.window.window().request_redraw();
-                                    entry.paint_deadline = now + PAINT_FALLBACK;
-                                }
+                                changed = true;
                             } else {
                                 keep_running = true;
+                                continue;
                             }
+                        }
+
+                        if entry.pill.needs_map() {
+                            match map_once(&entry.window, &mut entry.pill) {
+                                Ok(true) => changed = true,
+                                Ok(false) => {
+                                    keep_running = true;
+                                    continue;
+                                }
+                                Err(error) => {
+                                    eprintln!("lumenix: cannot show the on-screen popup: {error}");
+                                    failed.push(index);
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if entry.pill.needs_style() {
+                            style_once(&entry.window, &mut entry.pill);
+                            changed = true;
+                        }
+
+                        if was_pending
+                            && changed
+                            && entry.pill.placed
+                            && entry.pill.mapped
+                            && entry.pill.styled
+                        {
+                            entry.frame_rendered.set(false);
+                            entry.window.window().request_redraw();
+                            entry.paint_deadline = now + PAINT_FALLBACK;
                         }
 
                         if entry.pill.pending {
@@ -659,9 +684,9 @@ impl Osd {
                                 keep_running = true;
                             }
                         }
-                        if entry.pill.mapped && !entry.pill.placed {
-                            keep_running = true;
-                        }
+                    }
+                    for index in failed.into_iter().rev() {
+                        state.windows.remove(index);
                     }
                 }
                 if !keep_running {
@@ -749,9 +774,33 @@ fn set_window_rect(window: &OsdWindow, rect: Rect) {
         )));
 }
 
-/// Apply the OSD window style once, as soon as the native window exists.
+/// Map a hidden pill without activating it, once its native window exists.
+///
+/// Slint's `show()` uses `SW_SHOW` for a hidden window, which can take the
+/// foreground even with `WS_EX_NOACTIVATE`. Showing the native window with
+/// `SW_SHOWNOACTIVATE` first makes the later `SW_SHOW` a no-op for
+/// activation. Returns whether the native window was ready and mapped.
+fn map_once(window: &OsdWindow, pill: &mut PillState) -> Result<bool, PlatformError> {
+    if pill.mapped {
+        return Ok(true);
+    }
+    let foreground = window_style::foreground_window();
+    if !window_style::show_osd_no_activate(window.window()) {
+        return Ok(false);
+    }
+    if let Err(error) = window.show() {
+        window_style::restore_foreground(foreground);
+        return Err(error);
+    }
+    pill.map();
+    window_style::restore_foreground(foreground);
+    Ok(true)
+}
+
+/// Apply the OSD window style once, after winit has shown the native window
+/// and finished rewriting its extended style.
 fn style_once(window: &OsdWindow, pill: &mut PillState) {
-    if !pill.needs_style() || !window_style::has_native_window(window.window()) {
+    if !pill.can_style() || !window_style::has_native_window(window.window()) {
         return;
     }
     window_style::apply_osd(window.window());
@@ -1249,15 +1298,45 @@ mod tests {
     }
 
     #[test]
+    fn a_prepared_window_waits_for_its_native_window_before_mapping() {
+        let mut pill = PillState::default();
+        pill.prepare();
+
+        assert!(!pill.mapped);
+        assert!(pill.needs_map());
+        assert!(!pill.styled);
+        assert!(!pill.can_style());
+        assert!(!pill.placed);
+        assert!(!pill.pending);
+        assert!(!pill.shown);
+        assert!(!pill.is_active());
+
+        // Slint creates the native window on a later pass, then the pill is
+        // placed, mapped without activation and styled, in that order.
+        assert!(!pill.placed);
+        pill.on_placement(true);
+        assert!(pill.placed);
+        assert!(!pill.can_style());
+        pill.map();
+        assert!(pill.mapped);
+        assert!(!pill.needs_map());
+        assert!(pill.can_style());
+        pill.mark_styled();
+        assert!(!pill.can_style());
+    }
+
+    #[test]
     fn a_pill_hidden_and_shown_again_waits_for_placement_and_paint() {
         let mut pill = PillState::default();
         pill.prepare();
+        pill.on_placement(true);
+        pill.map();
+        pill.mark_styled();
         assert!(pill.mapped);
         assert!(!pill.pending);
         assert!(!pill.shown);
         assert!(!pill.is_active());
 
-        pill.mark_styled();
         pill.begin_reveal();
         pill.on_placement(true);
         pill.on_painted();
@@ -1292,12 +1371,17 @@ mod tests {
     }
 
     #[test]
-    fn styles_are_applied_once_per_native_window() {
+    fn styles_are_applied_once_after_the_native_window_is_mapped() {
         let mut pill = PillState::default();
         pill.prepare();
         assert!(pill.needs_style());
+        assert!(!pill.can_style());
+        pill.on_placement(true);
+        pill.map();
+        assert!(pill.can_style());
         pill.mark_styled();
         assert!(!pill.needs_style());
+        assert!(!pill.can_style());
 
         pill.begin_reveal();
         pill.on_placement(true);
@@ -1310,6 +1394,7 @@ mod tests {
 
         pill.begin_reveal();
         assert!(!pill.needs_style());
+        assert!(!pill.can_style());
     }
 
     #[test]

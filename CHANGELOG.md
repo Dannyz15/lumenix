@@ -15,6 +15,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ### Fixed
 
+- **Flyout at startup:** starting Lumenix with `--show` or with **Start hidden in the tray** turned off now opens the flyout and keeps it open.
 - **Tray scroll only over the tray icon:** scrolling the mouse wheel in Windows menus or other places no longer changes brightness. Lumenix now checks the pointer is over its tray icon on every scroll and stops listening as soon as it leaves.
 - **On-screen popup:** the brightness pill no longer flashes a light-blue window frame when it appears again after fading out.
 
