@@ -143,7 +143,7 @@ component VersionDropdown inherits Rectangle {
 
     // Fits a version number such as "1.0.0" or "Unreleased" with the standard
     // dropdown padding and chevron, without stretching across the row.
-    width: 120px;
+    width: 100px;
     height: 30px;
     horizontal-stretch: 0;
     border-radius: 4px;
@@ -436,7 +436,6 @@ export component AboutPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: SettingsSpacing.md;
                     cross-axis-alignment: center;
-                    alignment: start;
 
                     Text {
                         text: "Version";
@@ -455,15 +454,11 @@ export component AboutPage inherits VerticalLayout {
                         }
                     }
 
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        background: transparent;
-                    }
-
                     if (root.changelog-date != "") : Text {
                         text: root.changelog-date;
                         font-size: 12px;
                         color: Theme.secondary-text;
+                        horizontal-stretch: 1;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                         accessible-role: text;
