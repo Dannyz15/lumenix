@@ -2,14 +2,18 @@
 //!
 //! `tray-icon` reports when the cursor enters, moves over and leaves the icon.
 //! While the cursor is over the icon, [`crate::tray`] keeps a `WH_MOUSE_LL`
-//! hook installed that forwards only `WM_MOUSEWHEEL` deltas to the UI thread;
-//! the hook is removed the moment the cursor leaves. The hook callback is tiny
-//! and never touches a monitor, a window or Slint.
+//! hook installed that forwards only `WM_MOUSEWHEEL` deltas to the UI thread.
+//! The hook checks the pointer against the last known icon rectangle on every
+//! wheel and move event, asks the UI to drop the hook as soon as the pointer is
+//! outside, and is also dropped after a period without activity. The hook
+//! callback is tiny and never touches a monitor, a window or Slint.
 //!
 //! Everything except the hook itself is pure and tested without hardware:
 //! the settings in [`TrayScrollConfig`], delta accumulation for precision
 //! touchpads, the 0-100 stepping and the choice of screens. On other systems
 //! the hook is not built.
+
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -238,6 +242,107 @@ impl IconRect {
             && y >= f64::from(self.top)
             && y < f64::from(self.bottom)
     }
+
+    /// Whether the rectangle has no area, so it contains nothing.
+    pub fn is_empty(self) -> bool {
+        self.right <= self.left || self.bottom <= self.top
+    }
+}
+
+/// A message from the mouse hook to the UI thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookMessage {
+    /// A wheel delta while the pointer was over the tray icon.
+    Wheel(i16),
+    /// The pointer was seen outside the icon: drop the hook.
+    Left,
+}
+
+/// The message for one mouse event at `(x, y)`, or `None` for nothing.
+///
+/// `delta` is `Some` for a wheel event and `None` for a move. With an unknown
+/// or zero-sized rectangle nothing is forwarded. A wheel inside the rectangle
+/// becomes [`HookMessage::Wheel`]; a wheel or move outside it becomes
+/// [`HookMessage::Left`] so the UI drops the hook.
+pub fn hook_message(
+    rect: Option<IconRect>,
+    delta: Option<i16>,
+    x: i32,
+    y: i32,
+) -> Option<HookMessage> {
+    let rect = rect.filter(|rect| !rect.is_empty())?;
+    let inside = rect.contains(f64::from(x), f64::from(y));
+    match (delta, inside) {
+        (Some(delta), true) => Some(HookMessage::Wheel(delta)),
+        (None, true) => None,
+        (_, false) => Some(HookMessage::Left),
+    }
+}
+
+/// How long the wheel hook may go without activity over the icon before it is
+/// dropped.
+pub const HOOK_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether a hook last active at `last_activity` has timed out at `now`.
+pub fn hook_timed_out(last_activity: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_activity) >= HOOK_IDLE_TIMEOUT
+}
+
+/// The UI-side state of one wheel hook session.
+///
+/// It holds the precision-touchpad accumulator and whether the hook should
+/// stay installed. A [`HookMessage::Left`] ends the session and drops any
+/// partial notch, so a partial flick cannot combine with a later scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollSession {
+    active: bool,
+    accumulator: ScrollAccumulator,
+}
+
+impl ScrollSession {
+    /// Start a new session with an active hook and an empty accumulator.
+    pub fn new() -> Self {
+        Self {
+            active: true,
+            accumulator: ScrollAccumulator::default(),
+        }
+    }
+
+    /// Stop the session and drop any partial notch.
+    pub fn stop(&mut self) {
+        self.active = false;
+        self.accumulator.reset();
+    }
+
+    /// Whether the hook should stay installed.
+    pub fn is_active(self) -> bool {
+        self.active
+    }
+
+    /// The partial notch collected so far.
+    pub fn remainder(self) -> i32 {
+        self.accumulator.remainder()
+    }
+
+    /// Apply one hook message and return the whole wheel notches it made.
+    ///
+    /// A `Left` message ends the session; messages after it are ignored.
+    pub fn apply(&mut self, message: HookMessage) -> i32 {
+        match message {
+            HookMessage::Wheel(delta) if self.active => self.accumulator.push(i32::from(delta)),
+            HookMessage::Wheel(_) => 0,
+            HookMessage::Left => {
+                self.stop();
+                0
+            }
+        }
+    }
+}
+
+impl Default for ScrollSession {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(windows)]
@@ -254,13 +359,23 @@ mod hook {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, HHOOK, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
-        WM_MOUSEWHEEL,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
-    /// The hook callback has no user data, so the sender lives here.
-    static SENDER: OnceLock<Mutex<Option<Sender<i16>>>> = OnceLock::new();
+    use super::{HookMessage, IconRect, hook_message};
 
-    /// A `WH_MOUSE_LL` hook that only reports wheel deltas.
+    /// What the hook callback needs from the UI thread: where to send messages
+    /// and the last known icon rectangle in physical pixels.
+    #[derive(Default)]
+    struct Shared {
+        sender: Option<Sender<HookMessage>>,
+        rect: Option<IconRect>,
+    }
+
+    /// The low-level hook callback has no user data, so its state lives here.
+    static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
+
+    /// A `WH_MOUSE_LL` hook that only reports events over the tray icon.
     ///
     /// It must be created and dropped on the thread that pumps the UI message
     /// loop, because low-level hooks are delivered through that thread's
@@ -270,18 +385,21 @@ mod hook {
     }
 
     impl MouseHook {
-        /// Install the hook and return the wheel deltas it collects.
+        /// Install the hook and return the messages it collects.
         ///
-        /// Only call this while the cursor is over the tray icon. The returned
-        /// receiver gets a signed delta for every wheel event, which may be
-        /// smaller than one notch on a precision touchpad.
-        pub fn install() -> io::Result<(Self, Receiver<i16>)> {
+        /// Only call this while the cursor is over the tray icon. The hook
+        /// checks `rect` on every wheel and move event. The returned receiver
+        /// gets a signed delta for wheel events over the icon, which may be
+        /// smaller than one notch on a precision touchpad, and a "left" message
+        /// when the pointer is outside the icon.
+        pub fn install(rect: IconRect) -> io::Result<(Self, Receiver<HookMessage>)> {
             let (sender, receiver) = mpsc::channel();
             {
-                let mut slot = sender_slot()
+                let mut shared = shared()
                     .lock()
-                    .map_err(|_| io::Error::other("the tray scroll wheel sender is poisoned"))?;
-                *slot = Some(sender);
+                    .map_err(|_| io::Error::other("the tray scroll hook state is poisoned"))?;
+                shared.sender = Some(sender);
+                shared.rect = Some(rect);
             }
 
             // SAFETY: no pointer arguments; the returned module handle stays
@@ -289,7 +407,7 @@ mod hook {
             let module = match unsafe { GetModuleHandleW(None) } {
                 Ok(module) => module,
                 Err(error) => {
-                    clear_sender();
+                    clear_shared();
                     return Err(io::Error::other(format!(
                         "cannot get the app module: {error}"
                     )));
@@ -305,7 +423,7 @@ mod hook {
             } {
                 Ok(hook) => hook,
                 Err(error) => {
-                    clear_sender();
+                    clear_shared();
                     return Err(io::Error::other(format!(
                         "cannot install the mouse wheel hook: {error}"
                     )));
@@ -314,6 +432,15 @@ mod hook {
 
             Ok((Self { hook }, receiver))
         }
+
+        /// Update the icon rectangle the hook checks against every event.
+        pub fn set_rect(&self, rect: IconRect) {
+            if let Ok(mut shared) = shared().lock()
+                && shared.sender.is_some()
+            {
+                shared.rect = Some(rect);
+            }
+        }
     }
 
     impl Drop for MouseHook {
@@ -321,25 +448,31 @@ mod hook {
             // SAFETY: `hook` was returned by `SetWindowsHookExW` and is removed
             // exactly once, here. Same thread as installation, as Windows asks.
             let _ = unsafe { UnhookWindowsHookEx(self.hook) };
-            clear_sender();
+            clear_shared();
         }
     }
 
-    /// The low-level mouse hook: forward one wheel delta, else do nothing.
+    /// The low-level mouse hook: forward wheel deltas only over the icon.
     ///
     /// This runs on the UI thread inside the Win32 message loop. It must stay
-    /// tiny and non-blocking: it reads the event, posts the delta to the UI
+    /// tiny and non-blocking: it reads the event, posts the message to the UI
     /// timer and passes every event on. No monitor, window or Slint call.
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
-            // SAFETY: for WM_MOUSEWHEEL Windows passes a live MSLLHOOKSTRUCT in
-            // `lparam`; this only reads it until the callback returns.
-            let data = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let delta = ((data.mouseData >> 16) & 0xFFFF) as u16 as i16;
-            if let Ok(slot) = sender_slot().lock()
-                && let Some(sender) = slot.as_ref()
-            {
-                let _ = sender.send(delta);
+        if code >= 0 {
+            let message = wparam.0 as u32;
+            if message == WM_MOUSEWHEEL || message == WM_MOUSEMOVE {
+                // SAFETY: for WM_MOUSEWHEEL and WM_MOUSEMOVE Windows passes a
+                // live MSLLHOOKSTRUCT in `lparam`; this only reads it until the
+                // callback returns.
+                let data = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                let delta = (message == WM_MOUSEWHEEL)
+                    .then_some(((data.mouseData >> 16) & 0xFFFF) as u16 as i16);
+                if let Ok(shared) = shared().lock() {
+                    let forwarded = hook_message(shared.rect, delta, data.pt.x, data.pt.y);
+                    if let (Some(message), Some(sender)) = (forwarded, shared.sender.as_ref()) {
+                        let _ = sender.send(message);
+                    }
+                }
             }
         }
 
@@ -348,15 +481,17 @@ mod hook {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    /// The static sender slot, created on first use.
-    fn sender_slot() -> &'static Mutex<Option<Sender<i16>>> {
-        SENDER.get_or_init(|| Mutex::new(None))
+    /// The static hook state, created on first use.
+    fn shared() -> &'static Mutex<Shared> {
+        SHARED.get_or_init(|| Mutex::new(Shared::default()))
     }
 
-    /// Forget the sender so no delta can arrive after the hook is gone.
-    fn clear_sender() {
-        if let Ok(mut slot) = sender_slot().lock() {
-            *slot = None;
+    /// Forget the sender and rectangle so no delta can arrive after the hook
+    /// is gone.
+    fn clear_shared() {
+        if let Ok(mut shared) = shared().lock() {
+            shared.sender = None;
+            shared.rect = None;
         }
     }
 }
@@ -569,6 +704,91 @@ mod tests {
     fn a_zero_sized_icon_rect_contains_nothing() {
         let rect = IconRect::new(0.0, 0.0, 0.0, 0.0);
 
+        assert!(rect.is_empty());
         assert!(!rect.contains(0.0, 0.0));
+    }
+
+    #[test]
+    fn a_wheel_inside_the_icon_rect_forwards_its_delta() {
+        let rect = IconRect::new(100.0, 200.0, 16.0, 16.0);
+
+        assert_eq!(
+            hook_message(Some(rect), Some(120), 108, 208),
+            Some(HookMessage::Wheel(120))
+        );
+        assert_eq!(hook_message(Some(rect), None, 108, 208), None);
+    }
+
+    #[test]
+    fn a_wheel_outside_the_icon_rect_forwards_no_delta() {
+        let rect = IconRect::new(100.0, 200.0, 16.0, 16.0);
+
+        assert_eq!(
+            hook_message(Some(rect), Some(120), 99, 208),
+            Some(HookMessage::Left)
+        );
+        assert_eq!(
+            hook_message(Some(rect), Some(120), 116, 208),
+            Some(HookMessage::Left)
+        );
+        assert_eq!(
+            hook_message(Some(rect), Some(120), 108, 216),
+            Some(HookMessage::Left)
+        );
+        assert_eq!(
+            hook_message(Some(rect), None, 99, 208),
+            Some(HookMessage::Left)
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_zero_rect_forwards_nothing() {
+        let zero = IconRect::new(0.0, 0.0, 0.0, 0.0);
+
+        assert_eq!(hook_message(Some(zero), Some(120), 0, 0), None);
+        assert_eq!(hook_message(Some(zero), None, 0, 0), None);
+        assert_eq!(hook_message(None, Some(120), 0, 0), None);
+        assert_eq!(hook_message(None, None, 0, 0), None);
+    }
+
+    #[test]
+    fn a_left_message_removes_the_hook_state() {
+        let mut session = ScrollSession::new();
+
+        assert!(session.is_active());
+        assert_eq!(session.apply(HookMessage::Wheel(120)), 1);
+        assert!(session.is_active());
+
+        assert_eq!(session.apply(HookMessage::Left), 0);
+        assert!(!session.is_active());
+        assert_eq!(session.apply(HookMessage::Wheel(120)), 0);
+    }
+
+    #[test]
+    fn leaving_resets_the_accumulator() {
+        let mut session = ScrollSession::new();
+
+        assert_eq!(session.apply(HookMessage::Wheel(100)), 0);
+        assert_eq!(session.remainder(), 100);
+
+        session.apply(HookMessage::Left);
+        assert_eq!(session.remainder(), 0);
+
+        // A new session starts clean, so the old partial notch cannot combine.
+        let mut next = ScrollSession::new();
+        assert_eq!(next.apply(HookMessage::Wheel(20)), 0);
+        assert_eq!(next.remainder(), 20);
+    }
+
+    #[test]
+    fn the_hook_times_out_without_activity() {
+        let base = Instant::now();
+
+        assert!(!hook_timed_out(base, base));
+        assert!(!hook_timed_out(
+            base,
+            base + HOOK_IDLE_TIMEOUT - Duration::from_millis(1)
+        ));
+        assert!(hook_timed_out(base, base + HOOK_IDLE_TIMEOUT));
     }
 }
