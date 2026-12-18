@@ -8,6 +8,7 @@
 pub mod caps;
 pub mod connection;
 pub mod ddc;
+pub mod details;
 pub mod fake;
 pub mod hdr;
 pub mod identity;

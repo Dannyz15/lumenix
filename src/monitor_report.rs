@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::monitors::connection::{Connection, ConnectionInfo, OutputTechnology};
+use crate::monitors::details::{self, MonitorDetailsView, OTHER_CODES_HEADING};
 use crate::monitors::probe::ProbeResult;
 use crate::monitors::quirks::EdidId;
 use crate::monitors::{BackendKind, VcpCode, vcp};
@@ -95,6 +96,8 @@ pub struct ReportData {
     pub quirk_entry: Option<String>,
     /// Short summary for the issue form's "What works" field.
     pub works: String,
+    /// Read-only details reported by the monitor itself.
+    pub details: MonitorDetailsView,
     /// Lumenix version shown in the report.
     pub lumenix_version: String,
     /// Windows version shown in the report.
@@ -270,6 +273,9 @@ pub fn format_report(data: &ReportData) -> String {
     let _ = writeln!(text, "Lumenix version: {}", clean(&data.lumenix_version));
     let _ = writeln!(text, "Windows version: {}", clean(&data.windows_version));
 
+    text.push_str("\nMonitor details:\n");
+    format_report_details(&mut text, &data.details);
+
     text.push_str("\nWorking controls:");
     if data.working_controls.is_empty() {
         text.push_str(" none found\n");
@@ -315,6 +321,58 @@ pub fn format_report(data: &ReportData) -> String {
     }
 
     strip_serials(&text)
+}
+
+/// Add the read-only monitor details lines to a report.
+fn format_report_details(text: &mut String, details: &MonitorDetailsView) {
+    if let Some(status) = details.status.as_deref() {
+        let _ = writeln!(text, "- {}", clean(status));
+        return;
+    }
+
+    let mut any = false;
+    if let Some(value) = details.monitor_type.as_deref() {
+        let _ = writeln!(text, "- Type: {}", clean(value));
+        any = true;
+    }
+    if let Some(value) = details.model.as_deref() {
+        let _ = writeln!(text, "- Reported model: {}", clean(value));
+        any = true;
+    }
+    if let Some(value) = details.ddc_ci_version.as_deref() {
+        let _ = writeln!(text, "- {}", details::format_ddc_ci_version(value));
+        any = true;
+    }
+    if let Some(value) = details.firmware_version.as_deref() {
+        let _ = writeln!(text, "- Firmware version: {}", clean(value));
+        any = true;
+    }
+    if let Some(value) = details.usage_hours.as_deref() {
+        let _ = writeln!(text, "- Usage hours: {}", clean(value));
+        any = true;
+    }
+    if let Some(value) = details.display_technology.as_deref() {
+        let _ = writeln!(text, "- Display technology: {}", clean(value));
+        any = true;
+    }
+    if !details.reported_controls.is_empty() {
+        let _ = writeln!(
+            text,
+            "- Reported controls: {}",
+            clean(&details.reported_controls)
+        );
+        any = true;
+    }
+    if !details.other_codes.is_empty() {
+        let _ = writeln!(text, "{}:", OTHER_CODES_HEADING);
+        for line in &details.other_codes {
+            let _ = writeln!(text, "- {}", clean(line));
+        }
+        any = true;
+    }
+    if !any {
+        text.push_str("- Not reported\n");
+    }
 }
 
 /// Build the pre-filled GitHub issue link.
@@ -1129,6 +1187,7 @@ mod tests {
             backend: BackendKind::Ddc,
             quirk_entry: Some("MSI PRO MP251".to_owned()),
             works: "Working: Brightness, Contrast, Input".to_owned(),
+            details: MonitorDetailsView::default(),
             lumenix_version: "0.3.0".to_owned(),
             windows_version: "Windows 11 10.0.26100".to_owned(),
         }
@@ -1206,6 +1265,47 @@ mod tests {
 
         assert!(text.contains("Model: Dell P2422H"));
         assert!(text.contains("EDID: DEL 0xA0F1"));
+    }
+
+    #[test]
+    fn report_text_includes_monitor_details_and_other_codes() {
+        let mut data = sample_report();
+        data.details = MonitorDetailsView {
+            status: None,
+            monitor_type: Some("LCD".to_owned()),
+            model: Some("CND".to_owned()),
+            ddc_ci_version: Some("2.2".to_owned()),
+            firmware_version: Some("1.2".to_owned()),
+            usage_hours: Some("1,234 hours".to_owned()),
+            display_technology: Some("LCD".to_owned()),
+            reported_controls: "Brightness, contrast, input".to_owned(),
+            other_codes: vec!["0xE2 = 3 (max 10)".to_owned()],
+        };
+
+        let text = format_report(&data);
+
+        assert!(text.contains("Monitor details:"));
+        assert!(text.contains("- Type: LCD"));
+        assert!(text.contains("- Reported model: CND"));
+        assert!(text.contains("- DDC/CI version 2.2"));
+        assert!(text.contains("- Firmware version: 1.2"));
+        assert!(text.contains("- Usage hours: 1,234 hours"));
+        assert!(text.contains("- Display technology: LCD"));
+        assert!(text.contains("- Reported controls: Brightness, contrast, input"));
+        assert!(text.contains(OTHER_CODES_HEADING));
+        assert!(text.contains("- 0xE2 = 3 (max 10)"));
+
+        let mut laptop = sample_report();
+        laptop.details = MonitorDetailsView::with_status(details::LAPTOP_STATUS);
+        assert!(format_report(&laptop).contains("- Laptop screen (WMI)"));
+
+        let mut software = sample_report();
+        software.details = MonitorDetailsView::with_status(details::NO_DDC_STATUS);
+        assert!(format_report(&software).contains("- No DDC/CI answer"));
+
+        // No details and no status still produces a readable section.
+        let plain = format_report(&sample_report());
+        assert!(plain.contains("Monitor details:\n- Not reported"));
     }
 
     #[test]

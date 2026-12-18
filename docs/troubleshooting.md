@@ -1,6 +1,6 @@
 # Troubleshooting
 
-If a screen is missing or a control doesn't appear, start with **Settings → Monitors**. It lists each screen with its connection, backend, HDR state, working controls, picture controls and quirks entry.
+If a screen is missing or a control doesn't appear, start with **Settings → Monitors**. It lists each screen with its connection, backend, HDR state, working controls, picture controls, read-only **Monitor details** and quirks entry.
 
 <!-- screenshot: monitor card with the Software badge and the DDC/CI tip behind the ⓘ button -->
 
@@ -84,7 +84,7 @@ When a screen has a problem (no working controls, a Software fallback or a faile
 2. Click **Copy** to put it on the clipboard, or **Open GitHub issue** to open the monitor report form in your browser.
 3. In the GitHub form, say what works and what doesn't, then submit the issue yourself. Lumenix never uploads anything by itself.
 
-The report has the model name (including the brand and EDID name when Windows only reports a generic screen name), EDID maker code and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. Serial fields are removed, and the report has no device path, user folder or user name. If the GitHub link would be too long (about 8000 characters), the report is left out of the link and copied to the clipboard so you can paste it into the **Report data** box.
+The report has the model name (including the brand and EDID name when Windows only reports a generic screen name), EDID maker code and product code, capabilities string, probe result, connection, backend, Lumenix version and Windows version. It also includes the **Monitor details** block: type, reported model, DDC/CI version, firmware version, usage hours, display technology, known reported controls in plain words, and any other codes the monitor reports (including brand-specific codes `0xE0`–`0xFF`) with their current values. Lumenix only reads these codes and never changes them; a monitor that doesn't answer a read leaves that row out. Serial fields are removed, and the report has no device path, user folder or user name. If the GitHub link would be too long (about 8000 characters), the report is left out of the link and copied to the clipboard so you can paste it into the **Report data** box.
 
 ## Report my hub
 
