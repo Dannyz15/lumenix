@@ -129,6 +129,7 @@ export component SettingsWindow inherits Window {
     in property <string> update-version;
     in property <[string]> changelog-versions: [];
     in property <int> changelog-selected: -1;
+    in property <string> changelog-date: "";
     in property <[ChangelogLineData]> changelog-lines: [];
 
     // Hotkeys. The rows are in HotkeyAction order: brightness up, brightness
@@ -587,6 +588,7 @@ export component SettingsWindow inherits Window {
                             update-version: root.update-version;
                             changelog-versions: root.changelog-versions;
                             changelog-selected: root.changelog-selected;
+                            changelog-date: root.changelog-date;
                             changelog-lines: root.changelog-lines;
 
                             open-url(url) => { root.open-url(url); }

@@ -75,14 +75,14 @@ impl ChangelogView {
 
     /// Build a view from changelog text, starting on `running_version`.
     ///
-    /// The dropdown labels are in file order (newest first). An empty
-    /// `[Unreleased]` and the `Download` group are already left out by the
-    /// parser.
+    /// The dropdown labels are the version numbers in file order (newest
+    /// first). An empty `[Unreleased]` and the `Download` group are already
+    /// left out by the parser.
     pub fn from_text(text: &str, running_version: &str) -> Self {
         let sections = parse_changelog(text);
         let versions = sections
             .iter()
-            .map(ChangelogSection::title)
+            .map(|section| section.version.clone())
             .collect::<Vec<_>>();
         let selected = default_version_index(&sections, running_version);
         Self {
@@ -92,7 +92,7 @@ impl ChangelogView {
         }
     }
 
-    /// The dropdown labels, newest first, such as `1.0.0 — 2026-12-16`.
+    /// The dropdown labels, newest first, such as `1.0.0`.
     pub fn versions(&self) -> &[String] {
         &self.versions
     }
@@ -111,6 +111,17 @@ impl ChangelogView {
             Some(section) => section.lines.as_slice(),
             None => &[],
         }
+    }
+
+    /// The shown version's release date, formatted for Settings → About.
+    ///
+    /// Returns `None` when the version has no date, such as `Unreleased`.
+    pub fn release_date_text(&self) -> Option<String> {
+        let date = usize::try_from(self.selected)
+            .ok()
+            .and_then(|index| self.sections.get(index))
+            .and_then(|section| section.date.as_deref())?;
+        format_release_date(date)
     }
 
     /// Show the version at `index` from the dropdown.
@@ -140,6 +151,44 @@ fn default_version_index(sections: &[ChangelogSection], running_version: &str) -
         .position(|section| section.version == running_version)
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or(0)
+}
+
+/// Turn a `YYYY-MM-DD` changelog date into `Released 16 Dec 2026`.
+fn format_release_date(date: &str) -> Option<String> {
+    let mut parts = date.trim().split('-');
+    let year = parts.next()?;
+    let month = parts.next()?;
+    let day = parts.next()?;
+    if parts.next().is_some() || year.len() != 4 {
+        return None;
+    }
+    let year: u32 = year.parse().ok()?;
+    let month: u32 = month.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    let month = short_month_name(month)?;
+    Some(format!("Released {day} {month} {year}"))
+}
+
+/// The short English month name used in changelog dates.
+fn short_month_name(month: u32) -> Option<&'static str> {
+    Some(match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => return None,
+    })
 }
 
 /// Parse the changelog's version sections.
@@ -386,7 +435,29 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
             .map(String::as_str)
             .collect::<Vec<_>>();
 
-        assert_eq!(labels, vec!["1.2.0 — 2026-12-16", "1.1.0 — 2026-01-02"]);
+        assert_eq!(labels, vec!["1.2.0", "1.1.0"]);
+    }
+
+    #[test]
+    fn release_dates_are_formatted_for_the_about_row() {
+        let view = ChangelogView::from_text(NOTES, "1.2.0");
+        assert_eq!(
+            view.release_date_text().as_deref(),
+            Some("Released 16 Dec 2026")
+        );
+
+        let older = view.select(1);
+        assert_eq!(
+            older.release_date_text().as_deref(),
+            Some("Released 2 Jan 2026")
+        );
+
+        let undated =
+            ChangelogView::from_text("## [Unreleased]\n\n### Improved\n\n- Soon.\n", "Unreleased");
+        assert_eq!(undated.release_date_text(), None);
+
+        let invalid = ChangelogView::from_text("## [1.0.0] - 2026-13-01\n\n- Note.\n", "1.0.0");
+        assert_eq!(invalid.release_date_text(), None);
     }
 
     #[test]
@@ -516,7 +587,7 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
             .unwrap_or("");
 
         assert!(
-            label.starts_with(running),
+            label == running,
             "expected the selected version to be {running}, got {label:?}"
         );
         assert!(!view.lines().is_empty());

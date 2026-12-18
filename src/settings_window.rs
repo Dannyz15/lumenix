@@ -46,6 +46,7 @@ fn show_changelog(window: &SettingsWindow, view: &ChangelogView) {
         .collect::<Vec<_>>();
     window.set_changelog_versions(ModelRc::from(Rc::new(VecModel::from(versions))));
     window.set_changelog_selected(view.selected());
+    window.set_changelog_date(view.release_date_text().unwrap_or_default().into());
     window.set_changelog_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
 }
 
@@ -256,7 +257,7 @@ mod tests {
             .unwrap_or("");
 
         assert!(
-            label.starts_with(ABOUT_VERSION),
+            label == ABOUT_VERSION,
             "expected {ABOUT_VERSION}, got {label:?}"
         );
     }
