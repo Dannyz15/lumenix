@@ -4,6 +4,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+### Improved
+
+- **Settings → About:** **What's new** now shows one version at a time, chosen from a dropdown, with a link to all releases on GitHub.
+
 ## [1.0.0] - 2026-12-16
 
 The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.

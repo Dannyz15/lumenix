@@ -6,6 +6,7 @@ import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import {
     HelperText,
+    LinkButton,
     LinkRow,
     PageHeader,
     SectionTitle,
@@ -17,8 +18,8 @@ import {
     ToggleRow,
 } from "components.slint";
 
-// One line of the built-in changelog. Kinds: 0 = version heading,
-// 1 = subsection heading, 2 = bullet, 3 = paragraph.
+// One line of the built-in changelog. Kinds: 0 = subsection heading,
+// 1 = bullet, 2 = paragraph.
 export struct ChangelogLineData {
     kind: int,
     text: string,
@@ -29,19 +30,8 @@ component ChangelogLineView inherits VerticalLayout {
     in property <string> line-text;
 
     spacing: 0;
-    padding-top: root.kind == 0 ? SettingsSpacing.sm : 0px;
 
     if (root.kind == 0) : Text {
-        text: root.line-text;
-        font-size: 14px;
-        font-weight: 600;
-        color: Palette.foreground;
-        wrap: word-wrap;
-        max-width: SettingsSpacing.text-max-width;
-        accessible-role: text;
-    }
-
-    if (root.kind == 1) : Text {
         text: root.line-text;
         font-size: 12px;
         font-weight: 600;
@@ -51,7 +41,7 @@ component ChangelogLineView inherits VerticalLayout {
         accessible-role: text;
     }
 
-    if (root.kind == 2) : Text {
+    if (root.kind == 1) : Text {
         text: "•  " + root.line-text;
         font-size: 12px;
         color: Palette.foreground;
@@ -60,13 +50,253 @@ component ChangelogLineView inherits VerticalLayout {
         accessible-role: none;
     }
 
-    if (root.kind == 3) : Text {
+    if (root.kind == 2) : Text {
         text: root.line-text;
         font-size: 12px;
         color: Theme.secondary-text;
         wrap: word-wrap;
         max-width: SettingsSpacing.text-max-width;
         accessible-role: none;
+    }
+}
+
+// One version in the What's new dropdown.
+component VersionOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 30px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.accent-soft : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: item-focus;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 4px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.selected ? "✓" : "";
+            width: 14px;
+            font-size: 11px;
+            font-weight: 700;
+            color: Theme.accent-text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Palette.foreground;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    item-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (item-focus.has-focus) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+}
+
+// The version picker above the release notes. It shows the chosen version and
+// opens every version in a popup, like the per-app profile picker.
+component VersionDropdown inherits Rectangle {
+    in property <string> label: "Version";
+    in property <[string]> options: [];
+    in property <int> current-index: -1;
+    callback chosen(index: int);
+
+    width: 240px;
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: 4px;
+    background: touch.has-hover || popup.is-open ? Theme.hover : Theme.card;
+    border-width: 1px;
+    border-color: popup.is-open || focus-scope.has-focus ? Theme.accent : Theme.card-stroke;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-value: root.shown-text();
+    accessible-action-expand => { popup.show(); }
+    forward-focus: focus-scope;
+
+    pure function has-value() -> bool {
+        return root.current-index >= 0 && root.current-index < root.options.length;
+    }
+
+    pure function shown-text() -> string {
+        if (root.has-value()) {
+            return root.options[root.current-index];
+        }
+        return "No versions";
+    }
+
+    public function toggle() {
+        if (popup.is-open) {
+            popup.close();
+        } else {
+            popup.show();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 8px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.shown-text();
+            font-size: 12px;
+            color: root.has-value() ? Palette.foreground : Theme.disabled-text;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Image {
+            source: @image-url("../icons/chevron-down.svg");
+            width: 10px;
+            height: 10px;
+            colorize: Theme.secondary-text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return
+                || event.text == Key.DownArrow) {
+                root.toggle();
+                return accept;
+            }
+            if (event.text == Key.Escape && popup.is-open) {
+                popup.close();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (focus-scope.has-focus && !popup.is-open) : Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 4px;
+        background: transparent;
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: max(root.width, 220px);
+        height: min(max(root.options.length * 30px + 8px, 40px), 240px);
+        close-policy: close-on-click-outside;
+        forward-focus: options-focus;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 6px;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Theme.card-stroke;
+            clip: true;
+
+            options-focus := FocusScope {
+                x: 0;
+                y: 0;
+                width: 0;
+                height: 0;
+
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        popup.close();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            menu-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    width: menu-scroll.visible-width;
+                    height: max(self.preferred-height, menu-scroll.visible-height);
+                    padding: 4px;
+                    spacing: 1px;
+
+                    if (root.options.length == 0) : Text {
+                        text: "No release notes are available.";
+                        font-size: 12px;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    for option[index] in root.options : VersionOption {
+                        text: option;
+                        selected: index == root.current-index;
+                        clicked => {
+                            // Choose before closing: closing removes the
+                            // popup component, including this handler.
+                            root.chosen(index);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -78,12 +308,15 @@ export component AboutPage inherits VerticalLayout {
     in property <bool> update-available;
     in property <bool> update-busy;
     in property <string> update-version;
+    in property <[string]> changelog-versions: [];
+    in property <int> changelog-selected: -1;
     in property <[ChangelogLineData]> changelog-lines: [];
 
     callback open-url(url: string);
     callback update-check-toggled(checked: bool);
     callback check-now;
     callback install-update;
+    callback changelog-version-selected(index: int);
 
     vertical-stretch: 0;
     spacing: SettingsSpacing.page-gap;
@@ -193,28 +426,66 @@ export component AboutPage inherits VerticalLayout {
         SectionTitle { text: "What's new"; }
 
         SettingsCard {
-            changelog-scroll := ScrollView {
-                width: 100%;
-                height: 260px;
+            VerticalLayout {
+                padding: SettingsSpacing.card-padding;
+                spacing: SettingsSpacing.md;
 
-                VerticalLayout {
-                    width: changelog-scroll.visible-width;
-                    height: max(self.preferred-height, changelog-scroll.visible-height);
+                HorizontalLayout {
+                    spacing: SettingsSpacing.md;
+                    cross-axis-alignment: center;
                     alignment: start;
-                    padding: SettingsSpacing.card-padding;
-                    spacing: SettingsSpacing.xs;
 
-                    if (root.changelog-lines.length == 0) : Text {
-                        text: "No release notes are available.";
-                        font-size: 12px;
-                        color: Theme.secondary-text;
-                        wrap: word-wrap;
-                        accessible-role: none;
+                    Text {
+                        text: "Version";
+                        font-size: 13px;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                        accessible-role: text;
                     }
 
-                    for line[index] in root.changelog-lines : ChangelogLineView {
-                        kind: line.kind;
-                        line-text: line.text;
+                    VersionDropdown {
+                        label: "Version";
+                        options: root.changelog-versions;
+                        current-index: root.changelog-selected;
+                        chosen(index) => {
+                            root.changelog-version-selected(index);
+                        }
+                    }
+                }
+
+                changelog-scroll := ScrollView {
+                    width: 100%;
+                    height: min(changelog-content.preferred-height, 260px);
+
+                    changelog-content := VerticalLayout {
+                        width: changelog-scroll.visible-width;
+                        height: max(self.preferred-height, changelog-scroll.visible-height);
+                        alignment: start;
+                        spacing: SettingsSpacing.xs;
+
+                        if (root.changelog-lines.length == 0) : Text {
+                            text: "No release notes are available.";
+                            font-size: 12px;
+                            color: Theme.secondary-text;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+
+                        for line[index] in root.changelog-lines : ChangelogLineView {
+                            kind: line.kind;
+                            line-text: line.text;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    LinkButton {
+                        text: "View all releases on GitHub ↗";
+                        clicked => {
+                            root.open-url("https://github.com/Dannyz15/lumenix/releases");
+                        }
                     }
                 }
             }

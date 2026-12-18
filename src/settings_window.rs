@@ -5,6 +5,12 @@
 //! how Settings → Auto brightness writes the location date, so they can be
 //! tested without a window or a network.
 
+use std::rc::Rc;
+
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::app::ui::{ChangelogLineData, SettingsWindow};
+use crate::changelog::ChangelogView;
 use crate::schedule::LocalDateTime;
 
 /// The Lumenix version shown on Settings → About.
@@ -12,6 +18,36 @@ use crate::schedule::LocalDateTime;
 /// Cargo sets `CARGO_PKG_VERSION` from `Cargo.toml`, so About always shows the
 /// version that was built.
 pub const ABOUT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Send the compiled-in release notes to Settings → About.
+pub fn sync_changelog(window: &SettingsWindow) {
+    show_changelog(window, &ChangelogView::new(ABOUT_VERSION));
+}
+
+/// Show the version chosen in Settings → About's What's new dropdown.
+pub fn select_changelog_version(window: &SettingsWindow, index: i32) {
+    show_changelog(window, &ChangelogView::new(ABOUT_VERSION).select(index));
+}
+
+/// Put one What's new view into the window's Slint models.
+fn show_changelog(window: &SettingsWindow, view: &ChangelogView) {
+    let versions = view
+        .versions()
+        .iter()
+        .map(|title| SharedString::from(title.as_str()))
+        .collect::<Vec<_>>();
+    let lines = view
+        .lines()
+        .iter()
+        .map(|line| ChangelogLineData {
+            kind: line.kind.index(),
+            text: SharedString::from(line.text.as_str()),
+        })
+        .collect::<Vec<_>>();
+    window.set_changelog_versions(ModelRc::from(Rc::new(VecModel::from(versions))));
+    window.set_changelog_selected(view.selected());
+    window.set_changelog_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
+}
 
 /// The line under the update setting in Settings → About.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +243,22 @@ mod tests {
         assert_eq!(ABOUT_VERSION, version);
         assert!(!ABOUT_VERSION.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn the_about_changelog_starts_on_the_running_version() {
+        let view = ChangelogView::new(ABOUT_VERSION);
+        let selected = usize::try_from(view.selected()).unwrap_or(usize::MAX);
+        let label = view
+            .versions()
+            .get(selected)
+            .map(String::as_str)
+            .unwrap_or("");
+
+        assert!(
+            label.starts_with(ABOUT_VERSION),
+            "expected {ABOUT_VERSION}, got {label:?}"
+        );
     }
 
     #[test]

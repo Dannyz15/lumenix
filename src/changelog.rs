@@ -12,8 +12,6 @@ pub const CHANGELOG_TEXT: &str = include_str!("../CHANGELOG.md");
 /// How one line of the changelog should be drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangelogLineKind {
-    /// A version heading such as `0.4.0 — 2026-12-16` or `Unreleased`.
-    Version,
     /// A subsection heading such as `New` or `Improved`.
     Heading,
     /// A bullet point.
@@ -26,10 +24,9 @@ impl ChangelogLineKind {
     /// The integer written to the Slint model in `ChangelogLineData`.
     pub const fn index(self) -> i32 {
         match self {
-            Self::Version => 0,
-            Self::Heading => 1,
-            Self::Bullet => 2,
-            Self::Paragraph => 3,
+            Self::Heading => 0,
+            Self::Bullet => 1,
+            Self::Paragraph => 2,
         }
     }
 }
@@ -62,24 +59,87 @@ impl ChangelogSection {
     }
 }
 
-/// Parse the embedded changelog into the lines shown on Settings → About.
-pub fn about_lines() -> Vec<ChangelogLine> {
-    flatten_changelog(CHANGELOG_TEXT)
+/// The What's new view shown on Settings → About: one version at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangelogView {
+    sections: Vec<ChangelogSection>,
+    versions: Vec<String>,
+    selected: i32,
 }
 
-/// Flatten parsed sections into a version heading followed by their lines.
-pub fn flatten_changelog(text: &str) -> Vec<ChangelogLine> {
-    parse_changelog(text)
-        .into_iter()
-        .flat_map(|section| {
-            let title = section.title();
-            std::iter::once(ChangelogLine {
-                kind: ChangelogLineKind::Version,
-                text: title,
-            })
-            .chain(section.lines)
-        })
-        .collect()
+impl ChangelogView {
+    /// The embedded changelog, starting on `running_version`.
+    pub fn new(running_version: &str) -> Self {
+        Self::from_text(CHANGELOG_TEXT, running_version)
+    }
+
+    /// Build a view from changelog text, starting on `running_version`.
+    ///
+    /// The dropdown labels are in file order (newest first). An empty
+    /// `[Unreleased]` and the `Download` group are already left out by the
+    /// parser.
+    pub fn from_text(text: &str, running_version: &str) -> Self {
+        let sections = parse_changelog(text);
+        let versions = sections
+            .iter()
+            .map(ChangelogSection::title)
+            .collect::<Vec<_>>();
+        let selected = default_version_index(&sections, running_version);
+        Self {
+            sections,
+            versions,
+            selected,
+        }
+    }
+
+    /// The dropdown labels, newest first, such as `1.0.0 — 2026-12-16`.
+    pub fn versions(&self) -> &[String] {
+        &self.versions
+    }
+
+    /// Index of the shown version in [`Self::versions`], or -1 when empty.
+    pub fn selected(&self) -> i32 {
+        self.selected
+    }
+
+    /// Lines of the shown version, without its version heading.
+    pub fn lines(&self) -> &[ChangelogLine] {
+        match usize::try_from(self.selected)
+            .ok()
+            .and_then(|index| self.sections.get(index))
+        {
+            Some(section) => section.lines.as_slice(),
+            None => &[],
+        }
+    }
+
+    /// Show the version at `index` from the dropdown.
+    ///
+    /// An index outside the list keeps the current version, so a stale click
+    /// never leaves the box empty.
+    pub fn select(&self, index: i32) -> Self {
+        let in_range = usize::try_from(index)
+            .ok()
+            .is_some_and(|index| index < self.sections.len());
+        Self {
+            sections: self.sections.clone(),
+            versions: self.versions.clone(),
+            selected: if in_range { index } else { self.selected },
+        }
+    }
+}
+
+/// Choose the dropdown entry to show first: the running version when it is in
+/// the list, otherwise the newest one. Returns -1 when there are no versions.
+fn default_version_index(sections: &[ChangelogSection], running_version: &str) -> i32 {
+    if sections.is_empty() {
+        return -1;
+    }
+    sections
+        .iter()
+        .position(|section| section.version == running_version)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(0)
 }
 
 /// Parse the changelog's version sections.
@@ -234,9 +294,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn changelog_parses_sections_bullets_and_inline_markers() {
-        let text = "\
+    const NOTES: &str = "\
 # What's new in Lumenix
 
 Intro paragraph that is not part of a release.
@@ -260,9 +318,18 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
 
 ## [1.1.0] - 2026-01-02
 
+### Fixed
+
+- Older fix.
+
+### Good to know
+
 - Older note.
 ";
-        let sections = parse_changelog(text);
+
+    #[test]
+    fn changelog_parses_sections_bullets_and_inline_markers() {
+        let sections = parse_changelog(NOTES);
 
         assert_eq!(sections.len(), 2);
         assert_eq!(sections[0].version, "1.2.0");
@@ -301,8 +368,32 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
         assert_eq!(sections[1].date.as_deref(), Some("2026-01-02"));
         assert_eq!(
             sections[1].lines,
-            vec![line(ChangelogLineKind::Bullet, "Older note.")]
+            vec![
+                line(ChangelogLineKind::Heading, "Fixed"),
+                line(ChangelogLineKind::Bullet, "Older fix."),
+                line(ChangelogLineKind::Heading, "Good to know"),
+                line(ChangelogLineKind::Bullet, "Older note."),
+            ]
         );
+    }
+
+    #[test]
+    fn the_version_list_is_newest_first_with_dropdown_labels() {
+        let view = ChangelogView::from_text(NOTES, "1.2.0");
+        let labels = view
+            .versions()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+
+        assert_eq!(labels, vec!["1.2.0 — 2026-12-16", "1.1.0 — 2026-01-02"]);
+    }
+
+    #[test]
+    fn an_empty_unreleased_section_is_skipped() {
+        let view = ChangelogView::from_text(NOTES, "1.2.0");
+
+        assert!(view.versions().iter().all(|label| label != "Unreleased"));
     }
 
     #[test]
@@ -337,34 +428,98 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
     }
 
     #[test]
-    fn about_lines_include_a_version_heading_before_each_section() {
-        let text = "\
-## [Unreleased]
+    fn picking_a_version_shows_only_its_lines() {
+        let view = ChangelogView::from_text(NOTES, "1.2.0");
 
-## [0.4.0] - 2026-12-16
-
-### New
-
-- A release note.
-";
-        let lines = flatten_changelog(text);
-
+        assert_eq!(view.selected(), 0);
         assert_eq!(
-            lines,
+            view.lines().to_vec(),
             vec![
-                line(ChangelogLineKind::Version, "0.4.0 — 2026-12-16"),
                 line(ChangelogLineKind::Heading, "New"),
-                line(ChangelogLineKind::Bullet, "A release note."),
+                line(
+                    ChangelogLineKind::Bullet,
+                    "Feature one: it does a thing well."
+                ),
+                line(ChangelogLineKind::Bullet, "Plain bold and code bullet."),
+                line(ChangelogLineKind::Heading, "Improved"),
+                line(
+                    ChangelogLineKind::Paragraph,
+                    "A paragraph with a link and bold text."
+                ),
             ]
         );
+
+        let older = view.select(1);
+        assert_eq!(older.selected(), 1);
         assert_eq!(
-            ChangelogLineKind::Version.index(),
-            0,
-            "the Slint model kind must stay in step"
+            older.lines().to_vec(),
+            vec![
+                line(ChangelogLineKind::Heading, "Fixed"),
+                line(ChangelogLineKind::Bullet, "Older fix."),
+                line(ChangelogLineKind::Heading, "Good to know"),
+                line(ChangelogLineKind::Bullet, "Older note."),
+            ]
         );
-        assert_eq!(ChangelogLineKind::Heading.index(), 1);
-        assert_eq!(ChangelogLineKind::Bullet.index(), 2);
-        assert_eq!(ChangelogLineKind::Paragraph.index(), 3);
+
+        // A click outside the list keeps the current version.
+        assert_eq!(older.select(9).selected(), 1);
+        assert_eq!(older.select(-1).selected(), 1);
+    }
+
+    #[test]
+    fn the_download_group_is_left_out() {
+        let view = ChangelogView::from_text(NOTES, "1.2.0");
+
+        assert!(view.lines().iter().all(|line| line.text != "Download"
+            && !line.text.contains("setup.exe")
+            && !line.text.contains("below")));
+    }
+
+    #[test]
+    fn the_default_selection_follows_the_running_version() {
+        let running = ChangelogView::from_text(NOTES, "1.1.0");
+        assert_eq!(running.selected(), 1);
+        assert_eq!(
+            running.lines().to_vec(),
+            vec![
+                line(ChangelogLineKind::Heading, "Fixed"),
+                line(ChangelogLineKind::Bullet, "Older fix."),
+                line(ChangelogLineKind::Heading, "Good to know"),
+                line(ChangelogLineKind::Bullet, "Older note."),
+            ]
+        );
+
+        let missing = ChangelogView::from_text(NOTES, "0.9.0");
+        assert_eq!(missing.selected(), 0);
+        assert!(
+            missing
+                .lines()
+                .iter()
+                .any(|line| line.text.starts_with("Feature one:"))
+        );
+
+        let empty = ChangelogView::from_text("# What's new\n\n## [Unreleased]\n", "1.0.0");
+        assert_eq!(empty.selected(), -1);
+        assert!(empty.lines().is_empty());
+        assert!(empty.versions().is_empty());
+    }
+
+    #[test]
+    fn the_embedded_changelog_starts_on_the_running_version() {
+        let running = env!("CARGO_PKG_VERSION");
+        let view = ChangelogView::new(running);
+        let selected = usize::try_from(view.selected()).unwrap_or(usize::MAX);
+        let label = view
+            .versions()
+            .get(selected)
+            .map(String::as_str)
+            .unwrap_or("");
+
+        assert!(
+            label.starts_with(running),
+            "expected the selected version to be {running}, got {label:?}"
+        );
+        assert!(!view.lines().is_empty());
     }
 
     #[test]
@@ -372,14 +527,16 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
         let text = "\
 ## [1.0.0] - 2026-12-16
 
+### Improved
+
 - Open it with the \u{2699} button in the flyout.
 ";
-        let lines = flatten_changelog(text);
+        let lines = ChangelogView::from_text(text, "1.0.0").lines().to_vec();
 
         assert_eq!(
             lines,
             vec![
-                line(ChangelogLineKind::Version, "1.0.0 — 2026-12-16"),
+                line(ChangelogLineKind::Heading, "Improved"),
                 line(
                     ChangelogLineKind::Bullet,
                     "Open it with the gear button in the flyout."
@@ -391,25 +548,34 @@ Get **`lumenix_1.2.0_x64-setup.exe`** or the `.msi` below.
 
     #[test]
     fn the_embedded_changelog_has_readable_release_notes() {
-        let lines = about_lines();
+        let sections = parse_changelog(CHANGELOG_TEXT);
 
-        assert!(!lines.is_empty());
+        assert!(!sections.is_empty());
+        assert!(sections.iter().any(|section| section.version == "1.0.0"));
+        for section in &sections {
+            for line in &section.lines {
+                assert!(!line.text.contains("**"), "unclean line: {}", line.text);
+                assert!(
+                    line.text != "Download"
+                        && !line.text.contains("setup.exe")
+                        && !line.text.contains('\u{2699}'),
+                    "unexpected line: {}",
+                    line.text
+                );
+            }
+        }
         assert!(
-            lines
+            sections
                 .iter()
-                .any(|line| line.kind == ChangelogLineKind::Version
-                    && line.text.starts_with("0.4.0"))
-        );
-        assert!(!lines.iter().any(|line| line.text.contains("**")));
-        assert!(
-            !lines
-                .iter()
-                .any(|line| line.text == "Download" || line.text.contains('\u{2699}'))
-        );
-        assert!(
-            lines
-                .iter()
+                .flat_map(|section| &section.lines)
                 .any(|line| line.text.contains("gear button in the flyout"))
         );
+        assert_eq!(
+            ChangelogLineKind::Heading.index(),
+            0,
+            "the Slint model kind must stay in step"
+        );
+        assert_eq!(ChangelogLineKind::Bullet.index(), 1);
+        assert_eq!(ChangelogLineKind::Paragraph.index(), 2);
     }
 }
