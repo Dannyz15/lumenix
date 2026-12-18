@@ -43,7 +43,7 @@ Find its options in **Settings → Features → App**, directly under **Tray scr
 - **Tray scroll target**: **All screens** (default) or **Screen with the taskbar**.
 - **Tray scroll step**: **5%** (default) or **10%** per wheel notch.
 
-Lumenix only listens for the wheel while the pointer is over its tray icon and stops as soon as the pointer leaves. It also works for an icon in the hidden-icons flyout while that flyout is open. Small wheel movements from a precision touchpad add up until they make a whole notch.
+Lumenix only listens for the wheel while the pointer is over its tray icon and stops as soon as the pointer leaves. Each wheel event is checked against the icon's position too, so scrolling in a Windows menu or another window never changes brightness. It also works for an icon in the hidden-icons flyout while that flyout is open. Small wheel movements from a precision touchpad add up until they make a whole notch, and a partial notch is forgotten when the pointer leaves.
 
 If **Linked brightness** is on, scrolling always moves the linked master and keeps the gaps between screens, whatever the **Tray scroll target** is. With linked brightness off, the target decides which screens change; when Windows does not name a primary screen, the **Screen with the taskbar** target falls back to all screens.
 
