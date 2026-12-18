@@ -21,7 +21,6 @@ use slint::{
 use crate::app_watch::{self, AppWatch, RestorePoint, RuleAction, RuleState};
 use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
-use crate::changelog;
 use crate::cli;
 use crate::config::{self, AccentChoice, Config, SaveDebounce, StoredLocation, ThemeMode};
 use crate::controls::{self, Card};
@@ -57,7 +56,7 @@ pub(crate) mod ui {
 }
 
 use ui::{
-    AutoPointData, CardData, ChangelogLineData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
+    AutoPointData, CardData, FeatureData, Flyout, HotkeyRowData, MonitorRowData,
     Palette as UiPalette, PerAppRuleData, PictureControlData, ProfileRowData, SettingsWindow,
     Theme as UiTheme,
 };
@@ -202,7 +201,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
     let settings_state = Rc::new(SettingsState::default());
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
     settings_window.set_version(ABOUT_VERSION.into());
-    sync_changelog(&settings_window);
+    settings_window::sync_changelog(&settings_window);
     apply_theme(
         &window,
         &settings_window,
@@ -1041,18 +1040,6 @@ fn sync_settings_window(
     {
         resume_hotkeys(config, hotkeys, state);
     }
-}
-
-/// Send the release notes compiled into the app to Settings → About.
-fn sync_changelog(window: &SettingsWindow) {
-    let lines = changelog::about_lines()
-        .into_iter()
-        .map(|line| ChangelogLineData {
-            kind: line.kind.index(),
-            text: line.text.into(),
-        })
-        .collect::<Vec<_>>();
-    window.set_changelog_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
 }
 
 /// Build and send the Monitors page rows and report preview.
@@ -3525,6 +3512,13 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
 
     window.on_open_url(move |url| {
         open_in_browser(url.as_str());
+    });
+
+    let changelog_window = window.as_weak();
+    window.on_changelog_version_selected(move |index| {
+        if let Some(window) = changelog_window.upgrade() {
+            settings_window::select_changelog_version(&window, index);
+        }
     });
 
     // The master switch follows the same feature flag as the Features page.

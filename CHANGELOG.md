@@ -8,6 +8,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 - **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
 
+### Improved
+
+- **Settings → About:** **What's new** now shows one version at a time, chosen from a dropdown, with a link to all releases on GitHub.
+
 ### Fixed
 
 - **Tray scroll only over the tray icon:** scrolling the mouse wheel in Windows menus or other places no longer changes brightness. Lumenix now checks the pointer is over its tray icon on every scroll and stops listening as soon as it leaves.
