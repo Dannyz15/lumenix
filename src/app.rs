@@ -1470,14 +1470,32 @@ fn fit_to_content(window: &Flyout, state: &FlyoutState) {
         return;
     }
     let current = window.window().size();
-    let height = window.get_content_height().max(MIN_FLYOUT_HEIGHT);
-    let target = (height * scale).round() as u32;
+    let max_physical = window_style::max_flyout_height().filter(|&height| height > 0);
+    let max_logical = max_physical.map(|height| height as f32 / scale);
+    let mut height = flyout_height(window.get_content_height(), max_logical);
+    let mut target = (height * scale).round() as u32;
+    if let Some(max) = max_physical
+        && target > max as u32
+    {
+        target = max as u32;
+        height = target as f32 / scale;
+    }
     if current.height != target {
         let width = current.width as f32 / scale;
         window.window().set_size(LogicalSize::new(width, height));
         if let Some(native) = state.native.get() {
             window_style::reposition(native);
         }
+    }
+}
+
+/// The flyout height for `content`, at least [`MIN_FLYOUT_HEIGHT`] and no
+/// taller than `max_height` when the work area gives one.
+fn flyout_height(content: f32, max_height: Option<f32>) -> f32 {
+    let height = content.max(MIN_FLYOUT_HEIGHT);
+    match max_height {
+        Some(max) if max > 0.0 => height.min(max),
+        _ => height,
     }
 }
 
@@ -6679,6 +6697,15 @@ mod tests {
 
     fn value(current: u16, max: u16) -> VcpValue {
         VcpValue { current, max }
+    }
+
+    #[test]
+    fn flyout_height_keeps_short_content_and_caps_tall_content() {
+        assert_eq!(flyout_height(200.0, Some(1016.0)), 300.0);
+        assert_eq!(flyout_height(420.0, Some(1016.0)), 420.0);
+        assert_eq!(flyout_height(1119.0, Some(1016.0)), 1016.0);
+        assert_eq!(flyout_height(1119.0, None), 1119.0);
+        assert_eq!(flyout_height(400.0, Some(250.0)), 250.0);
     }
 
     fn msi_card() -> Card {

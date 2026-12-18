@@ -4,7 +4,7 @@
 // that the worker will provide in the next issue, and its default value is
 // sample data so `slint-viewer ui/flyout.slint` shows a realistic flyout.
 
-import { Palette } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 import { Theme } from "theme.slint";
 
@@ -2297,30 +2297,40 @@ export component Flyout inherits Window {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: 12px;
+                card-scroll := ScrollView {
+                    preferred-height: cards.preferred-height;
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
 
-                    for card[index] in root.cards : MonitorCard {
-                        card: card;
-                        input-power-enabled: root.input-power-enabled;
-                        linked-enabled: root.linked-enabled;
-                        brightness-changed(value) => { root.brightness-changed(index, value); }
-                        sdr-brightness-changed(value) => { root.sdr-brightness-changed(index, value); }
-                        open-hdr-settings => { root.open-hdr-settings(); }
-                        contrast-changed(value) => { root.contrast-changed(index, value); }
-                        preset-selected(preset) => { root.preset-selected(index, preset); }
-                        gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
-                        input-selected(value) => { root.input-selected(index, value); }
-                        power-off-clicked => { root.power-off-clicked(index); }
-                        report-clicked => { root.report-monitor(index); }
-                        hubs-clicked => { root.open-hubs(); }
-                        report-hub-clicked => { root.report-hub(index); }
-                        picture-changed(code, value) => { root.picture-changed(index, code, value); }
-                    }
+                    cards := VerticalLayout {
+                        width: card-scroll.visible-width;
+                        height: max(self.preferred-height, card-scroll.visible-height);
+                        alignment: start;
+                        spacing: 12px;
 
-                    if (root.linked-visible && root.linked-enabled) : AllScreensCard {
-                        value: root.linked-master;
-                        changed(value) => { root.linked-brightness-changed(value); }
+                        for card[index] in root.cards : MonitorCard {
+                            card: card;
+                            input-power-enabled: root.input-power-enabled;
+                            linked-enabled: root.linked-enabled;
+                            brightness-changed(value) => { root.brightness-changed(index, value); }
+                            sdr-brightness-changed(value) => { root.sdr-brightness-changed(index, value); }
+                            open-hdr-settings => { root.open-hdr-settings(); }
+                            contrast-changed(value) => { root.contrast-changed(index, value); }
+                            preset-selected(preset) => { root.preset-selected(index, preset); }
+                            gain-changed(channel, value) => { root.gain-changed(index, channel, value); }
+                            input-selected(value) => { root.input-selected(index, value); }
+                            power-off-clicked => { root.power-off-clicked(index); }
+                            report-clicked => { root.report-monitor(index); }
+                            hubs-clicked => { root.open-hubs(); }
+                            report-hub-clicked => { root.report-hub(index); }
+                            picture-changed(code, value) => { root.picture-changed(index, code, value); }
+                        }
+
+                        if (root.linked-visible && root.linked-enabled) : AllScreensCard {
+                            value: root.linked-master;
+                            changed(value) => { root.linked-brightness-changed(value); }
+                        }
                     }
                 }
 

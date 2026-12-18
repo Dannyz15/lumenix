@@ -45,6 +45,12 @@ pub struct Position {
     pub y: i32,
 }
 
+/// Largest height a flyout can have inside `work_area`, keeping `margin` from
+/// both the top and the bottom edge.
+pub fn max_height(work_area: Rect, margin: i32) -> i32 {
+    (work_area.bottom - work_area.top - 2 * margin).max(0)
+}
+
 /// Where to place a flyout of `size` inside `work_area`, next to the taskbar.
 ///
 /// The flyout sits at the end of the taskbar: bottom-right for a bottom
@@ -216,6 +222,20 @@ pub fn bring_to_front(hwnd: isize) {
 #[cfg(not(windows))]
 pub fn bring_to_front(_hwnd: isize) {}
 
+/// The maximum flyout height in physical pixels for the taskbar's screen.
+///
+/// Uses the same work area as [`reposition`], minus [`MARGIN`] above and below.
+#[cfg(windows)]
+pub fn max_flyout_height() -> Option<i32> {
+    platform::max_flyout_height()
+}
+
+/// The maximum flyout height, when the platform can report a work area.
+#[cfg(not(windows))]
+pub fn max_flyout_height() -> Option<i32> {
+    None
+}
+
 /// Move `hwnd` back to the taskbar corner, for example after the flyout grew.
 #[cfg(windows)]
 pub fn reposition(hwnd: isize) {
@@ -265,7 +285,7 @@ mod platform {
     };
     use windows::core::BOOL;
 
-    use super::{MARGIN, Rect, Size, TaskbarEdge, osd_style, position, taskbar_style};
+    use super::{MARGIN, Rect, Size, TaskbarEdge, max_height, osd_style, position, taskbar_style};
 
     /// Apply the Windows 11 look to the Slint window and return its HWND.
     ///
@@ -359,6 +379,11 @@ mod platform {
         // SAFETY: the caller passes a handle returned by `apply`, for a window
         // that is still alive. Only the position changes.
         place_at_taskbar(HWND(hwnd as *mut c_void));
+    }
+
+    /// The largest flyout height that fits in the taskbar screen's work area.
+    pub fn max_flyout_height() -> Option<i32> {
+        work_area().map(|area| max_height(area, MARGIN))
     }
 
     /// Whether the window still has the foreground, used to close the flyout
@@ -578,6 +603,18 @@ mod tests {
         assert_eq!(osd_style(0), 0x0808_00A0);
         // Unrelated extended-style bits are preserved.
         assert_eq!(osd_style(0x40100), 0x0808_01A0);
+    }
+
+    #[test]
+    fn max_height_keeps_the_usual_margin_inside_the_work_area() {
+        assert_eq!(max_height(work_area(), MARGIN), 1016);
+        let tiny = Rect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 20,
+        };
+        assert_eq!(max_height(tiny, MARGIN), 0);
     }
 
     #[test]
