@@ -75,7 +75,9 @@ $Extra
 
     Push-Location $Worktree
     try {
-        opencode run @sessionArgs `
+        # --standalone: a private OpenCode server that ends with this process,
+        # so stopping the worker also stops its session.
+        opencode run --standalone @sessionArgs `
             --model $Model `
             --auto `
             --archived `
@@ -96,7 +98,9 @@ else {
     Write-Host "Lumenix worker: issue #$Issue -> $Model"
     Write-Host "Log: $Log"
 
-    opencode run `
+    # --standalone: a private OpenCode server that ends with this process,
+    # so stopping the worker also stops its session.
+    opencode run --standalone `
         --worktree "issue-$Issue" `
         --model $Model `
         --auto `
