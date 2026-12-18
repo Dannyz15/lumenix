@@ -842,7 +842,7 @@ impl Worker {
         value: u16,
     ) -> Option<Result<u16>> {
         let controls = self.picture_controls.get(id)?;
-        Some(match controls.iter().find(|control| control.code == code) {
+        Some(match controls.iter().find(|control| control.covers(code)) {
             Some(control) => vendor::checked_write(control, value),
             None => Err(Error::Unsupported(code)),
         })
@@ -4286,18 +4286,46 @@ values = { 0 = "Off", 1 = "Low", 2 = "High" }
             controls,
             vec![
                 (vcp::DISPLAY_MODE, "Display mode", "Movie".to_owned()),
+                (vcp::IMAGE_MODE, "Image mode", "Vivid".to_owned()),
+                (
+                    vcp::COLOR_TEMPERATURE,
+                    "Colour temperature",
+                    "6500".to_owned()
+                ),
+                (vcp::SATURATION, "Saturation", "60".to_owned()),
+                (vcp::HUE, "Hue", "50".to_owned()),
+                (vcp::RED_BLACK_LEVEL, "Black level", "50".to_owned()),
                 (vcp::SHARPNESS, "Sharpness", "60".to_owned()),
                 (vcp::GAMMA, "Gamma", "2".to_owned()),
+                (vcp::SCALING, "Scaling", "No scaling".to_owned()),
                 (VcpCode(0xE3), "Blue light", "Low".to_owned()),
             ]
         );
+        let writes = fake.lock()?.writes.clone();
         assert!(
-            fake.lock()?
-                .writes
-                .iter()
-                .all(|(_, code, _)| *code != vcp::DISPLAY_MODE && *code != VcpCode(0xE3)),
-            "display mode and vendor picture codes must not be test-written"
+            writes.iter().all(|(_, code, _)| *code != vcp::DISPLAY_MODE
+                && *code != vcp::IMAGE_MODE
+                && *code != vcp::SCALING
+                && *code != VcpCode(0xE3)),
+            "display mode, image mode, scaling and vendor picture codes must not be test-written"
         );
+        for (code, value) in [
+            (vcp::COLOR_TEMPERATURE, 6500),
+            (vcp::RED_BLACK_LEVEL, 50),
+            (vcp::GREEN_BLACK_LEVEL, 50),
+            (vcp::BLUE_BLACK_LEVEL, 50),
+            (vcp::SATURATION, 60),
+            (vcp::HUE, 50),
+            (vcp::SHARPNESS, 60),
+            (vcp::GAMMA, 2),
+        ] {
+            assert!(
+                writes
+                    .iter()
+                    .any(|(_, written, written_value)| *written == code && *written_value == value),
+                "{code} should be write-back tested with its current value"
+            );
+        }
         Ok(())
     }
 

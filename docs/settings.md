@@ -49,7 +49,7 @@ This page shows what Lumenix knows about each screen, with each monitor in one c
 
 Each monitor card has these buttons aligned on the right in one row:
 
-- **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result. It only writes back the value it just read and never sends factory reset.
+- **Probe again** re-checks that monitor's safe controls on the worker thread and updates the cached result. It only writes back the value it just read for sliders, reads display mode, image mode and scaling without writing them, and never sends factory reset.
 - **Report my monitor** opens a report preview. **Copy** puts the report on the clipboard, and **Open GitHub issue** opens the monitor report form in your browser with the fields filled in. **Hide report** closes the preview.
 - **Report my hub** opens the same style of preview for a hub report.
 
@@ -108,7 +108,7 @@ Directly under **Tray scroll** are its two options:
 | --- | --- | --- |
 | **Input & power** | Off | Shows an **Input** picker and power button on cards whose monitor reports them. The first switch or turn-off asks with **Don't ask again**. Also enables the optional **Turn off all screens** and **Next input** hotkeys. Turning it off hides the controls. |
 | **USB monitors** | On | Controls USB monitors such as Apple Studio Display, Pro Display XDR and LG UltraFine (brightness only). Turning it off stops USB enumeration and their cards disappear until it is turned back on. |
-| **Picture modes** | On | Shows the collapsed **Picture** section on cards when the monitor reports picture controls: display mode, sharpness, gamma and brand-specific picture controls. Also lists them read-only in **Settings → Monitors**. Turning it off hides them. |
+| **Picture modes** | On | Shows the collapsed **Picture** section on cards when the monitor reports picture controls: display mode, image mode, colour temperature, saturation, hue, black level, sharpness, gamma, scaling and brand-specific picture controls. Also lists them read-only in **Settings → Monitors**. Turning it off hides them. |
 | **Auto-detect** | On | Checks each monitor model once to find out which controls really work, and caches the result. Controls that fail the check are hidden. Turning it off trusts the monitor's capabilities string and quirks only, with no probing. |
 
 ### App

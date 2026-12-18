@@ -40,10 +40,15 @@ Some monitors also offer picture controls. When they do, a collapsed **Picture**
 A control is only offered when the monitor lists it and **Auto-detect** confirms it works. The section can contain:
 
 - **Display mode** (MCCS `0xDC`), a dropdown with the monitor's modes such as **Standard/Default**, **Productivity**, **Mixed**, **Movie**, **User defined**, **Games** and **Sports**. A model quirk can rename these values or add other names.
-- **Sharpness** and **Gamma** sliders, when the monitor reports them.
+- **Image mode** (MCCS `0xDB`), a dropdown with the values the monitor lists. A model quirk can give these values friendly names.
+- **Colour temperature** (MCCS `0x0C`), a slider. When the monitor reports colour temperature in Kelvin, the slider moves in 100 K steps; otherwise it uses the monitor's raw scale.
+- **Saturation** (MCCS `0x8A`) and **Hue** (MCCS `0x90`) sliders, when the monitor reports them.
+- **Black level** (MCCS `0x6C`, `0x6E`, `0x70`). When a monitor reports all three channels, they share one **Black level** slider; otherwise each channel it reports has its own slider.
+- **Sharpness** (MCCS `0x87`) and **Gamma** (MCCS `0x72`) sliders, when the monitor reports them.
+- **Scaling** (MCCS `0x86`), a dropdown with the values from the monitor's capabilities and MCCS names such as **No scaling**, **Max image**, **Max vertical**, **Max horizontal** and **Max no distortion**.
 - Brand-specific picture controls from Lumenix's quirks database, such as **Blue light**. A named brand mode uses a dropdown; a continuous one uses a slider.
 
-List controls only accept values the monitor lists. Sliders are clamped to the monitor's maximum. Changing a picture control goes through the worker thread, like every other monitor change, and marks the profile button **Custom** when a profile is active.
+Values the monitor reports that have no standard or quirk name show as **Mode N** (for example, **Mode 14**). List controls only accept values the monitor lists. Sliders are clamped to the monitor's maximum. **Auto-detect** reads list controls such as display mode, image mode and scaling without test-writing them; continuous picture sliders are checked by writing back the value just read. Changing a picture control goes through the worker thread, like every other monitor change, and marks the profile button **Custom** when a profile is active.
 
 **Settings → Monitors** lists each screen's picture controls read-only. Turn **Picture modes** off in **Settings → Features** to hide the **Picture** section on every card and the picture controls on the Monitors page.
 

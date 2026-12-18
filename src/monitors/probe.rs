@@ -12,9 +12,12 @@
 //!   colour preset is already Custom (`0x0B`) or the monitor has no `0x14`.
 //!   Writing a gain on many monitors switches the preset to Custom, so
 //!   otherwise the gains are read only and just need a successful read.
-//! - Sharpness `0x87` and gamma `0x72` are picture controls and are checked
-//!   by writing back the value just read, like brightness.
-//! - Input `0x60`, power mode `0xD6`, display mode `0xDC` and quirk-listed
+//! - Continuous picture controls (sharpness `0x87`, gamma `0x72`, colour
+//!   temperature `0x0C`, saturation `0x8A`, hue `0x90` and the RGB black
+//!   levels `0x6C`/`0x6E`/`0x70`) are checked by writing back the value just
+//!   read, like brightness.
+//! - Input `0x60`, power mode `0xD6`, the non-continuous picture lists
+//!   (display mode `0xDC`, image mode `0xDB`, scaling `0x86`) and quirk-listed
 //!   vendor picture codes (`0xE0`-`0xFF`) are read only and are never
 //!   test-written.
 //! - Factory reset `0x04` is never read or written.
@@ -42,11 +45,11 @@ use crate::config::Config;
 ///
 /// Bump this when the decisions below change, so old cache entries are probed
 /// again on the next start.
-pub const PROBE_VERSION: u32 = 3;
+pub const PROBE_VERSION: u32 = 4;
 
 /// VCP codes that are checked by reading, writing the same value back, and
 /// reading again.
-pub const WRITE_BACK_CODES: [VcpCode; 8] = [
+pub const WRITE_BACK_CODES: [VcpCode; 14] = [
     vcp::BRIGHTNESS,
     vcp::CONTRAST,
     vcp::COLOR_PRESET,
@@ -55,6 +58,12 @@ pub const WRITE_BACK_CODES: [VcpCode; 8] = [
     vcp::BLUE_GAIN,
     vcp::SHARPNESS,
     vcp::GAMMA,
+    vcp::COLOR_TEMPERATURE,
+    vcp::RED_BLACK_LEVEL,
+    vcp::GREEN_BLACK_LEVEL,
+    vcp::BLUE_BLACK_LEVEL,
+    vcp::SATURATION,
+    vcp::HUE,
 ];
 
 /// VCP codes the fallback probes by reading only.
@@ -65,7 +74,16 @@ pub const WRITE_BACK_CODES: [VcpCode; 8] = [
 const FALLBACK_READ_ONLY_CODES: [VcpCode; 2] = [vcp::INPUT_SOURCE, vcp::DISPLAY_MODE];
 
 /// VCP codes that are read only when the capabilities string lists them.
-const CAPS_READ_ONLY_CODES: [VcpCode; 3] = [vcp::INPUT_SOURCE, vcp::POWER_MODE, vcp::DISPLAY_MODE];
+///
+/// The picture lists (`0xDC`, `0xDB`, `0x86`) are never test-written because a
+/// read-back cannot prove a non-continuous mode write is safe.
+const CAPS_READ_ONLY_CODES: [VcpCode; 5] = [
+    vcp::INPUT_SOURCE,
+    vcp::POWER_MODE,
+    vcp::DISPLAY_MODE,
+    vcp::IMAGE_MODE,
+    vcp::SCALING,
+];
 
 /// The result of probing one monitor model.
 ///
@@ -536,6 +554,26 @@ mod tests {
                         current: 0x01,
                         max: 0x0F,
                     },
+                    vcp::IMAGE_MODE => VcpValue {
+                        current: 0x01,
+                        max: 0x03,
+                    },
+                    vcp::SCALING => VcpValue {
+                        current: 0x01,
+                        max: 0x05,
+                    },
+                    vcp::COLOR_TEMPERATURE => VcpValue {
+                        current: 6500,
+                        max: 9300,
+                    },
+                    vcp::RED_BLACK_LEVEL
+                    | vcp::GREEN_BLACK_LEVEL
+                    | vcp::BLUE_BLACK_LEVEL
+                    | vcp::SATURATION
+                    | vcp::HUE => VcpValue {
+                        current: 50,
+                        max: 100,
+                    },
                     _ => VcpValue { current: 1, max: 1 },
                 };
                 (code, value)
@@ -600,6 +638,91 @@ mod tests {
             assert_eq!(plan.write_back, WRITE_BACK_CODES.to_vec());
             assert_eq!(plan.read_only, vec![vcp::INPUT_SOURCE, vcp::DISPLAY_MODE]);
         }
+    }
+
+    #[test]
+    fn plan_checks_new_picture_sliders_by_write_back_and_lists_read_only() -> TestResult {
+        let caps_text = "type(LCD)vcp(10 0C 6C 6E 70 86(01 02) 8A 90 DB(01 02) DC(00 01))";
+        let plan = plan(Some(caps_text));
+
+        assert!(!plan.fallback);
+        assert_eq!(
+            plan.write_back,
+            vec![
+                vcp::BRIGHTNESS,
+                vcp::COLOR_TEMPERATURE,
+                vcp::RED_BLACK_LEVEL,
+                vcp::GREEN_BLACK_LEVEL,
+                vcp::BLUE_BLACK_LEVEL,
+                vcp::SATURATION,
+                vcp::HUE,
+            ]
+        );
+        assert_eq!(
+            plan.read_only,
+            vec![vcp::DISPLAY_MODE, vcp::IMAGE_MODE, vcp::SCALING]
+        );
+
+        let id = MonitorId(r"DISPLAY\TST0165\PROBE".into());
+        let codes_to_answer = [
+            vcp::BRIGHTNESS,
+            vcp::COLOR_TEMPERATURE,
+            vcp::RED_BLACK_LEVEL,
+            vcp::GREEN_BLACK_LEVEL,
+            vcp::BLUE_BLACK_LEVEL,
+            vcp::SATURATION,
+            vcp::HUE,
+            vcp::DISPLAY_MODE,
+            vcp::IMAGE_MODE,
+            vcp::SCALING,
+        ];
+        let monitor = FakeMonitor {
+            info: MonitorInfo {
+                id: id.clone(),
+                name: "New picture monitor".into(),
+                kind: BackendKind::Fake,
+                silent: false,
+            },
+            caps: Some(caps_text.into()),
+            values: monitor_values(&codes_to_answer),
+            lying: BTreeSet::new(),
+            gains_switch_preset: false,
+            self_change: None,
+        };
+        let mut backend = FakeBackend::new(vec![monitor]);
+
+        let result = probe(&mut backend, &id, Some(caps_text));
+
+        assert_eq!(
+            result.working,
+            codes(&[0x10, 0x0C, 0x6C, 0x6E, 0x70, 0x8A, 0x90, 0xDB, 0x86, 0xDC])
+        );
+        for (code, value) in [
+            (vcp::COLOR_TEMPERATURE, 6500),
+            (vcp::RED_BLACK_LEVEL, 50),
+            (vcp::GREEN_BLACK_LEVEL, 50),
+            (vcp::BLUE_BLACK_LEVEL, 50),
+            (vcp::SATURATION, 50),
+            (vcp::HUE, 50),
+        ] {
+            assert!(
+                backend.writes.iter().any(|(_, written, written_value)| {
+                    *written == code && *written_value == value
+                }),
+                "{code} should be write-back tested with its current value"
+            );
+        }
+        assert!(
+            backend
+                .writes
+                .iter()
+                .all(|(_, code, _)| *code != vcp::DISPLAY_MODE
+                    && *code != vcp::IMAGE_MODE
+                    && *code != vcp::SCALING
+                    && *code != vcp::FACTORY_RESET),
+            "non-continuous picture lists must never be test-written"
+        );
+        Ok(())
     }
 
     #[test]

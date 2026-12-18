@@ -94,9 +94,14 @@ pub fn capture(
                 values.green = current(&state.values, vcp::GREEN_GAIN);
                 values.blue = current(&state.values, vcp::BLUE_GAIN);
                 for control in present_picture_controls(state) {
-                    values
-                        .picture_controls
-                        .insert(control.code.to_string(), control.current);
+                    for code in control.codes() {
+                        let value = state
+                            .values
+                            .get(&code)
+                            .map(|value| value.current)
+                            .unwrap_or(control.current);
+                        values.picture_controls.insert(code.to_string(), value);
+                    }
                 }
             }
             (state.info.id.0.clone(), values)
@@ -176,7 +181,7 @@ pub fn commands(profile: &Profile, monitors: &[MonitorState]) -> Vec<Command> {
             let Some(code) = vendor::parse_code_key(code_text) else {
                 continue;
             };
-            let Some(control) = controls.iter().find(|control| control.code == code) else {
+            let Some(control) = controls.iter().find(|control| control.covers(code)) else {
                 continue;
             };
             let Ok(value) = vendor::checked_write(control, *value) else {
@@ -681,6 +686,129 @@ mod tests {
         );
 
         assert!(commands(&profile, &[state]).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn capture_and_apply_new_picture_controls_with_colour() -> TestResult {
+        let caps_text = "vcp(0C 6C 6E 70 86(01 02) 8A 90 DB(01 02) DC(01 03))";
+        let caps = caps::parse(caps_text)?;
+        let probe_codes = [
+            vcp::COLOR_TEMPERATURE,
+            vcp::RED_BLACK_LEVEL,
+            vcp::GREEN_BLACK_LEVEL,
+            vcp::BLUE_BLACK_LEVEL,
+            vcp::SCALING,
+            vcp::SATURATION,
+            vcp::HUE,
+            vcp::IMAGE_MODE,
+            vcp::DISPLAY_MODE,
+        ];
+        let probe = crate::monitors::probe::ProbeResult {
+            working: probe_codes.into_iter().collect(),
+            probed_at: 1,
+            version: crate::monitors::probe::PROBE_VERSION,
+        };
+        let values = BTreeMap::from([
+            (vcp::COLOR_TEMPERATURE, value(6500, 9300)),
+            (vcp::RED_BLACK_LEVEL, value(40, 100)),
+            (vcp::GREEN_BLACK_LEVEL, value(42, 100)),
+            (vcp::BLUE_BLACK_LEVEL, value(44, 100)),
+            (vcp::SCALING, value(1, 5)),
+            (vcp::SATURATION, value(55, 100)),
+            (vcp::HUE, value(45, 100)),
+            (vcp::IMAGE_MODE, value(1, 2)),
+            (vcp::DISPLAY_MODE, value(3, 15)),
+        ]);
+        let mut state = msi_state();
+        state.caps = Some(caps.clone());
+        state.values = values.clone();
+        state.quirk = None;
+        state.probe = Some(probe.clone());
+        state.picture_controls =
+            vendor::controls_from_parts(&caps, None, &BTreeMap::new(), Some(&probe), &values);
+        assert_eq!(state.picture_controls.len(), 7);
+
+        let mut captured = capture("New pictures", true, std::slice::from_ref(&state));
+        let saved = captured
+            .monitors
+            .get_mut(&state.info.id.0)
+            .ok_or("the saved values are missing")?;
+        assert_eq!(
+            saved.picture_controls,
+            BTreeMap::from([
+                ("0x0C".to_owned(), 6500),
+                ("0x6C".to_owned(), 40),
+                ("0x6E".to_owned(), 42),
+                ("0x70".to_owned(), 44),
+                ("0x86".to_owned(), 1),
+                ("0x8A".to_owned(), 55),
+                ("0x90".to_owned(), 45),
+                ("0xDB".to_owned(), 1),
+                ("0xDC".to_owned(), 3),
+            ])
+        );
+
+        saved.brightness = Some(40);
+        saved.picture_controls.insert("0x0C".to_owned(), 20_000);
+        saved.picture_controls.insert("0x6C".to_owned(), 500);
+        saved.picture_controls.insert("0x6E".to_owned(), 80);
+        saved.picture_controls.insert("0x70".to_owned(), 70);
+        saved.picture_controls.insert("0x86".to_owned(), 9);
+        saved.picture_controls.insert("0x8A".to_owned(), 500);
+        saved.picture_controls.insert("0xDB".to_owned(), 2);
+        let id = state.info.id.clone();
+
+        assert_eq!(
+            commands(&captured, &[state]),
+            vec![
+                Command::SetBrightness {
+                    id: id.clone(),
+                    value: 40,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::COLOR_TEMPERATURE,
+                    value: 9300,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::RED_BLACK_LEVEL,
+                    value: 100,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::GREEN_BLACK_LEVEL,
+                    value: 80,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::BLUE_BLACK_LEVEL,
+                    value: 70,
+                },
+                // 0x86 value 9 is not listed by the monitor, so it is skipped.
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::SATURATION,
+                    value: 100,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::HUE,
+                    value: 45,
+                },
+                Command::SetVcp {
+                    id: id.clone(),
+                    code: vcp::IMAGE_MODE,
+                    value: 2,
+                },
+                Command::SetVcp {
+                    id,
+                    code: vcp::DISPLAY_MODE,
+                    value: 3,
+                },
+            ]
+        );
         Ok(())
     }
 
