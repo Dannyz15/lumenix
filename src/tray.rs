@@ -15,6 +15,7 @@ mod imp {
     use std::cell::{Cell, RefCell};
     use std::io::{self, Cursor};
     use std::sync::mpsc::Receiver;
+    use std::time::Instant;
 
     use tray_icon::menu::{
         CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
@@ -25,7 +26,7 @@ mod imp {
     };
 
     use crate::profiles::Profile;
-    use crate::tray_scroll::{self, IconRect, ScrollAccumulator};
+    use crate::tray_scroll::{self, HookMessage, IconRect, ScrollSession};
 
     /// The light-glyph icon, for a dark taskbar.
     const TRAY_DARK: &[u8] = include_bytes!("../branding/generated/tray-dark.ico");
@@ -66,15 +67,17 @@ mod imp {
         Quit,
     }
 
-    /// The wheel hook and the deltas it collected, while the pointer is over
+    /// The wheel hook and the messages it collected, while the pointer is over
     /// the icon and the Tray scroll feature is on.
     struct WheelInput {
-        /// Dropping this removes the hook, which is why it is never read.
-        _hook: tray_scroll::MouseHook,
-        /// Every wheel delta the hook sent, in arrival order.
-        deltas: Receiver<i16>,
-        /// Turns partial touchpad deltas into whole notches.
-        accumulator: ScrollAccumulator,
+        /// Dropping this removes the hook. Its rectangle also follows the icon.
+        hook: tray_scroll::MouseHook,
+        /// Every message the hook sent, in arrival order.
+        messages: Receiver<HookMessage>,
+        /// Turns partial touchpad deltas into whole notches and tracks leaving.
+        session: ScrollSession,
+        /// When the hook last saw activity over the icon, for the idle backstop.
+        last_activity: Instant,
     }
 
     /// The notification-area icon and its menu.
@@ -92,6 +95,8 @@ mod imp {
         icon_dark: Cell<Option<bool>>,
         /// Whether the cursor is over the icon right now.
         hovered: Cell<bool>,
+        /// The last known tray icon rectangle, in physical pixels.
+        icon_rect: Cell<Option<IconRect>>,
         /// Whether the Tray scroll feature is switched on.
         scroll_enabled: Cell<bool>,
         /// The wheel hook, present only while both of the above are true.
@@ -149,6 +154,7 @@ mod imp {
                 profile_items: RefCell::new(Vec::new()),
                 icon_dark: Cell::new(Some(dark)),
                 hovered: Cell::new(false),
+                icon_rect: Cell::new(None),
                 scroll_enabled: Cell::new(false),
                 wheel: RefCell::new(None),
             })
@@ -187,13 +193,34 @@ mod imp {
         /// The wheel notches over the icon since the last call.
         ///
         /// Positive is wheel up. Partial notches from a precision touchpad
-        /// stay in the accumulator until they make a whole notch.
+        /// stay in the accumulator until they make a whole notch. A message
+        /// showing the pointer left the icon, or a long silence, removes the
+        /// hook and drops any partial notch.
         pub fn poll_scroll(&self) -> Option<i32> {
-            let mut wheel = self.wheel.borrow_mut();
-            let input = wheel.as_mut()?;
             let mut steps = 0;
-            while let Ok(delta) = input.deltas.try_recv() {
-                steps += input.accumulator.push(i32::from(delta));
+            let mut left = false;
+            {
+                let mut wheel = self.wheel.borrow_mut();
+                if let Some(input) = wheel.as_mut() {
+                    while let Ok(message) = input.messages.try_recv() {
+                        steps += input.session.apply(message);
+                        if !input.session.is_active() {
+                            left = true;
+                            break;
+                        }
+                        input.last_activity = Instant::now();
+                    }
+                    if !left && tray_scroll::hook_timed_out(input.last_activity, Instant::now()) {
+                        input.session.stop();
+                        left = true;
+                    }
+                    if left {
+                        *wheel = None;
+                    }
+                }
+            }
+            if left {
+                self.hovered.set(false);
             }
             (steps != 0).then_some(steps)
         }
@@ -206,6 +233,14 @@ mod imp {
                 f64::from(rect.size.width),
                 f64::from(rect.size.height),
             );
+            self.icon_rect.set(Some(icon));
+            {
+                let mut wheel = self.wheel.borrow_mut();
+                if let Some(input) = wheel.as_mut() {
+                    input.hook.set_rect(icon);
+                    input.last_activity = Instant::now();
+                }
+            }
             let over = icon.contains(position.x, position.y);
             if self.hovered.replace(over) == over {
                 return;
@@ -225,12 +260,16 @@ mod imp {
             if wheel.is_some() {
                 return;
             }
-            match tray_scroll::MouseHook::install() {
-                Ok((hook, deltas)) => {
+            let Some(icon) = self.icon_rect.get() else {
+                return;
+            };
+            match tray_scroll::MouseHook::install(icon) {
+                Ok((hook, messages)) => {
                     *wheel = Some(WheelInput {
-                        _hook: hook,
-                        deltas,
-                        accumulator: ScrollAccumulator::default(),
+                        hook,
+                        messages,
+                        session: ScrollSession::new(),
+                        last_activity: Instant::now(),
                     });
                 }
                 Err(error) => {
@@ -311,6 +350,7 @@ mod imp {
                         self.update_hover(position, rect);
                     }
                     TrayIconEvent::Leave { .. } => {
+                        self.icon_rect.set(None);
                         if self.hovered.replace(false) {
                             self.sync_wheel_hook();
                         }

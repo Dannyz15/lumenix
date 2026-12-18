@@ -119,7 +119,7 @@ Directly under **Tray scroll** are its two options:
 | **Update check** | On | Looks for a new Lumenix version at startup and every 24 hours. Turning it off stops the automatic timer, while **Check for updates** in the tray and on **Settings → About** still works. |
 | **Start with Windows** | Off | Opens Lumenix in the tray when you sign in, using a per-user startup entry. This is the same switch as on **Settings → General**. |
 | **On-screen popup** | On | Shows the small brightness pill when a hotkey, profile or tray scroll changes a screen. Turning it off hides the popup. |
-| **Tray scroll** | On | Lets you scroll the mouse wheel over the tray icon to change brightness. Its target and step options sit under the switch. Turning it off stops listening for the wheel. |
+| **Tray scroll** | On | Lets you scroll the mouse wheel over the tray icon to change brightness, ignoring wheel events anywhere else. Its target and step options sit under the switch. Turning it off stops listening for the wheel. |
 
 ## About
 
