@@ -24,6 +24,7 @@ pub mod osd;
 pub mod profiles;
 pub mod schedule;
 pub mod settings_window;
+pub mod store_version;
 pub mod system_events;
 pub mod theme;
 pub mod tray;

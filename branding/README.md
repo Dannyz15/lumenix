@@ -32,6 +32,7 @@ without a build step. Do not edit these files by hand.
 | `generated/tray-dark.ico` | 16, 20, 24, 32 px | Tray on a dark taskbar (light glyph from `lumenix-tray-dark.svg`) |
 | `generated/lumenix-256.png` | 256 x 256 px | README, installer, website |
 | `generated/lumenix-512.png` | 512 x 512 px | README, installer, website |
+| `../packaging/msix/Assets/` | Square44x44Logo 44–176 px and targetsize 16–256 px (plus unplated), Square150x150Logo 150–600 px, Wide310x150Logo 310×150–1240×600 px, StoreLogo 50–200 px | Microsoft Store MSIX package icons |
 
 Regenerate everything after changing an SVG:
 
