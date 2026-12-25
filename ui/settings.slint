@@ -280,15 +280,20 @@ export component SettingsWindow inherits Window {
 
                     HorizontalLayout {
                         height: 40px;
-                        padding-left: 8px;
+                        // Same columns as the NavItem icons and labels below.
+                        padding-left: 12px;
                         padding-right: 8px;
                         spacing: 10px;
 
-                        Image {
-                            source: @image-url("icons/lumenix-small.svg");
-                            width: 22px;
-                            height: 22px;
-                            accessible-role: none;
+                        VerticalLayout {
+                            alignment: center;
+
+                            Image {
+                                source: @image-url("icons/lumenix-small.svg");
+                                width: 22px;
+                                height: 22px;
+                                accessible-role: none;
+                            }
                         }
 
                         Text {
