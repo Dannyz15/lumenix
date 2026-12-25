@@ -34,7 +34,7 @@ Your settings, profiles, remembered values and any quirks overrides stay in `%AP
 
 ## Privacy
 
-Lumenix runs fully on your PC. It has no account, no telemetry and no analytics, and it doesn't collect or send personal data.
+Lumenix runs fully on your PC. It has no account, no telemetry and no analytics, and it doesn't collect or send personal data. See the [Privacy policy](privacy.md) for the full statement.
 
 - **Updates:** the update check is the only network request. It is a normal HTTPS GET for the `latest.json` release manifest from Lumenix Releases, with no personal data and no special headers. Lumenix checks once at startup and then every 24 hours. Turn it off with **Check for updates automatically** in **Settings → About** or `check_automatically = false` in the `[updates]` table of `%APPDATA%\Lumenix\config.toml`; then no automatic request is made. A manual **Check for updates** in **Settings → About** or the tray still works. An update is only downloaded and installed when you click **Install**, and every download is signature-checked; a tampered or unsigned update is refused.
 - **Reports:** Lumenix never uploads a report. **Report my monitor** and **Report my hub** build a plain-text report on your PC and show it to you first. **Copy** puts it on the clipboard; **Open GitHub issue** opens your browser with the report pre-filled only when you click it. You review the issue and submit it yourself on GitHub. Serial fields are stripped, and reports never contain a device path, user folder or user name. Hub reports include only the friendly names and `VID_xxxx&PID_yyyy` IDs of present USB hubs, USB Billboard devices and DisplayLink devices, never device instance paths or serial numbers.
