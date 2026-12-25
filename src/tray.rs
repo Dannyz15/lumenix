@@ -113,23 +113,36 @@ mod imp {
             let menu = Menu::new();
             let open = MenuItem::with_id(MENU_OPEN, "Open Lumenix", true, None);
             let profiles_menu = Submenu::with_id(MENU_PROFILES, "Profiles", true);
-            let check_updates =
-                MenuItem::with_id(MENU_CHECK_UPDATES, "Check for updates", true, None);
             let settings = MenuItem::with_id(MENU_SETTINGS, "Settings…", true, None);
             let autostart_item =
                 CheckMenuItem::with_id(MENU_AUTOSTART, "Start with Windows", true, autostart, None);
             let separator = PredefinedMenuItem::separator();
             let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
-            menu.append_items(&[
-                &open,
-                &profiles_menu,
-                &check_updates,
-                &settings,
-                &autostart_item,
-                &separator,
-                &quit,
-            ])
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            if crate::STORE_BUILD {
+                // The Store keeps the app updated, so there is no update item.
+                menu.append_items(&[
+                    &open,
+                    &profiles_menu,
+                    &settings,
+                    &autostart_item,
+                    &separator,
+                    &quit,
+                ])
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            } else {
+                let check_updates =
+                    MenuItem::with_id(MENU_CHECK_UPDATES, "Check for updates", true, None);
+                menu.append_items(&[
+                    &open,
+                    &profiles_menu,
+                    &check_updates,
+                    &settings,
+                    &autostart_item,
+                    &separator,
+                    &quit,
+                ])
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            }
 
             // The install item is added only while an update is available.
             let install_update =
@@ -313,6 +326,9 @@ mod imp {
         /// `version` is `None` when there is nothing to install, for example
         /// after the user skipped the version or a newer check found nothing.
         pub fn set_update(&self, version: Option<&str>) -> io::Result<()> {
+            if crate::STORE_BUILD {
+                return Ok(());
+            }
             let label = version.map(install_update_label);
             let current = self.install_version.borrow().clone();
             if current == label {

@@ -745,6 +745,8 @@ struct AutostartUi {
     pending: Option<Receiver<std::io::Result<autostart::AutostartStatus>>>,
     /// The latest switch value the user asked for while a call is running.
     queued: Option<bool>,
+    /// A fresh status read was requested while another call was running.
+    refresh_after: bool,
 }
 
 /// Whether the Settings window is open, and which title-bar theme it has.
@@ -982,6 +984,9 @@ fn show_settings_window(
     state.visible.set(true);
     state.styled.set(None);
     state.native.set(None);
+    // The Store startup task can be changed in Windows Settings while Lumenix
+    // is in the tray, so read it again each time Settings is opened.
+    request_autostart_status(state);
     if let Some(hwnd) = window_style::apply_settings(window.window(), window.get_dark()) {
         state.styled.set(Some(window.get_dark()));
         state.native.set(Some(hwnd));
@@ -2953,9 +2958,7 @@ fn feature_mask(config: &Config) -> u16 {
 
 /// Find the feature a Features page switch identified by its stable key.
 fn feature_from_key(key: &str) -> Option<Feature> {
-    Feature::ALL
-        .into_iter()
-        .find(|feature| feature.key() == key)
+    features::page_features().find(|feature| feature.key() == key)
 }
 
 /// Build one Features page group from the feature metadata and the config.
@@ -2964,9 +2967,7 @@ fn feature_model(
     group: FeatureGroup,
     linked_available: bool,
 ) -> ModelRc<FeatureData> {
-    let rows = Feature::ALL
-        .iter()
-        .copied()
+    let rows = features::page_features()
         .filter(|feature| feature.group() == group)
         .map(|feature| {
             let disabled = feature == Feature::LinkedBrightness && !linked_available;
@@ -5793,6 +5794,8 @@ fn request_autostart_status(state: &SettingsState) {
     let mut ui = state.autostart.borrow_mut();
     if ui.pending.is_none() {
         ui.pending = Some(autostart::status_in_background());
+    } else {
+        ui.refresh_after = true;
     }
 }
 
@@ -5890,24 +5893,28 @@ fn poll_autostart(settings: &mut Settings, tray: &Tray, state: &SettingsState) {
         if !spawn_autostart_set(enabled, state) {
             revert_autostart(settings, tray, state);
         }
-        return;
+    } else {
+        match result {
+            Ok(status) => {
+                if settings.config.settings.autostart != status.enabled {
+                    settings.config.settings.autostart = status.enabled;
+                    settings.save_now();
+                }
+                tray.set_autostart(status.enabled);
+                let mut ui = state.autostart.borrow_mut();
+                ui.confirmed = status.enabled;
+                ui.note = status.note.to_owned();
+            }
+            Err(error) => {
+                eprintln!("lumenix: cannot read or change Start with Windows: {error}");
+                revert_autostart(settings, tray, state);
+            }
+        }
     }
 
-    match result {
-        Ok(status) => {
-            if settings.config.settings.autostart != status.enabled {
-                settings.config.settings.autostart = status.enabled;
-                settings.save_now();
-            }
-            tray.set_autostart(status.enabled);
-            let mut ui = state.autostart.borrow_mut();
-            ui.confirmed = status.enabled;
-            ui.note = status.note.to_owned();
-        }
-        Err(error) => {
-            eprintln!("lumenix: cannot read or change Start with Windows: {error}");
-            revert_autostart(settings, tray, state);
-        }
+    let refresh = std::mem::take(&mut state.autostart.borrow_mut().refresh_after);
+    if refresh && state.autostart.borrow().pending.is_none() {
+        request_autostart_status(state);
     }
 }
 
@@ -8459,13 +8466,48 @@ mod tests {
 
     #[test]
     fn every_features_page_key_maps_back_to_its_feature() {
-        for feature in Feature::ALL {
+        for feature in features::page_features() {
             assert_eq!(
                 feature_from_key(feature.key()),
                 Some(feature),
                 "{feature:?} is not reachable from the Features page"
             );
         }
+        assert_eq!(
+            feature_from_key(Feature::UpdateCheck.key()).is_some(),
+            !STORE_BUILD
+        );
+    }
+
+    #[test]
+    fn every_visible_feature_row_maps_back_to_its_own_feature() {
+        let config = Config::default();
+        let mut seen = Vec::new();
+        for group in FeatureGroup::ALL {
+            let rows = feature_model(&config, group, true);
+            for index in 0..rows.row_count() {
+                let Some(row) = rows.row_data(index) else {
+                    panic!("missing Features page row {index}");
+                };
+                let Some(feature) = feature_from_key(row.key.as_str()) else {
+                    panic!("row {:?} does not map back to a feature", row.key);
+                };
+                assert_eq!(feature.key(), row.key.as_str());
+                assert_eq!(feature.name(), row.name.as_str());
+                assert_eq!(feature.group(), group);
+                assert!(
+                    !seen.contains(&feature),
+                    "{feature:?} appears in more than one row"
+                );
+                seen.push(feature);
+            }
+        }
+        assert_eq!(seen.len(), features::page_features().count());
+        assert_eq!(
+            seen.contains(&Feature::UpdateCheck),
+            !STORE_BUILD,
+            "the Update check row should only be shown in the normal build"
+        );
     }
 
     #[test]
