@@ -3,6 +3,12 @@
 //! The library holds all logic so it can be unit-tested; `main.rs` only wires
 //! up the UI. See `docs/architecture.md` (coming later) and `AGENTS.md`.
 
+/// Whether this is the Microsoft Store build (`--features store`).
+///
+/// The Store updates the app and runs through the MSIX StartupTask, so the
+/// built-in updater is off and Start with Windows does not use the Run key.
+pub const STORE_BUILD: bool = cfg!(feature = "store");
+
 pub mod app;
 pub mod app_watch;
 pub mod arbiter;

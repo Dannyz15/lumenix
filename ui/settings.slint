@@ -115,7 +115,9 @@ export component SettingsWindow inherits Window {
 
     // Data written by Rust.
     in property <string> version;
+    in property <bool> store-build: false;
     in-out property <bool> start-with-windows;
+    in property <string> start-with-windows-note: "";
     in-out property <bool> start-hidden;
     in-out property <bool> update-check-automatic;
     // 0 = Follow Windows, 1 = Light, 2 = Dark.
@@ -380,6 +382,7 @@ export component SettingsWindow inherits Window {
 
                         if (root.page == 0) : GeneralPage {
                             start-with-windows <=> root.start-with-windows;
+                            start-with-windows-note: root.start-with-windows-note;
                             start-hidden <=> root.start-hidden;
                             theme-mode <=> root.theme-mode;
                             accent-choice <=> root.accent-choice;
@@ -580,6 +583,7 @@ export component SettingsWindow inherits Window {
 
                         if (root.page == 6) : AboutPage {
                             version: root.version;
+                            store-build: root.store-build;
                             update-check-automatic <=> root.update-check-automatic;
                             update-status: root.update-status;
                             update-error: root.update-error;

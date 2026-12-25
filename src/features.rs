@@ -342,6 +342,17 @@ impl FeatureFlags {
     }
 }
 
+/// Every feature shown on the Features page, in page order.
+///
+/// The Microsoft Store build has no built-in update check, so its row is left
+/// out. Both the row builder and the click handler use this list, so adding
+/// or hiding a row never shifts another row's feature.
+pub fn page_features() -> impl Iterator<Item = Feature> {
+    Feature::ALL
+        .into_iter()
+        .filter(|feature| !(crate::STORE_BUILD && *feature == Feature::UpdateCheck))
+}
+
 /// Whether a feature is on.
 ///
 /// Auto brightness reads `auto.enabled`, the update check reads

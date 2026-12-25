@@ -14,7 +14,7 @@ How Lumenix looks and starts.
 
 - **Theme**: **Follow Windows** (default), **Light** or **Dark**. **Follow Windows** switches with the Windows light/dark setting while Lumenix is running.
 - **Accent colour**: **Lumenix violet** (default) or **Windows accent**. The Windows accent option follows a change of accent colour in Windows Settings.
-- **Start with Windows** (default off): launches Lumenix in the tray when you sign in. It uses a per-user startup entry, so it needs no admin rights. This is the same setting as **Start with Windows** on the Features page.
+- **Start with Windows** (default off): launches Lumenix in the tray when you sign in. It uses a per-user startup entry, so it needs no admin rights. In the Microsoft Store version, Windows manages this switch, and Lumenix shows a note if it was turned off in Windows Settings. This is the same setting as **Start with Windows** on the Features page.
 - **Start hidden in the tray** (default on): keeps the flyout closed at startup. Turn it off to open the flyout when Lumenix starts.
 
 Theme and accent changes apply to the flyout and Settings as you click them, and the accent colour is also used by the on-screen popup.
@@ -132,7 +132,7 @@ The page starts with the Lumenix logo, the app name and version, followed by:
 - **Third-party licences**: notes on open-source software.
 - **Built with Slint**: the Slint attribution centred in a full-width card at the very bottom of the page.
 
-Updates are only downloaded and installed when you click **Install**, and every update is checked for a valid Lumenix signature before it is installed.
+Updates are only downloaded and installed when you click **Install**, and every update is checked for a valid Lumenix signature before it is installed. In the Microsoft Store version, updates come from the Microsoft Store and the update controls are replaced by that note; there is no **Check for updates** in the tray menu or on the Features page.
 
 ## Settings file
 

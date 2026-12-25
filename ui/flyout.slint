@@ -1877,6 +1877,7 @@ export component Flyout inherits Window {
     in-out property <bool> confirm-dont-ask: false;
 
     // The update notice. Rust keeps these in step with the background check.
+    in property <bool> store-build: false;
     in property <bool> update-available: false;
     in property <string> update-version: "";
     in property <bool> update-busy: false;
@@ -2070,14 +2071,14 @@ export component Flyout inherits Window {
                     }
                 }
 
-                if (root.update-message != "") : Text {
+                if (!root.store-build && root.update-message != "") : Text {
                     text: root.update-message;
                     font-size: 11px;
                     color: root.update-message-error ? Theme.error-text : Theme.secondary-text;
                     accessible-live-region: polite;
                 }
 
-                if (root.update-available || root.update-busy) : UpdateNotice {
+                if (!root.store-build && (root.update-available || root.update-busy)) : UpdateNotice {
                     version: root.update-version;
                     busy: root.update-busy;
                     status: root.update-status;

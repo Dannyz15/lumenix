@@ -18,6 +18,7 @@ use slint::{
     ComponentHandle, Global, LogicalSize, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::STORE_BUILD;
 use crate::app_watch::{self, AppWatch, RestorePoint, RuleAction, RuleState};
 use crate::arbiter::{BrightnessArbiter, Source};
 use crate::autostart;
@@ -161,7 +162,9 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         Feature::TrayScroll,
     ));
     let window = Flyout::new()?;
+    window.set_store_build(STORE_BUILD);
     let settings_window = SettingsWindow::new()?;
+    settings_window.set_store_build(STORE_BUILD);
     let osd = Rc::new(Osd::new(
         features::is_enabled(&settings.borrow().config, Feature::Osd),
         theme_state.borrow().resolved,
@@ -199,6 +202,11 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
 
     let state = Rc::new(FlyoutState::default());
     let settings_state = Rc::new(SettingsState::default());
+    if STORE_BUILD {
+        settings_state.autostart.borrow_mut().confirmed =
+            settings.borrow().config.settings.autostart;
+        request_autostart_status(&settings_state);
+    }
     let updates = Rc::new(RefCell::new(UpdateCheck::default()));
     settings_window.set_version(ABOUT_VERSION.into());
     settings_window::sync_changelog(&settings_window);
@@ -359,6 +367,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                 apply_theme(&window, &settings_window, &tray, osd.as_ref(), resolved);
             }
             updates.borrow_mut().poll(&window, &tray, &mut settings);
+            poll_autostart(&mut settings, &tray, &settings_state);
             sync_settings_window(
                 &settings_window,
                 &settings,
@@ -518,7 +527,9 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         }
                     }
                     TrayAction::SetAutostart(enabled) => {
-                        if !set_feature(
+                        if STORE_BUILD {
+                            request_autostart_change(enabled, &settings, &tray, &settings_state);
+                        } else if !set_feature(
                             Feature::StartWithWindows,
                             enabled,
                             &settings,
@@ -722,6 +733,22 @@ struct HubScan {
     receiver: Receiver<Vec<UsbHubDevice>>,
 }
 
+/// Background StartupTask requests for the Store build.
+#[derive(Debug, Default)]
+struct AutostartUi {
+    /// The last switch state Windows confirmed (or the loaded config before
+    /// the first background read finishes).
+    confirmed: bool,
+    /// The note shown under "Start with Windows", if Windows disabled it.
+    note: String,
+    /// A background StartupTask read or change that is still running.
+    pending: Option<Receiver<std::io::Result<autostart::AutostartStatus>>>,
+    /// The latest switch value the user asked for while a call is running.
+    queued: Option<bool>,
+    /// A fresh status read was requested while another call was running.
+    refresh_after: bool,
+}
+
 /// Whether the Settings window is open, and which title-bar theme it has.
 #[derive(Debug)]
 struct SettingsState {
@@ -773,6 +800,8 @@ struct SettingsState {
     running_apps: RefCell<String>,
     /// The feature switches and linked availability last written to the page.
     features: Cell<Option<(u16, bool)>>,
+    /// "Start with Windows" background state for the Store build.
+    autostart: RefCell<AutostartUi>,
 }
 
 impl Default for SettingsState {
@@ -803,6 +832,7 @@ impl Default for SettingsState {
             app_scan: RefCell::new(None),
             running_apps: RefCell::new(String::new()),
             features: Cell::new(None),
+            autostart: RefCell::new(AutostartUi::default()),
         }
     }
 }
@@ -954,6 +984,9 @@ fn show_settings_window(
     state.visible.set(true);
     state.styled.set(None);
     state.native.set(None);
+    // The Store startup task can be changed in Windows Settings while Lumenix
+    // is in the tray, so read it again each time Settings is opened.
+    request_autostart_status(state);
     if let Some(hwnd) = window_style::apply_settings(window.window(), window.get_dark()) {
         state.styled.set(Some(window.get_dark()));
         state.native.set(Some(hwnd));
@@ -999,6 +1032,7 @@ fn sync_settings_window(
         state.native.set(Some(hwnd));
     }
     window.set_start_with_windows(config.settings.autostart);
+    window.set_start_with_windows_note(state.autostart.borrow().note.as_str().into());
     window.set_start_hidden(config.settings.start_hidden);
     window.set_update_check_automatic(config.updates.check_automatically);
     window.set_theme_mode(config.settings.theme.index());
@@ -2924,9 +2958,7 @@ fn feature_mask(config: &Config) -> u16 {
 
 /// Find the feature a Features page switch identified by its stable key.
 fn feature_from_key(key: &str) -> Option<Feature> {
-    Feature::ALL
-        .into_iter()
-        .find(|feature| feature.key() == key)
+    features::page_features().find(|feature| feature.key() == key)
 }
 
 /// Build one Features page group from the feature metadata and the config.
@@ -2935,9 +2967,7 @@ fn feature_model(
     group: FeatureGroup,
     linked_available: bool,
 ) -> ModelRc<FeatureData> {
-    let rows = Feature::ALL
-        .iter()
-        .copied()
+    let rows = features::page_features()
         .filter(|feature| feature.group() == group)
         .map(|feature| {
             let disabled = feature == Feature::LinkedBrightness && !linked_available;
@@ -3132,6 +3162,9 @@ fn set_feature(
 ) -> bool {
     match feature {
         Feature::StartWithWindows => {
+            if STORE_BUILD {
+                return false;
+            }
             if !settings.borrow_mut().set_autostart(enabled) {
                 return false;
             }
@@ -3447,7 +3480,17 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
 
     let autostart_settings = Rc::clone(settings);
     let autostart_tray = Rc::clone(tray);
+    let autostart_state = Rc::clone(state);
     window.on_start_with_windows_toggled(move |enabled| {
+        if STORE_BUILD {
+            request_autostart_change(
+                enabled,
+                &autostart_settings,
+                &autostart_tray,
+                &autostart_state,
+            );
+            return;
+        }
         let actual = {
             let mut settings = autostart_settings.borrow_mut();
             settings.set_autostart(enabled);
@@ -3952,15 +3995,23 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         if !feature.available() {
             return;
         }
-        let changed = set_feature(
-            feature,
-            checked,
-            &feature_settings,
-            &feature_hotkeys,
-            &feature_tray,
-            &feature_auto,
-            &feature_cards,
-        );
+        let store_autostart = feature == Feature::StartWithWindows && STORE_BUILD;
+        if store_autostart {
+            request_autostart_change(checked, &feature_settings, &feature_tray, &feature_state);
+        }
+        let changed = if store_autostart {
+            false
+        } else {
+            set_feature(
+                feature,
+                checked,
+                &feature_settings,
+                &feature_hotkeys,
+                &feature_tray,
+                &feature_auto,
+                &feature_cards,
+            )
+        };
         if !changed {
             feature_state.features.set(None);
         } else {
@@ -5636,17 +5687,22 @@ struct Settings {
 }
 
 impl Settings {
-    /// Load the config once and make its autostart flag mirror the registry.
+    /// Load the config once and make its autostart flag mirror Windows.
+    ///
+    /// The Store build reads the MSIX StartupTask in the background after
+    /// startup instead, so this never blocks the UI thread.
     fn load() -> Self {
         let mut settings = Self {
             config: config::load(),
             save: SaveDebounce::default(),
             profile_changed: false,
         };
-        let enabled = autostart::is_enabled();
-        if settings.config.settings.autostart != enabled {
-            settings.config.settings.autostart = enabled;
-            settings.save_now();
+        if !STORE_BUILD {
+            let enabled = autostart::is_enabled();
+            if settings.config.settings.autostart != enabled {
+                settings.config.settings.autostart = enabled;
+                settings.save_now();
+            }
         }
         settings
     }
@@ -5702,11 +5758,16 @@ impl Settings {
         self.save_config();
     }
 
-    /// Change the Run value and keep the config in step.
+    /// Change Start with Windows and keep the config in step.
     ///
-    /// Returns `false` when the registry change failed, so the menu can show
-    /// the old state again.
+    /// The normal build writes the Run value here. The Store build sends a
+    /// background StartupTask request instead, so this returns `false` there.
+    /// Returns `false` when the change failed, so the menu can show the old
+    /// state again.
     fn set_autostart(&mut self, enabled: bool) -> bool {
+        if STORE_BUILD {
+            return false;
+        }
         let result = std::env::current_exe().and_then(|exe| autostart::set_enabled(enabled, &exe));
         if let Err(error) = result {
             eprintln!("lumenix: cannot change Start with Windows: {error}");
@@ -5722,6 +5783,138 @@ impl Settings {
         if let Err(error) = config::save(&self.config) {
             eprintln!("lumenix: cannot save the settings: {error}");
         }
+    }
+}
+
+/// Ask Windows for the Store StartupTask state on a background thread.
+fn request_autostart_status(state: &SettingsState) {
+    if !STORE_BUILD {
+        return;
+    }
+    let mut ui = state.autostart.borrow_mut();
+    if ui.pending.is_none() {
+        ui.pending = Some(autostart::status_in_background());
+    } else {
+        ui.refresh_after = true;
+    }
+}
+
+/// Ask the Store StartupTask to turn Start with Windows on or off.
+///
+/// The switch and config update at once so every page follows the click, and
+/// the background result corrects them if Windows refuses or changes it.
+fn request_autostart_change(
+    enabled: bool,
+    settings: &RefCell<Settings>,
+    tray: &Tray,
+    state: &SettingsState,
+) {
+    if !STORE_BUILD {
+        return;
+    }
+    {
+        let mut settings = settings.borrow_mut();
+        if settings.config.settings.autostart != enabled {
+            settings.config.settings.autostart = enabled;
+            settings.save_now();
+        }
+    }
+    if state.autostart.borrow().pending.is_some() {
+        state.autostart.borrow_mut().queued = Some(enabled);
+    } else {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                eprintln!("lumenix: cannot change Start with Windows: {error}");
+                revert_autostart(&mut settings.borrow_mut(), tray, state);
+                return;
+            }
+        };
+        state.autostart.borrow_mut().pending =
+            Some(autostart::set_enabled_in_background(enabled, exe));
+    }
+}
+
+/// Start one background StartupTask change, or report that it could not start.
+fn spawn_autostart_set(enabled: bool, state: &SettingsState) -> bool {
+    match std::env::current_exe() {
+        Ok(exe) => {
+            state.autostart.borrow_mut().pending =
+                Some(autostart::set_enabled_in_background(enabled, exe));
+            true
+        }
+        Err(error) => {
+            eprintln!("lumenix: cannot change Start with Windows: {error}");
+            false
+        }
+    }
+}
+
+/// Put the switch, tray and config back to the last state Windows confirmed.
+fn revert_autostart(settings: &mut Settings, tray: &Tray, state: &SettingsState) {
+    let confirmed = state.autostart.borrow().confirmed;
+    if settings.config.settings.autostart != confirmed {
+        settings.config.settings.autostart = confirmed;
+        settings.save_now();
+    }
+    tray.set_autostart(confirmed);
+}
+
+/// Collect the Store StartupTask result without blocking the UI thread.
+fn poll_autostart(settings: &mut Settings, tray: &Tray, state: &SettingsState) {
+    if !STORE_BUILD {
+        return;
+    }
+    let received = {
+        let mut ui = state.autostart.borrow_mut();
+        let Some(receiver) = ui.pending.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => {
+                ui.pending = Some(receiver);
+                None
+            }
+            Err(TryRecvError::Disconnected) => Some(Err(std::io::Error::other(
+                "the Start with Windows request stopped without a result",
+            ))),
+        }
+    };
+    let Some(result) = received else {
+        return;
+    };
+
+    let queued = state.autostart.borrow_mut().queued.take();
+    if let Some(enabled) = queued {
+        if let Err(error) = result {
+            eprintln!("lumenix: cannot change Start with Windows: {error}");
+        }
+        if !spawn_autostart_set(enabled, state) {
+            revert_autostart(settings, tray, state);
+        }
+    } else {
+        match result {
+            Ok(status) => {
+                if settings.config.settings.autostart != status.enabled {
+                    settings.config.settings.autostart = status.enabled;
+                    settings.save_now();
+                }
+                tray.set_autostart(status.enabled);
+                let mut ui = state.autostart.borrow_mut();
+                ui.confirmed = status.enabled;
+                ui.note = status.note.to_owned();
+            }
+            Err(error) => {
+                eprintln!("lumenix: cannot read or change Start with Windows: {error}");
+                revert_autostart(settings, tray, state);
+            }
+        }
+    }
+
+    let refresh = std::mem::take(&mut state.autostart.borrow_mut().refresh_after);
+    if refresh && state.autostart.borrow().pending.is_none() {
+        request_autostart_status(state);
     }
 }
 
@@ -5831,6 +6024,17 @@ impl UpdateCheck {
     /// Collect background work, start a scheduled check when due, and copy the
     /// state to the flyout and the tray menu.
     fn poll(&mut self, window: &Flyout, tray: &Tray, settings: &mut Settings) {
+        if STORE_BUILD {
+            self.receiver = None;
+            self.manual = false;
+            self.available = None;
+            self.install = None;
+            self.notice.clear();
+            self.message = None;
+            self.settings_result = None;
+            self.sync(window, tray);
+            return;
+        }
         if self
             .message
             .as_ref()
@@ -5854,6 +6058,9 @@ impl UpdateCheck {
 
     /// Start a check now, even when automatic checks are off.
     fn start_check(&mut self, settings: &mut Settings, manual: bool) {
+        if STORE_BUILD {
+            return;
+        }
         if self.install.is_some() {
             if manual {
                 self.show_message("An update is already installing", false);
@@ -5961,7 +6168,7 @@ impl UpdateCheck {
 
     /// Download and install the offered update after the user clicked Install.
     fn install(&mut self) {
-        if self.install.is_some() {
+        if STORE_BUILD || self.install.is_some() {
             return;
         }
         let Some(update) = self.available.clone() else {
@@ -8259,13 +8466,48 @@ mod tests {
 
     #[test]
     fn every_features_page_key_maps_back_to_its_feature() {
-        for feature in Feature::ALL {
+        for feature in features::page_features() {
             assert_eq!(
                 feature_from_key(feature.key()),
                 Some(feature),
                 "{feature:?} is not reachable from the Features page"
             );
         }
+        assert_eq!(
+            feature_from_key(Feature::UpdateCheck.key()).is_some(),
+            !STORE_BUILD
+        );
+    }
+
+    #[test]
+    fn every_visible_feature_row_maps_back_to_its_own_feature() {
+        let config = Config::default();
+        let mut seen = Vec::new();
+        for group in FeatureGroup::ALL {
+            let rows = feature_model(&config, group, true);
+            for index in 0..rows.row_count() {
+                let Some(row) = rows.row_data(index) else {
+                    panic!("missing Features page row {index}");
+                };
+                let Some(feature) = feature_from_key(row.key.as_str()) else {
+                    panic!("row {:?} does not map back to a feature", row.key);
+                };
+                assert_eq!(feature.key(), row.key.as_str());
+                assert_eq!(feature.name(), row.name.as_str());
+                assert_eq!(feature.group(), group);
+                assert!(
+                    !seen.contains(&feature),
+                    "{feature:?} appears in more than one row"
+                );
+                seen.push(feature);
+            }
+        }
+        assert_eq!(seen.len(), features::page_features().count());
+        assert_eq!(
+            seen.contains(&Feature::UpdateCheck),
+            !STORE_BUILD,
+            "the Update check row should only be shown in the normal build"
+        );
     }
 
     #[test]

@@ -301,6 +301,7 @@ component VersionDropdown inherits Rectangle {
 
 export component AboutPage inherits VerticalLayout {
     in property <string> version;
+    in property <bool> store-build: false;
     in-out property <bool> update-check-automatic;
     in property <string> update-status;
     in property <bool> update-error;
@@ -377,11 +378,17 @@ export component AboutPage inherits VerticalLayout {
 
         SectionTitle { text: "Updates"; }
 
-        HelperText {
+        if (root.store-build) : SettingsCard {
+            SettingsRow {
+                title: "Updates come from the Microsoft Store.";
+            }
+        }
+
+        if (!root.store-build) : HelperText {
             text: "Updates are always checked for a valid Lumenix signature before they are installed.";
         }
 
-        SettingsCard {
+        if (!root.store-build) : SettingsCard {
             ToggleRow {
                 title: "Check for updates automatically";
                 description: "Look for a new version at startup and every 24 hours.";

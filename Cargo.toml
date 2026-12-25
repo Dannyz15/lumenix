@@ -10,6 +10,11 @@ keywords = ["monitor", "brightness", "ddc", "display", "windows"]
 categories = ["gui", "hardware-support"]
 publish = false
 
+[features]
+# Microsoft Store build: updates come from the Store and Start with Windows
+# uses the MSIX StartupTask instead of the Run key.
+store = []
+
 [dependencies]
 # `raw-window-handle-06` lets `window_style.rs` get the native HWND of the
 # flyout so it can be styled and positioned like a Windows 11 flyout.
@@ -58,6 +63,8 @@ global-hotkey = "0.11"
 # Decodes the embedded .ico files into the RGBA pixels that tray-icon accepts.
 ico = "0.6"
 windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
     "Devices_Geolocation",
     "Foundation",
     "Win32_Foundation",
