@@ -8,12 +8,15 @@ import {
     SectionTitle,
     SettingsCard,
     SettingsDivider,
+    SettingsRow,
     SettingsSpacing,
+    ThemeSwitch,
     ToggleRow,
 } from "components.slint";
 
 export component GeneralPage inherits VerticalLayout {
     in-out property <bool> start-with-windows;
+    in property <string> start-with-windows-note: "";
     in-out property <bool> start-hidden;
     // 0 = Follow Windows, 1 = Light, 2 = Dark.
     in-out property <int> theme-mode: 0;
@@ -110,11 +113,16 @@ export component GeneralPage inherits VerticalLayout {
         SectionTitle { text: "Startup"; }
 
         SettingsCard {
-            ToggleRow {
+            SettingsRow {
                 title: "Start with Windows";
                 description: "Launch Lumenix in the tray when you sign in.";
-                checked: root.start-with-windows;
-                toggled(checked) => { root.start-with-windows-toggled(checked); }
+                note: root.start-with-windows-note;
+
+                ThemeSwitch {
+                    checked <=> root.start-with-windows;
+                    label: "Start with Windows";
+                    toggled(checked) => { root.start-with-windows-toggled(checked); }
+                }
             }
 
             SettingsDivider { }

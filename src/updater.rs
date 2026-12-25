@@ -56,6 +56,9 @@ pub fn release_url(version: &str) -> String {
     }
 }
 
+/// The line shown when an update action is reached in the Store build.
+const STORE_UPDATES_NOTE: &str = "Updates come from the Microsoft Store";
+
 /// The `[updates]` settings in the config file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,10 +96,11 @@ impl Default for UpdatesConfig {
 ///
 /// A check is due at startup (no recorded check yet) and then every
 /// [`CHECK_INTERVAL`] after the last one. Turning automatic checks off makes
-/// this always `false`. `now` is Unix seconds, so the caller decides the clock
-/// and the function stays pure.
+/// this always `false`, and the Microsoft Store build never checks because
+/// the Store handles updates. `now` is Unix seconds, so the caller decides the
+/// clock and the function stays pure.
 pub fn is_due(config: &UpdatesConfig, now: u64) -> bool {
-    if !config.check_automatically {
+    if crate::STORE_BUILD || !config.check_automatically {
         return false;
     }
     match config.last_check {
@@ -156,6 +160,11 @@ pub fn check_in_background(
     endpoint: &str,
     skipped: Option<&str>,
 ) -> Receiver<CheckResult> {
+    if crate::STORE_BUILD {
+        let (sender, receiver) = mpsc::channel();
+        let _ = sender.send(Err(STORE_UPDATES_NOTE.to_owned()));
+        return receiver;
+    }
     let current = current.to_owned();
     let endpoint = endpoint.to_owned();
     let skipped = skipped.map(str::to_owned);
@@ -198,6 +207,11 @@ pub enum InstallEvent {
 /// a successful finish. An error, including a signature that doesn't match
 /// [`PUBLIC_KEY`], is sent back and installs nothing.
 pub fn install_in_background(update: AvailableUpdate) -> Receiver<InstallEvent> {
+    if crate::STORE_BUILD {
+        let (sender, receiver) = mpsc::channel();
+        let _ = sender.send(InstallEvent::Finished(Err(STORE_UPDATES_NOTE.to_owned())));
+        return receiver;
+    }
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let spawned = thread::Builder::new()
@@ -287,6 +301,7 @@ fn should_offer(current: &str, version: &str, skipped: Option<&str>) -> Result<b
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "store"))]
     #[test]
     fn a_check_is_due_at_startup_and_every_24_hours() {
         let now = 1_800_000_000;
@@ -299,6 +314,28 @@ mod tests {
         assert!(!is_due(&config, now + CHECK_INTERVAL.as_secs() - 1));
         assert!(is_due(&config, now + CHECK_INTERVAL.as_secs()));
         assert!(is_due(&config, now + CHECK_INTERVAL.as_secs() + 60));
+    }
+
+    #[cfg(feature = "store")]
+    #[test]
+    fn the_store_build_never_checks_for_updates() {
+        let now = 1_800_000_000;
+        let configs = [
+            UpdatesConfig::default(),
+            UpdatesConfig {
+                last_check: Some(0),
+                ..UpdatesConfig::default()
+            },
+            UpdatesConfig {
+                last_check: Some(now),
+                ..UpdatesConfig::default()
+            },
+        ];
+
+        for config in configs {
+            assert!(!is_due(&config, now));
+            assert!(!is_due(&config, now + CHECK_INTERVAL.as_secs() + 1));
+        }
     }
 
     #[test]

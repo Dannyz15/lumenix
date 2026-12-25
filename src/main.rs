@@ -19,7 +19,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     match cli::parse_args(&args) {
-        Ok(cli::Invocation::Ui { fake, show, tray }) => lumenix::app::run(fake, show, tray),
+        Ok(cli::Invocation::Ui { fake, show, tray }) => {
+            // A Store startup launch has no --tray argument; its startup task
+            // activation behaves exactly like --tray.
+            let tray = tray || lumenix::autostart::started_from_startup_task();
+            lumenix::app::run(fake, show, tray)
+        }
         Ok(cli::Invocation::Run { command, fake }) => {
             attach_parent_console();
             if let Err(error) = cli::run(&command, fake, &mut std::io::stdout()) {
