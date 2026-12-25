@@ -19,6 +19,7 @@ Lumenix is a display control app for monitors of any brand. It runs in the notif
 - [Hotkeys](hotkeys.md): global keys for brightness, profiles, input and power.
 - [Settings](settings.md): every Settings page and feature switch.
 - [FAQ and privacy](faq.md): common questions, how uninstall works and how your data stays private.
+- [Privacy policy](privacy.md): what stays on your PC, the optional location, update checks and reports.
 
 ## For developers
 

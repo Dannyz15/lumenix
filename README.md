@@ -59,7 +59,7 @@ The [User guide](docs/README.md) explains everything step by step:
 
 ## Privacy
 
-Lumenix has no telemetry, no analytics and no account. **The update check is the only network request**: an HTTPS request for the [latest release](https://github.com/Dannyz15/lumenix/releases/latest) manifest, with no personal data. You can switch it off in **Settings → About**. Updates are installed only when you click **Install**, and only if their signature is valid. Monitor reports are shown to you first and never uploaded by Lumenix. Details: [FAQ and privacy](docs/faq.md).
+Lumenix has no telemetry, no analytics and no account. **The update check is the only network request**: an HTTPS request for the [latest release](https://github.com/Dannyz15/lumenix/releases/latest) manifest, with no personal data. You can switch it off in **Settings → About**. Updates are installed only when you click **Install**, and only if their signature is valid. Monitor reports are shown to you first and never uploaded by Lumenix. Details: [FAQ and privacy](docs/faq.md) and [Privacy policy](docs/privacy.md).
 
 ## Command line
 
