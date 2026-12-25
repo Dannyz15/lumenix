@@ -1,6 +1,6 @@
 # Microsoft Store listing text
 
-Copy each field below into Partner Center. The Store limits are shown in brackets.
+Copy each field below into Partner Center. The Store limits are shown in brackets. The Store shows plain text, so the description uses capitals and bullet characters instead of Markdown.
 
 ## Product name (≤ 256 chars)
 
@@ -14,29 +14,29 @@ Control brightness, colour, picture, input and HDR for monitors of any brand fro
 
 Lumenix is a free display control app for Windows. It controls brightness, colour, picture, input and HDR for monitors of any brand from a small Windows 11 style flyout in the notification area.
 
-### What it does
+WHAT IT DOES
 
-- **Brightness for every screen:** external monitors through DDC/CI, built-in laptop panels through Windows, and USB monitors, with software dimming for screens that can't do it themselves.
-- **Link screens:** one **All screens** slider moves every screen together and keeps the gaps between them.
-- **Colour and picture:** contrast, colour presets, RGB gains, picture modes, colour temperature, sharpness, gamma and more, whatever each monitor supports.
-- **Profiles:** save your screens and switch with one click, a hotkey, or automatically when an app is in front.
-- **Auto brightness:** follow sunrise and sunset, or set your own time schedule.
-- **Idle dimming, input switching and power off** for monitors that support them.
-- **HDR:** the Windows SDR brightness slider on HDR screens.
-- **Hotkeys, tray scroll and an on-screen popup** for quick changes.
-- **Monitor details:** see everything your monitor reports, and prepare a report to help add support for it. Nothing is sent unless you submit it yourself on GitHub.
+• Brightness for every screen: external monitors through DDC/CI, built-in laptop panels through Windows, and USB monitors, with software dimming for screens that can't do it themselves.
+• Link screens: one All screens slider moves every screen together and keeps the gaps between them.
+• Colour and picture: contrast, colour presets, RGB gains, picture modes, colour temperature, sharpness, gamma and more, whatever each monitor supports.
+• Profiles: save your screens and switch with one click, a hotkey, or automatically when an app is in front.
+• Auto brightness: follow sunrise and sunset, or set your own time schedule.
+• Idle dimming, input switching and power off for monitors that support them.
+• HDR: the Windows SDR brightness slider on HDR screens.
+• Hotkeys, tray scroll and an on-screen popup for quick changes.
+• Monitor details: see everything your monitor reports, and prepare a report to help add support for it. You see the report first, and nothing leaves your PC until you choose to open it on GitHub.
 
 Lumenix is for anyone who wants one place to control every screen on a Windows PC, whatever the brand. It shows only the controls each monitor actually supports.
 
-### Privacy
+PRIVACY
 
-Lumenix has no telemetry, no ads and no account. Settings stay on your PC, and the optional location used for sunrise and sunset is never sent anywhere. The GitHub download's optional update check contacts GitHub only; the Microsoft Store version is updated by the Store.
+Lumenix has no telemetry, no ads and no account. Settings stay on your PC, and Lumenix never sends the optional location used for sunrise and sunset anywhere. Updates come from the Microsoft Store.
 
-### Tip
+TIP
 
-If brightness or other controls don't appear for an external monitor, turn on **DDC/CI** in the monitor's own menu (sometimes under its OSD or setup settings). Many monitors ship with DDC/CI turned off.
+If brightness or other controls don't appear for an external monitor, turn on DDC/CI in the monitor's own menu (sometimes under its OSD or setup settings). Many monitors ship with DDC/CI turned off.
 
-### Requirements
+REQUIREMENTS
 
 Windows 10 (version 2004 or later) or Windows 11, 64-bit (x64). Hardware control of an external monitor needs a monitor with DDC/CI. Laptop screens, USB monitors and software dimming work without DDC/CI.
 
@@ -106,7 +106,7 @@ Each caption is under 200 characters.
 
 ## Notes for certification (plain text)
 
-Lumenix lives in the notification area (tray). Click the tray icon to open the flyout. Hardware control needs a monitor with DDC/CI; otherwise Lumenix uses laptop brightness on laptop panels or software dimming. There is no account and no login. All features work offline except the optional GitHub update check in the GitHub download; the Store version updates through the Store.
+Lumenix lives in the notification area (tray). Click the tray icon to open the flyout. Hardware control needs a monitor with DDC/CI; otherwise Lumenix uses laptop brightness on laptop panels or software dimming. There is no account and no login. The app itself makes no network requests; updates come through the Store. Links such as Report my monitor open in the browser.
 
 ## runFullTrust justification (one paragraph)
 
