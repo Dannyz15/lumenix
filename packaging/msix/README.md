@@ -29,9 +29,10 @@ The build script is `scripts/build-msix.ps1`:
 .\scripts\build-msix.ps1 -TestCertThumbprint <certificate-thumbprint>
 ```
 
-The script needs Rust/Cargo and the Windows 10/11 SDK (`makeappx.exe`, plus
-`signtool.exe` for signing). It stages `lumenix.exe`, the manifest with
-`{VERSION}` filled in, `Assets/` and the two licence files. `dist/` is ignored
+The script needs Rust/Cargo and the Windows 10/11 SDK (`makepri.exe` and
+`makeappx.exe`, plus `signtool.exe` for signing). It stages `lumenix.exe`, the manifest with
+`{VERSION}` filled in, `Assets/`, the two licence files and `resources.pri`,
+the index that lets Windows pick the right icon size. `dist/` is ignored
 by git.
 
 ## Signing and local test install

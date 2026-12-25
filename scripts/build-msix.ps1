@@ -4,8 +4,8 @@ Builds the unsigned Lumenix MSIX package for the Microsoft Store.
 
 .DESCRIPTION
 Reads the version from Cargo.toml, stages the release build, manifest, icons
-and licence files under target\msix\stage, and packs them with makeappx.exe
-from the newest installed Windows SDK. Microsoft signs the Store upload, so the
+and licence files under target\msix\stage, indexes the icons with makepri.exe
+and packs everything with makeappx.exe from the newest installed Windows SDK. Microsoft signs the Store upload, so the
 default package is unsigned.
 
 .PARAMETER NoStoreFeature
@@ -118,7 +118,7 @@ $msixVersion = ConvertTo-MsixVersion -SemVer $semver
 
 Push-Location -LiteralPath $repoRoot
 try {
-    $buildArgs = @('build', '--release')
+    $buildArgs = @('build', '--release', '--locked')
     if (-not $NoStoreFeature) {
         $buildArgs += @('--features', 'store')
     }
@@ -165,6 +165,32 @@ try {
         $manifest,
         $utf8NoBom
     )
+
+    # The manifest names icons without a qualifier (Assets\StoreLogo.png) while the
+    # files are StoreLogo.scale-100.png and so on. resources.pri maps one to the
+    # other; without it makeappx rejects the manifest.
+    $makepri = Find-SdkTool -ToolName 'makepri.exe'
+    $priConfig = Join-Path $repoRoot 'target\msix\priconfig.xml'
+    & $makepri createconfig /cf $priConfig /dq en-us /o | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "makepri createconfig failed with exit code $LASTEXITCODE."
+    }
+    # The default config splits scales into resources.scale-*.pri files, which only
+    # work in a bundle. Drop that section so one resources.pri covers every size.
+    $priXml = [xml](Get-Content -LiteralPath $priConfig -Raw)
+    $packaging = $priXml.SelectSingleNode('/resources/packaging')
+    if ($null -ne $packaging) {
+        [void]$packaging.ParentNode.RemoveChild($packaging)
+        $priXml.Save($priConfig)
+    }
+    & $makepri new /pr $stage /cf $priConfig /mn (Join-Path $stage 'AppxManifest.xml') /of (Join-Path $stage 'resources.pri') /o | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "makepri new failed with exit code $LASTEXITCODE."
+    }
+    $splitPri = @(Get-ChildItem -LiteralPath $stage -Filter 'resources.*.pri')
+    if ($splitPri.Count -gt 0) {
+        throw "makepri split the resources into $($splitPri.Count) extra files; expected one resources.pri."
+    }
 
     $makeappx = Find-SdkTool -ToolName 'makeappx.exe'
     $distDir = Join-Path $repoRoot 'dist'
