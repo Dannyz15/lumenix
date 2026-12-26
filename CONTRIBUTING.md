@@ -26,6 +26,13 @@ cargo deny check
 
 `cargo deny check` checks advisories, licences, bans and sources against `deny.toml`; install it with `cargo install cargo-deny --locked`.
 
+CI also checks the Microsoft Store version, which is built with `--features store`. If you change code that uses `STORE_BUILD`, run clippy and the tests with that feature too:
+
+```powershell
+cargo clippy --all-targets --features store -- -D warnings
+cargo test --features store
+```
+
 - No `unwrap()` outside tests. Handle errors properly.
 - Keep changes focused on one issue. Update the docs in the same PR as the feature they describe.
 - **Hardware changes:** any PR that touches `src/monitors/` must also be tested on real screens with `cargo test -- --ignored`. Say which monitors you tested in the PR.
