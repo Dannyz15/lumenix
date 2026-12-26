@@ -182,6 +182,12 @@ pub struct FakeBackend {
     delay: Option<Duration>,
     /// Brightness changes made outside Lumenix, waiting to be reported.
     external_brightness: VecDeque<BrightnessChange>,
+    /// How many upcoming writes are accepted but not applied.
+    drop_writes: u32,
+    /// How many reads after a write still answer with the old value.
+    late_reads: u32,
+    /// Old values still being answered, with the reads left.
+    settling: HashMap<(MonitorId, VcpCode), (VcpValue, u32)>,
     /// Every successful write, in order: `(monitor, code, value)`.
     pub writes: Vec<(MonitorId, VcpCode, u16)>,
 }
@@ -218,6 +224,17 @@ impl FakeBackend {
     /// Simulate a slow monitor that takes `delay` to answer every call.
     pub fn slow_replies(&mut self, delay: Duration) {
         self.set_delay(Some(delay));
+    }
+
+    /// Simulate a busy monitor: the next `n` writes seem to work but are lost.
+    pub fn drop_writes(&mut self, n: u32) {
+        self.drop_writes = n;
+    }
+
+    /// Simulate a monitor that takes a while to apply a write: the next `reads`
+    /// reads of that code still answer with the old value.
+    pub fn late_replies(&mut self, reads: u32) {
+        self.late_reads = reads;
     }
 
     /// Replace a monitor's capabilities string.
@@ -324,6 +341,12 @@ impl Backend for FakeBackend {
 
     fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
         self.before_call(Some(id))?;
+        if let Some((old, left)) = self.settling.get_mut(&(id.clone(), code))
+            && *left > 0
+        {
+            *left -= 1;
+            return Ok(*old);
+        }
         let monitor = self.monitor_mut(id)?;
         if monitor.lying.contains(&code) {
             return Err(Error::Unsupported(code));
@@ -346,17 +369,24 @@ impl Backend for FakeBackend {
 
     fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
         self.before_call(Some(id))?;
+        if self.drop_writes > 0 {
+            self.drop_writes -= 1;
+            return Ok(());
+        }
+        let late_reads = self.late_reads;
         let monitor = self.monitor_mut(id)?;
         if monitor.lying.contains(&code) {
             // The monitor says it worked but ignored the write.
             return Ok(());
         }
+        let old;
         {
             let entry = monitor
                 .values
                 .get_mut(&code)
                 .ok_or(Error::Unsupported(code))?;
             check_write(code, value, entry.max)?;
+            old = *entry;
             entry.current = value;
         }
         if monitor.gains_switch_preset
@@ -364,6 +394,9 @@ impl Backend for FakeBackend {
             && let Some(preset) = monitor.values.get_mut(&vcp::COLOR_PRESET)
         {
             preset.current = vcp::PRESET_USER_1;
+        }
+        if late_reads > 0 {
+            self.settling.insert((id.clone(), code), (old, late_reads));
         }
         self.writes.push((id.clone(), code, value));
         Ok(())
