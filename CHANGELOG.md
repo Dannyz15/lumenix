@@ -34,6 +34,7 @@ The first stable version of Lumenix, with a full user guide, a cleaner look and 
 - **Tray scroll with Link screens on:** every screen now moves together.
 - **Tray scroll only over the tray icon:** scrolling in Windows menus or other places no longer changes brightness.
 - **On-screen popup:** it no longer flashes as a small window or with a light-blue frame before it appears.
+- **Settings pages:** a page now always opens at the top, not part-way down.
 
 ### Good to know
 

@@ -197,6 +197,10 @@ export component SettingsWindow inherits Window {
     // 0 = General, 1 = Hotkeys, 2 = Profiles, 3 = Monitors,
     // 4 = Auto brightness, 5 = Features, 6 = About.
     in-out property <int> page: 0;
+    // Every page starts at the top, wherever the last one was scrolled to.
+    changed page => {
+        scroll.content-y = 0;
+    }
 
     callback close-requested;
     callback start-with-windows-toggled(checked: bool);
