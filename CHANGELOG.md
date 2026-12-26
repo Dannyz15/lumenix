@@ -4,7 +4,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-16
+## [1.0.0] - 2026-12-27
 
 The first stable version of Lumenix, with a full user guide, a cleaner look and a Microsoft Store version.
 

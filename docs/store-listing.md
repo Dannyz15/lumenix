@@ -22,7 +22,7 @@ WHAT IT DOES
 • Profiles: save your screens and switch with one click, a hotkey, or automatically when an app is in front.
 • Auto brightness: follow sunrise and sunset, or set your own time schedule.
 • Idle dimming, input switching and power off for monitors that support them.
-• HDR: the Windows SDR brightness slider on HDR screens.
+• HDR: the Windows SDR brightness slider on HDR screens, where Windows allows it.
 • Hotkeys, tray scroll and an on-screen popup for quick changes.
 • Monitor details: see everything your monitor reports, and prepare a report to help add support for it. You see the report first, and nothing leaves your PC until you choose to open it on GitHub.
 
@@ -56,7 +56,7 @@ No telemetry, no ads and no account.
 - Profiles: save your screens and switch with one click, a hotkey, or automatically when an app is in front
 - Auto brightness: follow sunrise and sunset, or your own schedule
 - Idle dimming, input switching and power off for monitors that support them
-- HDR: the Windows SDR brightness slider on HDR screens
+- HDR: the Windows SDR brightness slider on HDR screens, where Windows allows it
 - Hotkeys, tray scroll and an on-screen popup for quick changes
 - Monitor details: see everything your monitor reports, and prepare a report to help add support
 - No telemetry, no ads and no account
