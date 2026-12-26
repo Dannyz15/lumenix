@@ -22,7 +22,7 @@ The build script is `scripts/build-msix.ps1`:
 # and packs dist\lumenix_<semver>_x64.msix with makeappx.exe.
 .\scripts\build-msix.ps1
 
-# On a branch without the Store build feature yet:
+# Pack the normal build instead of the Store build (local testing only):
 .\scripts\build-msix.ps1 -NoStoreFeature
 
 # Also create and sign a local test package:
@@ -34,6 +34,12 @@ The script needs Rust/Cargo and the Windows 10/11 SDK (`makepri.exe` and
 `{VERSION}` filled in, `Assets/`, the two licence files and `resources.pri`,
 the index that lets Windows pick the right icon size. `dist/` is ignored
 by git.
+
+## Package for the Store
+
+Every pull request builds the package as a check. A version tag builds it again
+and keeps it as the `store-package` artifact of the Release run in GitHub
+Actions. Download that one and upload it to Partner Center.
 
 ## Signing and local test install
 
