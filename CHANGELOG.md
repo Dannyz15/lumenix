@@ -28,6 +28,7 @@ The first stable version of Lumenix, with a full user guide, a cleaner look and 
 
 ### Fixed
 
+- **Settings pages:** a page now always opens at the top, not part-way down.
 - **Tray scroll and brightness hotkeys:** brightness changes straight away and no longer jumps back to an old value.
 - **Tray scroll with Link screens on:** every screen now moves together.
 - **Tray scroll only over the tray icon:** scrolling in Windows menus or other places no longer changes brightness.
