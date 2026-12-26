@@ -16,7 +16,7 @@ Lumenix is a free display control app for Windows. It controls brightness, colou
 - **Profiles:** save your screens and switch with one click, a hotkey, or automatically when an app is in front
 - **Auto brightness:** follow sunrise and sunset, or your own schedule
 - **Idle dimming, input switching and power off** for monitors that support them
-- **HDR:** the Windows SDR brightness slider on HDR screens
+- **HDR:** the Windows SDR brightness slider on HDR screens, where Windows allows it
 - **Hotkeys, tray scroll and an on-screen popup** for quick changes
 - **Monitor details:** see everything your monitor reports, and send a report to help add support
 - **Signed updates** you choose to install; no telemetry, no account
