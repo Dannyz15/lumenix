@@ -15,6 +15,8 @@ Only the latest release gets security fixes.
 ## What Lumenix does with your data
 
 - No telemetry, no analytics, no accounts.
-- The only automatic network request is the update check to this repository's GitHub Releases. It can be turned off in Settings.
+- The only automatic network request is the update check to this repository's GitHub Releases. It can be turned off in Settings. The Microsoft Store version doesn't make this request; the Store updates it.
 - Updates are signed, and the app checks the signature before installing.
-- Crash reports and monitor reports are **never sent automatically**. You see the (redacted) content first, then submit it yourself as a GitHub issue.
+- Monitor and hub reports are **never sent automatically**. You see the content first, with serial numbers removed. **Open GitHub issue** then opens GitHub in your browser with the report in the link, and you submit it yourself.
+
+The full statement is in the [Privacy policy](docs/privacy.md).

@@ -1,7 +1,7 @@
 //! Lumenix: one app to control all your displays.
 //!
 //! The library holds all logic so it can be unit-tested; `main.rs` only wires
-//! up the UI. See `docs/architecture.md` (coming later) and `AGENTS.md`.
+//! up the UI. See `docs/architecture.md` and `AGENTS.md`.
 
 /// Whether this is the Microsoft Store build (`--features store`).
 ///
