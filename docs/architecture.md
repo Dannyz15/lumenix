@@ -90,7 +90,7 @@ The UI only queues `Command`s with `WorkerHandle::send`; it never waits for an I
 - it listens for `Command`s on an `mpsc` channel and sends `Event`s back;
 - it coalesces rapid slider writes: the `WriteQueue` keeps only the newest value for each `(MonitorId, VcpCode)` and allows at most one write per `DEFAULT_WRITE_INTERVAL` (50 ms);
 - it retries a failed read or write once when the backend returns `NoResponse`;
-- after every write it reads the value back and reports what the monitor really has;
+- after the last write of a control it reads the value back and reports what the monitor really has;
 - it polls backends that watch Windows brightness changes every 100 ms and forwards them as `ExternalBrightness` without writing them back.
 
 When the app exits, the UI saves the config, sends `Command::Shutdown`, and the worker writes any queued values before the thread is joined.
@@ -122,10 +122,14 @@ A brightness slider uses the callback `on_brightness_changed` in `src/app.rs`. T
 3. The UI sends `Command::SetBrightness { id, value }` through the worker channel. No backend is touched on the UI thread.
 4. The worker queues the write in its `WriteQueue` keyed by `(MonitorId, 0x10)`. New slider values for the same monitor and code replace the queued value, so only the newest one is written, at most once every 50 ms.
 5. When the write is due, the worker calls `Backend::set_brightness` on the backend that owns the monitor (the default trait method forwards to `set_vcp(0x10)`; WMI, USB HID and software dimming override it). The backend checks range and safety rules first.
-6. The worker reads the value back with `Backend::get_brightness` and sends `Event::Value`. If anything failed, it sends `Event::Error` instead.
+6. The worker reads the value back 60 ms later (`READ_BACK_DELAY`), unless a newer value arrived first. So while a slider moves, a slow monitor only gets writes. If the monitor still answers with another value, the worker asks up to three more times, 200 ms apart, before it accepts that value as clamped or rounded. Then it sends `Event::Value`, or `Event::Error` if something failed.
 7. The 30 ms UI timer drains the event, remembers the value in the config (debounced), updates the card model with the read-back value and redraws the row. A monitor's own buttons or Windows' brightness keys arrive separately as `Event::ExternalBrightness` and are never written back.
 
-Other controls (contrast, colour preset, RGB gains, picture controls, input and power) follow the same pattern with `Command::SetVcp` and `Event::Value` / `Event::Error`.
+`WriteTracker` counts, per control, which writes are sent and which are confirmed. While one is on its way, the UI ignores other values for that control (`is_write_waiting`), so a late reply can't pull the slider back.
+
+Contrast, colour preset, RGB gains, picture controls, input and power follow the same pattern with `Command::SetVcp` and `Event::Value` / `Event::Error`. The SDR brightness slider uses `Command::SetSdrLevel` through the same queue and gets `Event::HdrState` back.
+
+`set_row` reuses the lists a card already shows (`keep_lists`). Slint rebuilds every item of a replaced list, which would destroy a picture slider during a drag. The DDC/CI backend also remembers the newest maximum each monitor reported per code until the monitors are listed again, so a write doesn't have to ask for it every time.
 
 ## Brightness arbiter
 

@@ -61,6 +61,77 @@ const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// already moved the target, so matching only the last value is not enough.
 pub(crate) const BRIGHTNESS_ECHO_WINDOW: Duration = Duration::from_secs(2);
 
+/// Wait before reading a written value back. While a slider moves, its next
+/// value arrives sooner than this, so a slow monitor spends its time on writes.
+const READ_BACK_DELAY: Duration = Duration::from_millis(60);
+
+/// Wait before asking again when a monitor still reports another value than the
+/// one just written. Slow monitors answer with the old value for a moment.
+const SETTLE_DELAY: Duration = Duration::from_millis(200);
+
+/// How often to ask again before accepting the monitor's own value, which may
+/// be clamped or rounded.
+const MAX_SETTLE_READS: u8 = 3;
+
+/// One control a write goes to: a VCP code, or `None` for the HDR SDR level.
+type WriteKey = (MonitorId, Option<VcpCode>);
+
+/// How far the writes of one control have come.
+#[derive(Debug, Clone, Copy, Default)]
+struct WriteCount {
+    /// Sent by the UI.
+    sent: u64,
+    /// Taken from the channel by the worker.
+    taken: u64,
+    /// Confirmed or failed; the matching event is in the channel.
+    done: u64,
+}
+
+/// Which writes are still on their way, shared between the UI handle and the
+/// worker.
+#[derive(Debug, Clone, Default)]
+struct WriteTracker(Arc<Mutex<BTreeMap<WriteKey, WriteCount>>>);
+
+impl WriteTracker {
+    fn sent(&self, key: &WriteKey) {
+        self.lock().entry(key.clone()).or_default().sent += 1;
+    }
+
+    /// Take back a [`Self::sent`] whose command never reached the worker.
+    fn unsent(&self, key: &WriteKey) {
+        if let Some(count) = self.lock().get_mut(key) {
+            count.sent = count.sent.saturating_sub(1);
+        }
+    }
+
+    fn taken(&self, key: &WriteKey) {
+        self.lock().entry(key.clone()).or_default().taken += 1;
+    }
+
+    /// Mark every taken write as done and send its event in one step, so the
+    /// UI never sees the write as done before the event is there to read.
+    fn finish(&self, key: &WriteKey, events: &Sender<Event>, event: Event) {
+        let mut counts = self.lock();
+        if let Some(count) = counts.get_mut(key) {
+            count.done = count.taken;
+        }
+        let _ = events.send(event);
+    }
+
+    fn is_waiting(&self, key: &WriteKey) -> bool {
+        self.lock()
+            .get(key)
+            .is_some_and(|count| count.sent > count.done)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<WriteKey, WriteCount>> {
+        match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
 /// Recent brightness values Lumenix wrote or read back on each monitor.
 ///
 /// A Windows event or delayed read that matches one of these values within
@@ -93,22 +164,6 @@ impl BrightnessEchoes {
             .is_some_and(|values| values.iter().any(|(recorded, _)| *recorded == value))
     }
 
-    /// Whether a read of `value` is a stale read-back of an older write.
-    ///
-    /// A value matching the newest write is not stale: it updates the card to
-    /// the value the user already sees. An older written value that arrives
-    /// after a newer target must not pull the card back.
-    pub(crate) fn is_stale_read(&mut self, id: &MonitorId, value: u16, now: Instant) -> bool {
-        self.prune(now);
-        let Some(values) = self.recent.get(id) else {
-            return false;
-        };
-        match values.last() {
-            Some((latest, _)) if *latest == value => false,
-            _ => values.iter().any(|(recorded, _)| *recorded == value),
-        }
-    }
-
     fn prune(&mut self, now: Instant) {
         self.recent.retain(|_, values| {
             values.retain(|(_, at)| now.saturating_duration_since(*at) < BRIGHTNESS_ECHO_WINDOW);
@@ -135,11 +190,6 @@ impl SharedBrightnessEchoes {
 
     fn is_echo_at(&self, id: &MonitorId, value: u16, now: Instant) -> bool {
         self.lock().is_echo(id, value, now)
-    }
-
-    /// Whether a read of `value` matches an older write, not the newest one.
-    pub(crate) fn is_stale_read(&self, id: &MonitorId, value: u16) -> bool {
-        self.lock().is_stale_read(id, value, Instant::now())
     }
 
     fn lock(&self) -> MutexGuard<'_, BrightnessEchoes> {
@@ -185,6 +235,18 @@ pub enum Command {
     },
     /// Write whatever is still queued, then exit the worker thread.
     Shutdown,
+}
+
+impl Command {
+    /// The control this command writes, or `None` when it writes nothing.
+    fn write_key(&self) -> Option<WriteKey> {
+        match self {
+            Self::SetBrightness { id, .. } => Some((id.clone(), Some(vcp::BRIGHTNESS))),
+            Self::SetVcp { id, code, .. } => Some((id.clone(), Some(*code))),
+            Self::SetSdrLevel { id, .. } => Some((id.clone(), None)),
+            _ => None,
+        }
+    }
 }
 
 /// A result reported by the worker thread to the UI.
@@ -367,6 +429,8 @@ pub struct WorkerHandle {
     /// Brightness targets sent from the UI, shared with the worker so delayed
     /// read-backs and Windows echoes can be told apart from outside changes.
     brightness_echoes: SharedBrightnessEchoes,
+    /// Writes the worker hasn't confirmed yet.
+    writes: WriteTracker,
 }
 
 impl WorkerHandle {
@@ -381,10 +445,20 @@ impl WorkerHandle {
             }
             _ => None,
         };
+        let key = command.write_key();
+        // Counted before sending, so the worker can't finish it first.
+        if let Some(key) = &key {
+            self.writes.sent(key);
+        }
         let result = match self.commands.as_ref() {
             Some(sender) => sender.send(command),
             None => Err(SendError(command)),
         };
+        if result.is_err()
+            && let Some(key) = &key
+        {
+            self.writes.unsent(key);
+        }
         if result.is_ok()
             && let Some((id, value)) = target
         {
@@ -398,10 +472,18 @@ impl WorkerHandle {
         self.brightness_echoes.is_echo(id, value)
     }
 
-    /// Whether a brightness read-back matches an older write instead of the
-    /// latest target.
-    pub fn is_stale_brightness_read(&self, id: &MonitorId, value: u16) -> bool {
-        self.brightness_echoes.is_stale_read(id, value)
+    /// Whether a write the UI sent for this control is still on its way: queued,
+    /// being written, or not confirmed by the monitor yet.
+    ///
+    /// Values that arrive meanwhile are older than what the user already sees,
+    /// so the UI ignores them. The confirmed value always follows.
+    pub fn is_write_waiting(&self, id: &MonitorId, code: VcpCode) -> bool {
+        self.writes.is_waiting(&(id.clone(), Some(code)))
+    }
+
+    /// Like [`Self::is_write_waiting`], for the HDR SDR level.
+    pub fn is_sdr_write_waiting(&self, id: &MonitorId) -> bool {
+        self.writes.is_waiting(&(id.clone(), None))
     }
 
     /// The worker's results, oldest first. Poll it with [`Receiver::try_recv`]
@@ -454,6 +536,8 @@ pub struct Worker {
     options: WorkerOptions,
     /// Writes the UI asked for that haven't reached a monitor yet.
     queue: WriteQueue,
+    /// Tells the UI which writes are not confirmed yet.
+    writes: WriteTracker,
     events: Sender<Event>,
     /// Set to `false` by [`Command::Shutdown`], or when the UI is gone.
     running: bool,
@@ -495,6 +579,7 @@ impl Worker {
         let (commands, command_queue) = mpsc::channel();
         let (events, event_queue) = mpsc::channel();
         let own_targets = SharedBrightnessEchoes::default();
+        let writes = WriteTracker::default();
         let worker = Worker {
             backends,
             owners: HashMap::new(),
@@ -508,6 +593,7 @@ impl Worker {
             own_echoes: BrightnessEchoes::default(),
             options,
             queue: WriteQueue::new(write_interval),
+            writes: writes.clone(),
             events,
             running: true,
         };
@@ -520,6 +606,7 @@ impl Worker {
             events: event_queue,
             thread,
             brightness_echoes: own_targets,
+            writes,
         }
     }
 
@@ -527,6 +614,7 @@ impl Worker {
     fn run(mut self, commands: &Receiver<Command>) {
         while self.running {
             self.write_due();
+            self.check_due();
             self.poll_external_brightness();
             match self.wait_for_command(commands) {
                 Wakeup::Command(command) => self.handle(command),
@@ -587,6 +675,9 @@ impl Worker {
     /// Run one command. Writes are only queued here; [`Worker::write_due`]
     /// sends them to the monitor.
     fn handle(&mut self, command: Command) {
+        if let Some(key) = command.write_key() {
+            self.writes.taken(&key);
+        }
         match command {
             Command::Refresh => self.refresh(),
             Command::GetVcp { id, code } => {
@@ -599,7 +690,7 @@ impl Worker {
                         None => value,
                         Some(Ok(value)) => value,
                         Some(Err(error)) => {
-                            self.report(id, code, Err(error));
+                            self.finish_vcp(id, code, Err(error));
                             return;
                         }
                     }
@@ -607,7 +698,7 @@ impl Worker {
                     value
                 };
                 self.queue.push(
-                    (id, code),
+                    (id, Some(code)),
                     PendingWrite {
                         kind: WriteKind::Vcp,
                         value,
@@ -615,7 +706,7 @@ impl Worker {
                 );
             }
             Command::SetBrightness { id, value } => self.queue.push(
-                (id, vcp::BRIGHTNESS),
+                (id, Some(vcp::BRIGHTNESS)),
                 PendingWrite {
                     kind: WriteKind::Brightness,
                     value,
@@ -643,27 +734,14 @@ impl Worker {
                     self.emit(Event::HdrState { id, state });
                 }
             }
-            Command::SetSdrLevel { id, level } => {
-                if !self.owners.contains_key(&id) {
-                    self.emit(Event::HdrError {
-                        id: id.clone(),
-                        error: Error::NotFound(id),
-                    });
-                } else if !self.options.hdr_sdr_brightness {
-                    self.emit(Event::HdrError {
-                        id,
-                        error: Error::Refused("HDR SDR brightness is turned off"),
-                    });
-                } else {
-                    match self.options.hdr.set_sdr_level(&id, level) {
-                        Ok(()) => {
-                            let state = self.options.hdr.hdr_state(&id);
-                            self.emit(Event::HdrState { id, state });
-                        }
-                        Err(error) => self.emit(Event::HdrError { id, error }),
-                    }
-                }
-            }
+            // Queued like every other slider, so a fast drag doesn't pile up.
+            Command::SetSdrLevel { id, level } => self.queue.push(
+                (id, None),
+                PendingWrite {
+                    kind: WriteKind::Sdr,
+                    value: u16::from(level),
+                },
+            ),
             Command::Configure {
                 auto_detect,
                 software_dimming,
@@ -814,6 +892,11 @@ impl Worker {
             current: value.current.min(value.max),
             max: value.max,
         };
+        // A write is still on its way. This may be the level from before it, or
+        // one the panel passes while fading; the read-back settles it.
+        if self.writes.is_waiting(&(id.clone(), Some(vcp::BRIGHTNESS))) {
+            return;
+        }
         // Ignore echoes of any value Lumenix wrote or read within the recent
         // window, even an older one that arrives after a newer write. Also
         // skip the value we already know; a real Windows change differs.
@@ -1186,37 +1269,130 @@ impl Worker {
         }
     }
 
-    /// Write every queued value, whether its waiting time is over or not.
+    /// Write every queued value, whether its waiting time is over or not, and
+    /// read each one back at once.
     fn write_all(&mut self) {
         for (key, write) in self.queue.take_all() {
             self.write(key, write);
         }
+        for (key, check) in self.queue.take_all_checks() {
+            self.read_back(
+                key,
+                ReadBack {
+                    reads_left: 0,
+                    ..check
+                },
+            );
+        }
     }
 
-    /// Write one value, read it back and report what the monitor has now.
-    fn write(&mut self, key: (MonitorId, VcpCode), write: PendingWrite) {
-        let (id, code) = key;
-        let written = match write.kind {
-            WriteKind::Brightness => self
-                .with_brightness_backend(&id, |backend| backend.set_brightness(&id, write.value)),
-            WriteKind::Vcp => {
-                self.with_vcp_backend(&id, code, |backend| backend.set_vcp(&id, code, write.value))
-            }
+    /// Write one value. [`Worker::read_back`] later asks what the monitor has.
+    fn write(&mut self, key: WriteKey, write: PendingWrite) {
+        let (id, code) = &key;
+        let Some(code) = *code else {
+            self.write_sdr_level(key, write.value);
+            return;
         };
-        if written.is_ok() && matches!(write.kind, WriteKind::Brightness) {
-            self.own_echoes.record(&id, write.value, Instant::now());
-        }
-        // Monitors may clamp or round a value, so ask what it is now. A failed
-        // write is reported as is, without more calls to a monitor that may be gone.
-        let read_back = written.and_then(|()| match write.kind {
+        let written = match write.kind {
             WriteKind::Brightness => {
-                self.with_brightness_backend(&id, |backend| backend.get_brightness(&id))
+                self.with_brightness_backend(id, |backend| backend.set_brightness(id, write.value))
             }
-            WriteKind::Vcp => {
-                self.with_vcp_backend(&id, code, |backend| backend.get_vcp(&id, code))
+            _ => self.with_vcp_backend(id, code, |backend| backend.set_vcp(id, code, write.value)),
+        };
+        // A failed write is reported as is, without more calls to a monitor
+        // that may be gone.
+        if let Err(error) = written {
+            self.finish_vcp(key.0, code, Err(error));
+            return;
+        }
+        if matches!(write.kind, WriteKind::Brightness) {
+            self.own_echoes.record(id, write.value, Instant::now());
+        }
+        // Monitors may clamp or round a value, so ask what it is now, but not
+        // before the next slider value had a chance to arrive.
+        self.queue.check_later(
+            key,
+            ReadBack {
+                write,
+                due: Instant::now() + READ_BACK_DELAY,
+                reads_left: MAX_SETTLE_READS,
+            },
+        );
+    }
+
+    /// Read back every written value whose waiting time is over.
+    fn check_due(&mut self) {
+        for (key, check) in self.queue.take_due_checks() {
+            self.read_back(key, check);
+        }
+    }
+
+    /// Ask the monitor what a control is now and report it, waiting a little
+    /// longer when it doesn't show the written value yet.
+    fn read_back(&mut self, key: WriteKey, check: ReadBack) {
+        let (id, Some(code)) = &key else {
+            return;
+        };
+        let code = *code;
+        let result = match check.write.kind {
+            WriteKind::Brightness => {
+                self.with_brightness_backend(id, |backend| backend.get_brightness(id))
             }
-        });
-        self.report(id, code, read_back);
+            _ => self.with_vcp_backend(id, code, |backend| backend.get_vcp(id, code)),
+        };
+        if let Ok(value) = &result
+            && value.current != check.write.value
+            && check.reads_left > 0
+        {
+            self.queue.check_later(
+                key,
+                ReadBack {
+                    due: Instant::now() + SETTLE_DELAY,
+                    reads_left: check.reads_left - 1,
+                    ..check
+                },
+            );
+            return;
+        }
+        self.finish_vcp(key.0, code, result);
+    }
+
+    /// Write the SDR content level of an HDR screen and report its new state.
+    fn write_sdr_level(&mut self, key: WriteKey, level: u16) {
+        let id = key.0.clone();
+        let result = if !self.owners.contains_key(&id) {
+            Err(Error::NotFound(id.clone()))
+        } else if !self.options.hdr_sdr_brightness {
+            Err(Error::Refused("HDR SDR brightness is turned off"))
+        } else {
+            let level = u8::try_from(level).unwrap_or(u8::MAX);
+            self.options.hdr.set_sdr_level(&id, level)
+        };
+        let event = match result {
+            Ok(()) => {
+                let state = self.options.hdr.hdr_state(&id);
+                Event::HdrState { id, state }
+            }
+            Err(error) => Event::HdrError { id, error },
+        };
+        self.finish(&key, event);
+    }
+
+    /// Report the outcome of a VCP or brightness write.
+    fn finish_vcp(&mut self, id: MonitorId, code: VcpCode, result: Result<VcpValue>) {
+        self.remember_brightness(&id, code, &result);
+        let key = (id.clone(), Some(code));
+        self.finish(&key, value_event(id, code, result));
+    }
+
+    /// Send the event of a write. The write only counts as done when no newer
+    /// value for the same control is waiting.
+    fn finish(&self, key: &WriteKey, event: Event) {
+        if self.queue.is_busy(key) {
+            self.emit(event);
+        } else {
+            self.writes.finish(key, &self.events, event);
+        }
     }
 
     /// Probe one monitor again on the worker thread and refresh its card.
@@ -1390,23 +1566,33 @@ impl Worker {
 
     /// Send the event matching a result to the UI.
     fn report(&mut self, id: MonitorId, code: VcpCode, result: Result<VcpValue>) {
-        if let Ok(value) = &result
+        self.remember_brightness(&id, code, &result);
+        self.emit(value_event(id, code, result));
+    }
+
+    /// Keep a brightness the monitor just reported, so a later Windows event
+    /// with the same value isn't taken for an outside change.
+    fn remember_brightness(&mut self, id: &MonitorId, code: VcpCode, result: &Result<VcpValue>) {
+        if let Ok(value) = result
             && code == vcp::BRIGHTNESS
         {
             self.brightness.insert(id.clone(), *value);
-            self.own_echoes.record(&id, value.current, Instant::now());
+            self.own_echoes.record(id, value.current, Instant::now());
         }
-        let event = match result {
-            Ok(value) => Event::Value { id, code, value },
-            Err(error) => Event::Error { id, code, error },
-        };
-        self.emit(event);
     }
 
     /// Send an event to the UI. A closed channel only means the UI is already
     /// gone, which can happen while the app shuts down.
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+}
+
+/// The event for the outcome of a read or write.
+fn value_event(id: MonitorId, code: VcpCode, result: Result<VcpValue>) -> Event {
+    match result {
+        Ok(value) => Event::Value { id, code, value },
+        Err(error) => Event::Error { id, code, error },
     }
 }
 
@@ -1482,12 +1668,12 @@ enum Wakeup {
     Disconnected,
 }
 
-/// Collects writes so that each `(monitor, code)` gets at most one per
-/// interval, always the newest value.
+/// Collects writes so that each control gets at most one per interval, always
+/// the newest value, and remembers which ones still have to be read back.
 #[derive(Debug)]
 struct WriteQueue {
     interval: Duration,
-    slots: BTreeMap<(MonitorId, VcpCode), WriteSlot>,
+    slots: BTreeMap<WriteKey, WriteSlot>,
 }
 
 impl WriteQueue {
@@ -1500,28 +1686,68 @@ impl WriteQueue {
 
     /// Queue a write, replacing any value still waiting for the same monitor
     /// feature.
-    fn push(&mut self, key: (MonitorId, VcpCode), write: PendingWrite) {
+    fn push(&mut self, key: WriteKey, write: PendingWrite) {
         let slot = self.slots.entry(key).or_insert(WriteSlot {
             pending: None,
             not_before: Instant::now(),
+            check: None,
         });
         slot.pending = Some(write);
+        // Only the newest value is worth reading back.
+        slot.check = None;
+    }
+
+    /// Read a control back once `check` is due, unless a newer write comes.
+    fn check_later(&mut self, key: WriteKey, check: ReadBack) {
+        if let Some(slot) = self.slots.get_mut(&key)
+            && slot.pending.is_none()
+        {
+            slot.check = Some(check);
+        }
+    }
+
+    /// Remove and return the read-backs whose waiting time is over.
+    fn take_due_checks(&mut self) -> Vec<(WriteKey, ReadBack)> {
+        let now = Instant::now();
+        self.take_checks(|check| check.due <= now)
+    }
+
+    /// Remove and return every waiting read-back.
+    fn take_all_checks(&mut self) -> Vec<(WriteKey, ReadBack)> {
+        self.take_checks(|_| true)
+    }
+
+    fn take_checks(&mut self, wanted: impl Fn(&ReadBack) -> bool) -> Vec<(WriteKey, ReadBack)> {
+        self.slots
+            .iter_mut()
+            .filter_map(|(key, slot)| {
+                let check = slot.check.take_if(|check| wanted(check))?;
+                Some((key.clone(), check))
+            })
+            .collect()
+    }
+
+    /// Whether a value for this control still has to be written or read back.
+    fn is_busy(&self, key: &WriteKey) -> bool {
+        self.slots
+            .get(key)
+            .is_some_and(|slot| slot.pending.is_some() || slot.check.is_some())
     }
 
     /// Remove and return every queued write whose waiting time is over.
-    fn take_due(&mut self) -> Vec<((MonitorId, VcpCode), PendingWrite)> {
+    fn take_due(&mut self) -> Vec<(WriteKey, PendingWrite)> {
         self.take(true)
     }
 
     /// Remove and return every queued write.
-    fn take_all(&mut self) -> Vec<((MonitorId, VcpCode), PendingWrite)> {
+    fn take_all(&mut self) -> Vec<(WriteKey, PendingWrite)> {
         self.take(false)
     }
 
     /// Remove and return the queued writes: only the due ones when `only_due`
     /// is set, else all of them. A taken slot may not be written to again
     /// before one interval has passed.
-    fn take(&mut self, only_due: bool) -> Vec<((MonitorId, VcpCode), PendingWrite)> {
+    fn take(&mut self, only_due: bool) -> Vec<(WriteKey, PendingWrite)> {
         let mut taken = Vec::new();
         for (key, slot) in &mut self.slots {
             let due = !only_due || slot.not_before <= Instant::now();
@@ -1530,29 +1756,42 @@ impl WriteQueue {
                 // The pause also follows a failed write, so a monitor that
                 // doesn't answer isn't flooded with retries.
                 slot.not_before = Instant::now() + self.interval;
-                taken.push(((key.0.clone(), key.1), write));
+                taken.push((key.clone(), write));
             }
         }
         taken
     }
 
-    /// When the next queued write is due, if any write is queued.
+    /// When the next queued write or read-back is due, if there is one.
     fn next_deadline(&self) -> Option<Instant> {
         self.slots
             .values()
-            .filter(|slot| slot.pending.is_some())
-            .map(|slot| slot.not_before)
+            .filter_map(|slot| match slot.pending {
+                Some(_) => Some(slot.not_before),
+                None => slot.check.map(|check| check.due),
+            })
             .min()
     }
 }
 
-/// The write state of one `(monitor, code)`.
+/// The write state of one control.
 #[derive(Debug, Clone, Copy)]
 struct WriteSlot {
     /// The newest value not written yet, if any.
     pending: Option<PendingWrite>,
     /// The earliest time the next write may start.
     not_before: Instant,
+    /// The last written value, while it still has to be read back.
+    check: Option<ReadBack>,
+}
+
+/// A written value that still has to be read back.
+#[derive(Debug, Clone, Copy)]
+struct ReadBack {
+    write: PendingWrite,
+    due: Instant,
+    /// How often to ask again if the monitor shows another value.
+    reads_left: u8,
 }
 
 /// A value the UI asked for that hasn't reached its monitor yet.
@@ -1569,6 +1808,8 @@ enum WriteKind {
     Brightness,
     /// [`Backend::set_vcp`].
     Vcp,
+    /// The SDR content level of an HDR screen, set through Windows.
+    Sdr,
 }
 
 #[cfg(test)]
@@ -2231,13 +2472,9 @@ mod tests {
         echoes.record(&id, 40, base);
 
         assert!(echoes.is_echo(&id, 30, base + Duration::from_millis(500)));
-        assert!(echoes.is_stale_read(&id, 30, base + Duration::from_millis(500)));
-        assert!(!echoes.is_stale_read(&id, 40, base + Duration::from_millis(500)));
-        assert!(!echoes.is_stale_read(&id, 38, base + Duration::from_millis(500)));
 
         let after_window = base + BRIGHTNESS_ECHO_WINDOW + Duration::from_millis(1);
         assert!(!echoes.is_echo(&id, 40, after_window));
-        assert!(!echoes.is_stale_read(&id, 30, after_window));
     }
 
     #[test]
@@ -2499,6 +2736,103 @@ mod tests {
             (msi_id(), vcp::BRIGHTNESS, brightness(100))
         );
         assert_eq!(fake.lock()?.writes, vec![(msi_id(), vcp::BRIGHTNESS, 100)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_monitor_never_sends_an_old_value_after_a_drag() -> TestResult {
+        for code in [vcp::BRIGHTNESS, vcp::CONTRAST, vcp::RED_GAIN] {
+            let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+            refresh(&handle)?;
+            // Slow, and still answers with the old value right after a write.
+            fake.lock()?.late_replies(2);
+            fake.lock()?.slow_replies(Duration::from_millis(20));
+
+            for value in 1..=30 {
+                handle.send(Command::SetVcp {
+                    id: msi_id(),
+                    code,
+                    value,
+                })?;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            assert!(handle.is_write_waiting(&msi_id(), code));
+            let (_, _, value) = next_value(&handle)?;
+            assert_eq!(value.current, 30, "{code} reported an old value");
+            assert!(!handle.is_write_waiting(&msi_id(), code));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_the_monitor_changes_is_accepted_after_settling() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        // Answers with its own value for longer than the worker asks.
+        fake.lock()?.late_replies(100);
+        let before = fake.lock()?.get_brightness(&msi_id())?;
+
+        handle.send(Command::SetBrightness {
+            id: msi_id(),
+            value: 10,
+        })?;
+
+        assert_eq!(next_value(&handle)?, (msi_id(), vcp::BRIGHTNESS, before));
+        assert!(!handle.is_write_waiting(&msi_id(), vcp::BRIGHTNESS));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_write_is_no_longer_waiting() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        fake.lock()?.fail_next(2);
+        handle.send(Command::SetVcp {
+            id: msi_id(),
+            code: vcp::CONTRAST,
+            value: 10,
+        })?;
+        next_error(&handle)?;
+        assert!(!handle.is_write_waiting(&msi_id(), vcp::CONTRAST));
+        Ok(())
+    }
+
+    #[test]
+    fn a_burst_of_sdr_levels_writes_only_the_last_one() -> TestResult {
+        let fake = shared_fake(FakeBackend::new(vec![FakeMonitor::msi_mp251()]));
+        let id = msi_id();
+        let mut display = hdr_display(true, true, Some(3500));
+        display.monitor_path = id.0.clone();
+        let fake_hdr = FakeHdr::with_displays(vec![display]);
+        let mut options = configured_options();
+        options.hdr = Hdr::with_platform(fake_hdr.clone());
+        let handle = Worker::spawn_configured(vec![Box::new(fake.clone())], options);
+        refresh_collect(&handle)?;
+        let before = fake_hdr.writes().len();
+
+        // Hold the worker in a slow call while the slider moves.
+        let held = fake.lock()?;
+        handle.send(Command::GetVcp {
+            id: id.clone(),
+            code: vcp::BRIGHTNESS,
+        })?;
+        for level in 1..=60 {
+            handle.send(Command::SetSdrLevel {
+                id: id.clone(),
+                level,
+            })?;
+        }
+        drop(held);
+
+        loop {
+            if let Event::HdrState { state, .. } = next_event(&handle)? {
+                assert_eq!(state.sdr_level, Some(60));
+                break;
+            }
+        }
+        assert!(!handle.is_sdr_write_waiting(&id));
+        assert_eq!(fake_hdr.writes().len(), before + 1);
         Ok(())
     }
 

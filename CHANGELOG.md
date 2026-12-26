@@ -28,6 +28,8 @@ The first stable version of Lumenix, with a full user guide, a cleaner look and 
 
 ### Fixed
 
+- **Smooth sliders on slow monitors:** brightness, contrast, RGB, picture and SDR sliders no longer lag, jump back or stop at the wrong value while you drag them.
+- **Schedule points:** the level slider no longer stops in the middle of a drag.
 - **Tray scroll and brightness hotkeys:** brightness changes straight away and no longer jumps back to an old value.
 - **Tray scroll with Link screens on:** every screen now moves together.
 - **Tray scroll only over the tray icon:** scrolling in Windows menus or other places no longer changes brightness.
