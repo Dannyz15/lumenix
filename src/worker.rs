@@ -1293,31 +1293,46 @@ impl Worker {
             self.write_sdr_level(key, write.value);
             return;
         };
-        let written = match write.kind {
-            WriteKind::Brightness => {
-                self.with_brightness_backend(id, |backend| backend.set_brightness(id, write.value))
-            }
-            _ => self.with_vcp_backend(id, code, |backend| backend.set_vcp(id, code, write.value)),
-        };
+        let written = self.send_write(id, code, write);
+        // The pause counts from the end of the write: a monitor that is still
+        // busy with one value can silently drop the next.
+        self.queue.pause(&key);
         // A failed write is reported as is, without more calls to a monitor
         // that may be gone.
         if let Err(error) = written {
             self.finish_vcp(key.0, code, Err(error));
             return;
         }
-        if matches!(write.kind, WriteKind::Brightness) {
-            self.own_echoes.record(id, write.value, Instant::now());
-        }
         // Monitors may clamp or round a value, so ask what it is now, but not
         // before the next slider value had a chance to arrive.
+        // Input and power are read once and never sent again: the screen may
+        // rightly answer something else, or nothing, after such a change.
+        let reads_left = match code {
+            vcp::INPUT_SOURCE | vcp::POWER_MODE => 0,
+            _ => MAX_SETTLE_READS,
+        };
         self.queue.check_later(
             key,
             ReadBack {
                 write,
                 due: Instant::now() + READ_BACK_DELAY,
-                reads_left: MAX_SETTLE_READS,
+                reads_left,
             },
         );
+    }
+
+    /// Send one value to the monitor.
+    fn send_write(&mut self, id: &MonitorId, code: VcpCode, write: PendingWrite) -> Result<()> {
+        match write.kind {
+            WriteKind::Brightness => {
+                self.with_brightness_backend(id, |backend| {
+                    backend.set_brightness(id, write.value)
+                })?;
+                self.own_echoes.record(id, write.value, Instant::now());
+                Ok(())
+            }
+            _ => self.with_vcp_backend(id, code, |backend| backend.set_vcp(id, code, write.value)),
+        }
     }
 
     /// Read back every written value whose waiting time is over.
@@ -1344,6 +1359,14 @@ impl Worker {
             && value.current != check.write.value
             && check.reads_left > 0
         {
+            // Still another value on the second read: the monitor may have
+            // dropped the write, so send it once more.
+            if check.reads_left == MAX_SETTLE_READS - 1
+                && let Err(error) = self.send_write(id, code, check.write)
+            {
+                self.finish_vcp(key.0, code, Err(error));
+                return;
+            }
             self.queue.check_later(
                 key,
                 ReadBack {
@@ -1695,6 +1718,13 @@ impl WriteQueue {
         slot.pending = Some(write);
         // Only the newest value is worth reading back.
         slot.check = None;
+    }
+
+    /// Start the pause before the next write of this control now.
+    fn pause(&mut self, key: &WriteKey) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.not_before = Instant::now() + self.interval;
+        }
     }
 
     /// Read a control back once `check` is due, unless a newer write comes.
@@ -2769,8 +2799,8 @@ mod tests {
     fn a_value_the_monitor_changes_is_accepted_after_settling() -> TestResult {
         let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
         refresh(&handle)?;
-        // Answers with its own value for longer than the worker asks.
-        fake.lock()?.late_replies(100);
+        // Takes no value at all, however often it is sent.
+        fake.lock()?.drop_writes(100);
         let before = fake.lock()?.get_brightness(&msi_id())?;
 
         handle.send(Command::SetBrightness {
@@ -2780,6 +2810,41 @@ mod tests {
 
         assert_eq!(next_value(&handle)?, (msi_id(), vcp::BRIGHTNESS, before));
         assert!(!handle.is_write_waiting(&msi_id(), vcp::BRIGHTNESS));
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropped_write_is_sent_once_more() -> TestResult {
+        let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+        refresh(&handle)?;
+        fake.lock()?.drop_writes(1);
+
+        handle.send(Command::SetVcp {
+            id: msi_id(),
+            code: vcp::CONTRAST,
+            value: 61,
+        })?;
+
+        let (_, _, value) = next_value(&handle)?;
+        assert_eq!(value.current, 61);
+        Ok(())
+    }
+
+    #[test]
+    fn input_and_power_are_never_sent_twice() -> TestResult {
+        for (code, value) in [(vcp::INPUT_SOURCE, 0x01), (vcp::POWER_MODE, 0x05)] {
+            let (handle, fake) = spawn_user_setup(DEFAULT_WRITE_INTERVAL);
+            refresh(&handle)?;
+            // The first write is lost; a second one would get through.
+            fake.lock()?.drop_writes(1);
+            handle.send(Command::SetVcp {
+                id: msi_id(),
+                code,
+                value,
+            })?;
+            next_value(&handle)?;
+            assert!(fake.lock()?.writes.is_empty(), "{code} was sent again");
+        }
         Ok(())
     }
 

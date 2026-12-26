@@ -182,6 +182,8 @@ pub struct FakeBackend {
     delay: Option<Duration>,
     /// Brightness changes made outside Lumenix, waiting to be reported.
     external_brightness: VecDeque<BrightnessChange>,
+    /// How many upcoming writes are accepted but not applied.
+    drop_writes: u32,
     /// How many reads after a write still answer with the old value.
     late_reads: u32,
     /// Old values still being answered, with the reads left.
@@ -222,6 +224,11 @@ impl FakeBackend {
     /// Simulate a slow monitor that takes `delay` to answer every call.
     pub fn slow_replies(&mut self, delay: Duration) {
         self.set_delay(Some(delay));
+    }
+
+    /// Simulate a busy monitor: the next `n` writes seem to work but are lost.
+    pub fn drop_writes(&mut self, n: u32) {
+        self.drop_writes = n;
     }
 
     /// Simulate a monitor that takes a while to apply a write: the next `reads`
@@ -362,6 +369,10 @@ impl Backend for FakeBackend {
 
     fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
         self.before_call(Some(id))?;
+        if self.drop_writes > 0 {
+            self.drop_writes -= 1;
+            return Ok(());
+        }
         let late_reads = self.late_reads;
         let monitor = self.monitor_mut(id)?;
         if monitor.lying.contains(&code) {
