@@ -129,6 +129,10 @@ mod imp {
         /// Monitors that answered DDC/CI at the last enumeration, with their
         /// open handles.
         monitors: Vec<DdcMonitor>,
+        /// The newest maximum each monitor reported for a code. It saves a slow
+        /// extra request before every slider step. Every read refreshes it, and
+        /// it is forgotten when the monitors are listed again.
+        maxima: HashMap<(MonitorId, VcpCode), u16>,
     }
 
     impl<T: Transport> Inner<T> {
@@ -136,6 +140,7 @@ mod imp {
             Self {
                 transport,
                 monitors: Vec::new(),
+                maxima: HashMap::new(),
             }
         }
 
@@ -143,6 +148,7 @@ mod imp {
         fn release(&mut self) {
             let monitors = take(&mut self.monitors);
             self.transport.close(&monitors);
+            self.maxima.clear();
         }
     }
 
@@ -236,7 +242,9 @@ mod imp {
 
         fn get_vcp(&mut self, id: &MonitorId, code: VcpCode) -> Result<VcpValue> {
             let monitor = find_answering(&self.monitors, id)?;
-            retry(id, || self.transport.get_vcp(monitor, code))
+            let value = retry(id, || self.transport.get_vcp(monitor, code))?;
+            self.maxima.insert((id.clone(), code), value.max);
+            Ok(value)
         }
 
         fn set_vcp(&mut self, id: &MonitorId, code: VcpCode, value: u16) -> Result<()> {
@@ -246,7 +254,15 @@ mod imp {
             let monitor = find_answering(&self.monitors, id)?;
             // The limit comes from the monitor itself, so nothing above it is
             // ever written.
-            let max = retry(id, || self.transport.get_vcp(monitor, code))?.max;
+            let key = (id.clone(), code);
+            let max = match self.maxima.get(&key) {
+                Some(max) => *max,
+                None => {
+                    let max = retry(id, || self.transport.get_vcp(monitor, code))?.max;
+                    self.maxima.insert(key, max);
+                    max
+                }
+            };
             check_write(code, value, max)?;
             retry(id, || self.transport.set_vcp(monitor, code, value))
         }
@@ -738,6 +754,26 @@ mod imp {
         /// How often an entry appears in the fake's log.
         fn count(log: &[String], entry: &str) -> usize {
             log.iter().filter(|logged| logged.as_str() == entry).count()
+        }
+
+        #[test]
+        fn a_drag_asks_for_the_maximum_only_once() -> Result<()> {
+            let fake = Fake::new([answering("one", "One", 100)]);
+            let mut backend = fake.backend();
+            backend.enumerate()?;
+            for value in 1..=20 {
+                backend.set_vcp(&id("one"), vcp::BRIGHTNESS, value)?;
+            }
+            let get = format!("get one {}", vcp::BRIGHTNESS);
+            // Once to list the monitor and at most once for the maximum.
+            assert!(count(&fake.log(), &get) <= 2);
+            // The remembered maximum still guards every write.
+            assert!(backend.set_vcp(&id("one"), vcp::BRIGHTNESS, 101).is_err());
+
+            // Listing the monitors again forgets it.
+            backend.enumerate()?;
+            assert!(backend.maxima.is_empty());
+            Ok(())
         }
 
         #[test]

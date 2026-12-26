@@ -3274,7 +3274,13 @@ fn auto_point_level_changed(
         };
         point.level = level_value(value);
     }
-    sync_auto_points(window, &settings.borrow().config.auto.points);
+    // Change only this row: replacing the list would rebuild the slider that
+    // is being dragged.
+    let points = window.get_auto_points();
+    if let Some(mut row) = points.row_data(index) {
+        row.level = i32::from(level_value(value));
+        points.set_row_data(index, row);
+    }
     auto_settings_changed(settings, auto);
     sync_auto_window(Some(window), &settings.borrow(), &auto.borrow());
 }
@@ -4606,16 +4612,23 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
     let weak = window.as_weak();
+    let slider_model = Rc::clone(model);
     window.on_contrast_changed(move |index, value| {
-        if let Some(id) = card_id(&state, index) {
-            let _ = handle.send(Command::SetVcp {
-                id,
-                code: vcp::CONTRAST,
-                value: vcp_value(value),
-            });
-            if let Some(window) = weak.upgrade() {
-                mark_profile_custom(&window, &profile_settings);
-            }
+        let Some(id) = card_id(&state, index) else {
+            return;
+        };
+        let Some(index) = usize_index(index) else {
+            return;
+        };
+        let command = Command::SetVcp {
+            id,
+            code: vcp::CONTRAST,
+            value: vcp_value(value),
+        };
+        if send_shown(&[command], index, &slider_model, &state, &handle)
+            && let Some(window) = weak.upgrade()
+        {
+            mark_profile_custom(&window, &profile_settings);
         }
     });
 
@@ -4646,6 +4659,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
     let weak = window.as_weak();
+    let slider_model = Rc::clone(model);
     window.on_gain_changed(move |index, channel, value| {
         let Some(index) = usize_index(index) else {
             return;
@@ -4660,14 +4674,11 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
                 .get(index)
                 .map(|card| controls::gain_commands(card, code, vcp_value(value)))
         };
-        if let Some(commands) = commands {
-            let changed = !commands.is_empty();
-            for command in commands {
-                let _ = handle.send(command);
-            }
-            if changed && let Some(window) = weak.upgrade() {
-                mark_profile_custom(&window, &profile_settings);
-            }
+        if let Some(commands) = commands
+            && send_shown(&commands, index, &slider_model, &state, &handle)
+            && let Some(window) = weak.upgrade()
+        {
+            mark_profile_custom(&window, &profile_settings);
         }
     });
 
@@ -4675,6 +4686,7 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
     let state = Rc::clone(cards);
     let profile_settings = Rc::clone(settings);
     let weak = window.as_weak();
+    let slider_model = Rc::clone(model);
     window.on_picture_changed(move |index, code, value| {
         if !features::is_enabled(&profile_settings.borrow().config, Feature::PictureModes) {
             return;
@@ -4702,13 +4714,9 @@ fn connect_callbacks(window: &Flyout, context: CallbackContext<'_>) {
         let Ok(commands) = commands else {
             return;
         };
-        let mut sent = false;
-        for command in commands {
-            if handle.send(command).is_ok() {
-                sent = true;
-            }
-        }
-        if sent && let Some(window) = weak.upgrade() {
+        if send_shown(&commands, index, &slider_model, &state, &handle)
+            && let Some(window) = weak.upgrade()
+        {
             mark_profile_custom(&window, &profile_settings);
         }
     });
@@ -6381,10 +6389,9 @@ fn drain_events(
                 }
             }
             Event::Value { id, code, value } => {
-                // A read-back of an older brightness write can arrive after a
-                // newer notch already moved the card. Ignore that stale echo,
-                // while still accepting the latest value and monitor clamps.
-                if code == vcp::BRIGHTNESS && worker.is_stale_brightness_read(&id, value.current) {
+                // The user already moved this control further. Its confirmed
+                // value follows, so an older one must not pull it back.
+                if worker.is_write_waiting(&id, code) {
                     continue;
                 }
                 settings.borrow_mut().remember(&id, code, value.current);
@@ -6398,7 +6405,9 @@ fn drain_events(
             Event::ExternalBrightness { id, value } => {
                 // Windows can echo a value Lumenix just wrote. Never let that
                 // own echo pull the card back to an older level.
-                if worker.is_brightness_echo(&id, value.current) {
+                if worker.is_write_waiting(&id, vcp::BRIGHTNESS)
+                    || worker.is_brightness_echo(&id, value.current)
+                {
                     continue;
                 }
                 {
@@ -6451,6 +6460,9 @@ fn drain_events(
                 cards.monitor_details.insert(id, details);
             }
             Event::HdrState { id, state } => {
+                if worker.is_sdr_write_waiting(&id) {
+                    continue;
+                }
                 if let Some(saved) = cards.states.iter_mut().find(|saved| saved.info.id == id) {
                     saved.hdr = state;
                 }
@@ -6799,11 +6811,73 @@ fn set_row(model: &VecModel<CardData>, cards: &Cards, row: usize) {
     if row < model.row_count()
         && let Some(card) = cards.data.get(row)
     {
-        model.set_row_data(
-            row,
-            card_data(card, cards.error(row), cards.picture_enabled),
-        );
+        let mut data = card_data(card, cards.error(row), cards.picture_enabled);
+        if let Some(shown) = model.row_data(row) {
+            keep_lists(&shown, &mut data);
+        }
+        model.set_row_data(row, data);
     }
+}
+
+/// Reuse the lists a card already shows.
+///
+/// Slint rebuilds every item of a list that is replaced, which would destroy
+/// a picture slider while the user drags it. So unchanged lists are kept, and
+/// picture controls are updated in place.
+fn keep_lists(shown: &CardData, data: &mut CardData) {
+    keep_list(&shown.presets, &mut data.presets);
+    keep_list(&shown.preset_details, &mut data.preset_details);
+    keep_list(&shown.input_names, &mut data.input_names);
+    keep_list(&shown.input_values, &mut data.input_values);
+
+    let old = &shown.picture_controls;
+    let same_controls = old.row_count() == data.picture_controls.row_count()
+        && old
+            .iter()
+            .zip(data.picture_controls.iter())
+            .all(|(old, new)| old.code == new.code && old.is_list == new.is_list);
+    if !same_controls {
+        return;
+    }
+    for (row, (old_control, mut control)) in
+        old.iter().zip(data.picture_controls.iter()).enumerate()
+    {
+        keep_list(&old_control.choices, &mut control.choices);
+        keep_list(&old_control.choice_values, &mut control.choice_values);
+        if control != old_control {
+            old.set_row_data(row, control);
+        }
+    }
+    data.picture_controls = old.clone();
+}
+
+/// Keep the `shown` list when the new one has the same items.
+fn keep_list<T: Clone + PartialEq + 'static>(shown: &ModelRc<T>, list: &mut ModelRc<T>) {
+    if shown.iter().eq(list.iter()) {
+        *list = shown.clone();
+    }
+}
+
+/// Show slider values at once, before the monitor confirms them, and send them.
+///
+/// Returns whether anything was sent.
+fn send_shown(
+    commands: &[Command],
+    index: usize,
+    model: &VecModel<CardData>,
+    cards: &RefCell<Cards>,
+    worker: &WorkerHandle,
+) -> bool {
+    let mut sent = false;
+    for command in commands {
+        sent |= worker.send(command.clone()).is_ok();
+    }
+    if sent {
+        let mut cards = cards.borrow_mut();
+        cards.apply_commands(commands);
+        set_row(model, &cards, index);
+    }
+    sent
 }
 
 /// Convert a monitor card into the data the flyout draws.
@@ -7873,6 +7947,32 @@ mod tests {
         assert!(model_strings(&sharpness.choices).is_empty());
         assert!(model_ints(&sharpness.choice_values).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_value_keeps_the_picture_lists_so_a_drag_survives() {
+        let mut card = picture_card();
+        let shown = card_data(&card, "", true);
+        for control in &mut card.picture_controls {
+            if control.code == vcp::SHARPNESS {
+                control.current = 75;
+            }
+        }
+        let mut data = card_data(&card, "", true);
+        keep_lists(&shown, &mut data);
+
+        assert!(data.picture_controls == shown.picture_controls);
+        let sharpness = data
+            .picture_controls
+            .iter()
+            .find(|control| control.code == i32::from(vcp::SHARPNESS.0));
+        assert_eq!(sharpness.map(|control| control.current), Some(75));
+
+        // A control that is gone replaces the list.
+        card.picture_controls.pop();
+        let mut data = card_data(&card, "", true);
+        keep_lists(&shown, &mut data);
+        assert_eq!(data.picture_controls.row_count(), 1);
     }
 
     #[test]
