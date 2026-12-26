@@ -68,6 +68,8 @@ Lumenix checks for a new version once at startup and then every 24 hours. When o
 
 **Settings → About** shows the version and update status. Use **Check for updates** to check yourself, even when automatic checks are off, and switch **Check for updates automatically** on or off. When a new version is ready, **Install** appears there too. **Check for updates** reports **Lumenix is up to date** when there is nothing new. The built-in **What's new** section shows the release notes compiled into the app. **Check for updates** and **Install update v...** are also in the tray menu.
 
+The Microsoft Store version has none of these update controls, because the Store updates it.
+
 ![Settings → About with the update check and What's new](media/settings-about.png)
 
 ## Uninstall

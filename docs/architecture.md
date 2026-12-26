@@ -42,10 +42,11 @@ The Slint UI is in `ui/`: `app.slint`, `flyout.slint`, `settings.slint`, `osd.sl
 | `src/linked.rs` | Linked brightness master and per-monitor offsets, with 0-100 clamping. Pure logic. |
 | `src/profiles.rs` | Named profiles: capture, validation, ordering and safe apply commands. |
 | `src/app_watch.rs` | Per-app profiles: foreground watcher thread and the rule / restore state machine. |
-| `src/autostart.rs` | Per-user **Start with Windows** value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
+| `src/autostart.rs` | **Start with Windows**: the per-user value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, or the `LumenixStartup` startup task in the Store build. |
 | `src/location.rs` | One-shot approximate Windows location request, rounded to two decimals (about 1 km) and run on a background thread. |
 | `src/system_events.rs` | Hidden-window thread for sleep/wake, display and device broadcasts, plus the debounced restore plan. |
-| `src/updater.rs` | The only network call: background update check and signed installer download/install. |
+| `src/updater.rs` | The only network call: background update check and signed installer download/install. Switched off in the Store build. |
+| `src/store_version.rs` | Turns the Cargo version into the four-part version that the Microsoft Store package needs. Pure logic. |
 
 ### Monitor layer (`src/monitors/`)
 
@@ -60,6 +61,8 @@ The Slint UI is in `ui/`: `app.slint`, `flyout.slint`, `settings.slint`, `osd.sl
 | `src/monitors/probe.rs` | Auto-detect probe plan and execution, model cache key, `ProbeResult`, `PROBE_VERSION` and the restore safety net. |
 | `src/monitors/quirks.rs` | Per-model quirk schema, built-in and user database loading, EDID/model lookup and pure `apply`. |
 | `src/monitors/caps.rs` | Tolerant MCCS capabilities string parser: model, type, MCCS version, supported VCP codes and allowed values. |
+| `src/monitors/details.rs` | Read-only monitor details for **Settings → Monitors** and reports: firmware, usage hours, display technology and unknown codes. Pure formatting. |
+| `src/monitors/identity.rs` | Real maker and model names from the monitor's EDID (WMI `WmiMonitorID`), used instead of "Generic PnP Monitor". |
 | `src/monitors/connection.rs` | Read-only connection detection: adapter, DisplayConfig output technology and paths mapped to `Connection` labels and explanations. |
 | `src/monitors/vendor.rs` | Picture controls (display mode, sharpness, gamma, vendor codes `0xE0`-`0xFF`) and their checked writes. |
 | `src/monitors/inputs.rs` | Input source `0x60` and power mode `0xD6` helpers: allowed values, names and next-input / power values. Pure logic. |
@@ -102,6 +105,7 @@ When the app exits, the UI saves the config, sends `Command::Shutdown`, and the 
 | `lumenix-software-dim` | Owns the dark overlay windows when software dimming falls back from the gamma ramp; started only when an overlay is first needed. |
 | `lumenix-update-check` | Runs one HTTPS update check and sends the result back. |
 | `lumenix-update-install` | Downloads and verifies the update, then launches the installer. |
+| `lumenix-autostart` | Store build only: reads or changes the Windows startup task and sends the result back. |
 | `lumenix-hub-scan` | Lists present USB hubs, Billboard and DisplayLink devices for the hub report. |
 | `lumenix-app-list` | Lists visible apps for the **Settings → Profiles → Per-app profiles** picker. |
 | Location request | Calls the Windows geolocation API off the UI thread when sunrise/sunset mode needs a position. |
@@ -176,7 +180,7 @@ A monitor's capabilities string is only a claim, so **Auto-detect** (on by defau
 
 If a monitor has a missing, empty or unparseable capabilities string, `probe::plan` selects the fallback: read the common write-back codes first, test-write only the ones that read successfully, and read `0x60` and `0xDC` (not `0xD6`). Quirk additions are included in the probe plan; quirk hides are never touched.
 
-Results are cached per model in `config.toml` under `[probe.<model key>]`. The key comes from `probe::model_key`: the 7-character EDID key from the device path (for example `ABC1234`), else the model from the capabilities string, else the monitor ID. `ProbeResult` stores the sorted working codes, the probe time and `PROBE_VERSION` (currently 3). A cached result from an older version is ignored and probed again. The worker never stores a result with no working codes, and silent screens are not probed or cached.
+Results are cached per model in `config.toml` under `[probe.<model key>]`. The key comes from `probe::model_key`: the 7-character EDID key from the device path (for example `ABC1234`), else the model from the capabilities string, else the monitor ID. `ProbeResult` stores the sorted working codes, the probe time and `PROBE_VERSION`. A cached result from an older version is ignored and probed again. The worker never stores a result with no working codes, and silent screens are not probed or cached.
 
 When the worker finishes a fresh probe it sends `Event::Probe`, and the UI stores the result and debounces the config save. **Probe again** (`Command::Probe`) always talks to the monitor, uses the same effective plan for that monitor, updates the cache when it finds working codes and refreshes the card. Turning **Auto-detect** off skips probing and trusts capabilities plus quirks.
 
@@ -209,13 +213,22 @@ Automatic checks are controlled by `[updates] check_automatically` (default on).
 
 `check_in_background` runs `check_now` on the `lumenix-update-check` thread. It only offers versions semver-newer than the running version and hides the version in `skipped_version`. `install_in_background` runs on `lumenix-update-install` only after the user clicks **Install**: it downloads the release, verifies its signature against the built-in `PUBLIC_KEY` before installing, and reports `Downloading`, `Installing` and `Finished`. A tampered or unsigned download is refused. On Windows the installer runs in Passive mode and relaunches Lumenix when it finishes.
 
+## Microsoft Store build
+
+The Store version is the same code built with `--features store`; `lumenix::STORE_BUILD` is true in that build. It differs from the normal build in two ways:
+
+- **Updates:** the Microsoft Store updates the app. `is_due` is always false, `check_in_background` and `install_in_background` do nothing, and the update controls are left out of the flyout, tray menu, Features page and **Settings → About**.
+- **Start with Windows:** uses the `LumenixStartup` startup task from the package manifest and never touches the Run key. The state is read in the background at startup and each time Settings opens, because it can also be changed in Windows Settings. A start from that task behaves like `--tray`.
+
+The package files and build script are described in [`packaging/msix/README.md`](../packaging/msix/README.md). CI runs clippy, the tests and the package build for this version as the `store build` check.
+
 ## Config save
 
 `src/config.rs` owns `%APPDATA%\Lumenix\config.toml`. Loading is forgiving: `serde` defaults fill missing fields, and a file that cannot be read or parsed is moved aside as `config.toml.bad` before defaults are used. Loading never writes to a monitor. Remembered monitor values are a record only and are not applied at startup; separate features such as **Restore after sleep** use them when Windows reports a wake, display change or replug.
 
 Saving uses `save_to`: create the folder if needed, serialise pretty TOML, write `config.toml.tmp`, then rename it over `config.toml`; a failed save removes the temporary file. Discrete changes call `Settings::save_now` immediately (for example profile edits, feature switches, autostart, update state, `Don't ask again` and quitting). Value updates from the worker call `Settings::remember`, which updates the in-memory config and restarts `SaveDebounce`; the 30 ms UI timer calls `save_when_due`, which writes once 1 second (`config::SAVE_DELAY`) has passed since the last change. The tray **Quit** action saves immediately, and the run function saves again after the event loop ends so a pending slider change is not lost.
 
-The file stores settings, hotkeys, auto brightness, approximate location, remembered monitor values, profiles, update state, linked brightness, per-app rules, feature flags, tray scroll, idle dimming, input-power confirmations and the per-model probe cache. Three switches keep their existing home instead of being duplicated: auto brightness is in `[auto] enabled`, the update check is `[updates] check_automatically`, and **Start with Windows** is `[settings] autostart` (kept in step with the Windows Run key).
+The file stores settings, hotkeys, auto brightness, approximate location, remembered monitor values, profiles, update state, linked brightness, per-app rules, feature flags, tray scroll, idle dimming, input-power confirmations and the per-model probe cache. Three switches keep their existing home instead of being duplicated: auto brightness is in `[auto] enabled`, the update check is `[updates] check_automatically`, and **Start with Windows** is `[settings] autostart` (kept in step with the Windows Run key, or with the startup task in the Store build).
 
 ## Monitor safety rules
 
