@@ -6,40 +6,37 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [1.0.0] - 2026-12-16
 
-The first stable version of Lumenix. It has everything from 0.1 to 0.4, now with a full user guide.
+The first stable version of Lumenix, with a full user guide, a cleaner look and a Microsoft Store version.
 
 ### New
 
-- **User guide:** step-by-step pages for getting started, troubleshooting (DDC/CI, the Software badge, USB hubs and docks, HDR), supported monitors, colour and picture, profiles and per-app rules, auto brightness and idle dimming, hotkeys, every setting, and an FAQ with privacy details. Start at [docs/README.md](https://github.com/Dannyz15/lumenix/blob/main/docs/README.md).
-- **Screenshots** of the flyout and the Settings window in the README and the guide.
-- **Developer guide:** [docs/architecture.md](https://github.com/Dannyz15/lumenix/blob/main/docs/architecture.md) explains how Lumenix is built, for anyone who wants to contribute.
-- **Monitor details:** **Settings → Monitors** now shows each screen's own read-only details: type, reported model, DDC/CI version, firmware version, usage hours, display technology, every reported control in plain words, and any other codes it reports (including brand-specific codes) with their current values. Laptop panels show a **Source** row with **Laptop screen (WMI)** and screens without DDC/CI show **No DDC/CI answer**. **Report my monitor** includes the same details, and Lumenix never changes these codes.
-- **More picture controls:** monitors that report them now show controls for image mode, colour temperature, saturation, hue, black level and scaling in the **Picture** section, alongside display mode, sharpness and gamma. They are saved in profiles with **Include colour settings**.
+- **Microsoft Store version:** the same app, updated by the Store. The version on GitHub keeps its own signed updates.
+- **More picture controls:** image mode, colour temperature, saturation, hue, black level and scaling, on monitors that report them. Profiles save them with **Include colour settings**.
+- **Monitor details:** **Settings → Monitors** shows what each screen reports about itself, such as model, firmware version, usage hours and supported controls. It only reads these details, and **Report my monitor** includes them.
+- **User guide:** step-by-step pages for every feature, troubleshooting and an FAQ. Start at [docs/README.md](https://github.com/Dannyz15/lumenix/blob/main/docs/README.md).
+- **Privacy policy:** what Lumenix does and doesn't do with your data, on [one page](https://github.com/Dannyz15/lumenix/blob/main/docs/privacy.md).
 
 ### Improved
 
-- **Tidier Settings window:** every page now uses the same rounded cards, row spacing and aligned controls; **About** keeps the Slint attribution in a smaller card at the bottom and **Monitors** puts each screen's details in one card.
-- **Settings → Profiles:** two clear cards for **My profiles** (save button in the header, a star on the active profile, compact colour status, icon actions and a live next-profile hotkey footer) and **Per-app profiles** (the feature switch in the header, a dimmed rules area with a turn-on line when off, and one add-rule area with running apps, typed file names and **Refresh**).
-- **Tidier monitor cards:** every slider row lines up in the same columns, card headers and section rows are vertically centred, and notes and their links now sit behind a small keyboard-accessible ⓘ button in the card header (closed by default).
-- **Link screens is now a link icon:** it sits in the flyout's bottom bar next to the Settings button, is purple when on and grey when off, and is hidden while a screen uses software dimming.
-- **Clearer Settings → Monitors text:** HDR shows **On** or **Off**, and working controls use plain words such as "Brightness, contrast, colour preset, RGB gains, input, power" instead of VCP codes.
-- **Neater rows:** every row in Settings and the flyout now lines up on one vertical centre, with columns straight across profile rows, per-app rules and the add-rule rows.
-- **New flyout layout:** the header shows only the centred Lumenix logo and name, with a bottom bar for the profile dropdown, **Link screens** and **Settings**. While linked brightness is on, an **All screens** card above the bottom bar moves every screen together, and the screen cards hide their own brightness sliders.
-- **Real monitor names:** when Windows only calls a screen "Generic PnP Monitor", Lumenix now reads the brand and model from the monitor's EDID, so cards and reports show names such as **Dell P2422H** or **MSI MP251 E14L** instead of the generic driver name.
-- **Every Settings page lines up:** hotkey columns share one width, descriptions use the full row, choice buttons have equal widths, slider rows share columns and the **Built with Slint** box is centred in a full-width card.
-- **Settings → About:** **What's new** now shows one version at a time, chosen from a dropdown, with a link to all releases on GitHub.
-- **Shorter README:** one page with the features, screenshots and download; the how-to lives in the user guide.
+- **New flyout layout:** the logo and name are centred at the top, and a bottom bar holds the profile dropdown, the **Link screens** icon and **Settings**. Notes about a screen sit behind a small ⓘ button.
+- **Link screens:** now a link icon in the bottom bar, purple when on. The **All screens** slider sits just above it, and each screen's own slider is hidden while it is on.
+- **Tidier Settings window:** every page uses the same cards, spacing and columns, so everything lines up.
+- **Clearer Profiles page:** one card for **My profiles** and one for **Per-app profiles**.
+- **Real monitor names:** screens that Windows calls "Generic PnP Monitor" now show their brand and model, such as **Dell P2422H**.
+- **Plain words on the Monitors page:** "Brightness, contrast, input" instead of technical codes.
+- **What's new:** **Settings → About** shows one version at a time, chosen from a dropdown.
 
 ### Fixed
 
-- **Smoother tray scroll and brightness hotkeys:** scrolling over the tray icon or holding the brightness hotkeys now changes brightness straight away, without the screen or the on-screen popup jumping back to an old value. The popup updates its value while it stays visible instead of fading in again on every notch.
-- **Tray scroll with Link screens on:** scrolling over the tray icon now moves every screen together and keeps the gaps between them, whichever **Tray scroll target** is chosen.
-- **On-screen popup:** the brightness pill no longer flashes as a small window or with a light-blue window frame before it appears, the first time or when it comes back after fading out.
-- **Tray scroll only over the tray icon:** scrolling the mouse wheel in Windows menus or other places no longer changes brightness. Lumenix now checks the pointer is over its tray icon on every scroll and stops listening as soon as it leaves.
+- **Tray scroll and brightness hotkeys:** brightness changes straight away and no longer jumps back to an old value.
+- **Tray scroll with Link screens on:** every screen now moves together.
+- **Tray scroll only over the tray icon:** scrolling in Windows menus or other places no longer changes brightness.
+- **On-screen popup:** it no longer flashes as a small window or with a light-blue frame before it appears.
 
 ### Good to know
 
 - Coming from 0.2.0, 0.3.0 or 0.4.0? Lumenix offers this update by itself; click **Install**. Your settings, profiles and hotkeys stay as they are.
+- Install either the Microsoft Store version or the GitHub version, not both.
 - Found a monitor or hub that doesn't work well? Use **Report my monitor** or **Report my hub** in **Settings → Monitors**.
 
 ### Download

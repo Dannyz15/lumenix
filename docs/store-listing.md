@@ -93,16 +93,15 @@ https://github.com/Dannyz15/lumenix/blob/main/docs/privacy.md
 
 Windows 10 (version 2004 or later) or Windows 11, x64; a monitor with DDC/CI for hardware control.
 
-## Screenshots plan (Store desktop screenshots must be at least 1366×768)
+## Screenshots (Store desktop screenshots must be at least 1366×768)
 
-Use these images from `docs/media/` in this order. The maintainer will capture final Store versions at desktop size (at least 1366×768).
+The finished 1920×1080 images are kept by the maintainer, not in this repository. Upload them in this order, with these captions (each under 200 characters).
 
-1. `docs/media/flyout.png` — The Lumenix flyout with an external monitor and a laptop screen.
-2. `docs/media/settings-features.png` — Settings, Features page: turn optional features on or off.
-3. `docs/media/settings-monitors.png` — Settings, Monitors page: connection, working controls and monitor details.
-4. `docs/media/settings-about.png` — Settings, About page: version, updates, links and licences.
-
-Each caption is under 200 characters.
+1. `1-flyout.png`: Every screen in one small flyout. Set each screen on its own, or link them and move them together.
+2. `2-profiles.png`: Save your screens as profiles and switch with one click, a hotkey, or automatically when an app is in front.
+3. `3-auto-brightness.png`: Auto brightness follows sunrise and sunset, or your own time schedule.
+4. `4-monitors.png`: See each monitor's connection, working controls and the details it reports.
+5. `5-features.png`: Turn on only the optional features you need.
 
 ## Notes for certification (plain text)
 
