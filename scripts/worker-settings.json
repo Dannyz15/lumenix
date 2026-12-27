@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "deny": [
+      "command(regex:(?s).*\\bgh\\s+pr\\s+merge\\b.*)",
+      "command(regex:(?s).*\\bgh\\s+api\\b.*\\bmerge\\b.*)",
+      "command(regex:(?s).*\\bgh\\s+(release|workflow|secret|variable|repo)\\s+(create|delete|edit|run|set|upload)\\b.*)",
+      "command(regex:(?s).*\\bgit\\s+push\\b[^;&|]*\\bmain\\b.*)"
+    ]
+  }
+}
