@@ -17,4 +17,11 @@ Follow AGENTS.md exactly. Steps:
 7. Open a pull request: `gh pr create --fill --base main --head issue-{{ISSUE}}`, and make sure the body contains `Closes #{{ISSUE}}` and the filled-in PR template (tests run, assumptions, any new dependency with what/why/licence).
 8. Do NOT merge the PR. Do NOT push to main. Stop after the PR is open, and print the PR URL as the last line of your output.
 
+Limits:
+
+- Work only inside this directory. Some commands (merging, releasing, pushing to `main`) are blocked: do not work around a block.
+- Do NOT write or run scripts that use `Add-Type`, P/Invoke, or that control windows, the mouse or the keyboard. The maintainer does the UI tests.
+- Do NOT change settings of real monitors. Test with `--fake` and the fake backends.
+- Nobody can answer questions during the run. If something is unclear, choose the simplest option that fits the issue and list it under assumptions in the PR.
+
 {{EXTRA}}
