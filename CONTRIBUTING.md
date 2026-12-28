@@ -46,7 +46,7 @@ cargo test --features store
 
 ## Release notes
 
-Release notes are written by the maintainer in [`CHANGELOG.md`](CHANGELOG.md), in plain language for users. The maintainer adds the new version's section, and a row in the README's **What's new** table, in the version bump PR; the release workflow publishes that section as the release text and stops if it is missing. PRs don't need to edit it.
+Release notes are written by the maintainer in [`CHANGELOG.md`](CHANGELOG.md), in plain language for users. The maintainer adds the new version's section in the version bump PR; the release workflow publishes that section as the release text and stops if it is missing. PRs don't need to edit it.
 
 ## Dependencies
 
