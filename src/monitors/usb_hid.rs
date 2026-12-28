@@ -666,7 +666,7 @@ mod imp {
             // SAFETY: `handle` is an open HID device and `report` is a valid
             // mutable buffer of `length` bytes for the call.
             let ok = unsafe { HidD_GetFeature(handle.0, report.as_mut_ptr().cast(), length) };
-            if ok {
+            if ok != 0 {
                 Ok(())
             } else {
                 Err(Error::Os(format!(
@@ -683,7 +683,7 @@ mod imp {
             // SAFETY: `handle` is an open HID device and `report` is a valid
             // buffer of `length` bytes for the call.
             let ok = unsafe { HidD_SetFeature(handle.0, report.as_ptr().cast(), length) };
-            if ok {
+            if ok != 0 {
                 Ok(())
             } else {
                 Err(Error::Os(format!(
@@ -802,14 +802,15 @@ mod imp {
             ..Default::default()
         };
         // SAFETY: `handle` is an open HID device and `attributes` has `Size` set.
-        if !unsafe { HidD_GetAttributes(handle.0, &mut attributes) } {
+        // Win32 `BOOLEAN` is `u8` (0 = false, nonzero = true).
+        if unsafe { HidD_GetAttributes(handle.0, &mut attributes) } == 0 {
             return None;
         }
 
         let mut preparsed = PHIDP_PREPARSED_DATA::default();
         // SAFETY: `handle` is an open HID device and `preparsed` is a valid
         // out-pointer.
-        if !unsafe { HidD_GetPreparsedData(handle.0, &mut preparsed) } {
+        if unsafe { HidD_GetPreparsedData(handle.0, &mut preparsed) } == 0 {
             return None;
         }
         let mut caps = HIDP_CAPS::default();
