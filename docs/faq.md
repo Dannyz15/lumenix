@@ -8,7 +8,7 @@ Any external monitor that answers DDC/CI, built-in laptop panels through Windows
 
 ### Why does Windows show "Windows protected your PC"?
 
-The GitHub installers aren't code-signed yet, so Windows SmartScreen may show that warning the first time. The [Microsoft Store version](https://apps.microsoft.com/detail/9NJ3MNNX6399) doesn't show it. Click **More info** → **Run anyway** if you trust the download. You can compare the file's SHA256 hash with `SHA256SUMS.txt` from the same release and run `gh attestation verify` to check the build provenance, as shown in [Getting started](getting-started.md#download-and-install).
+The GitHub installers aren't code-signed yet, so Windows SmartScreen may show that warning the first time. Click **More info** → **Run anyway** if you trust the download. You can compare the file's SHA256 hash with `SHA256SUMS.txt` from the same release and run `gh attestation verify` to check the build provenance, as shown in [Getting started](getting-started.md#download-and-install). The [Microsoft Store version](https://apps.microsoft.com/detail/9NJ3MNNX6399) doesn't show this warning.
 
 ### Does Lumenix change my monitor settings permanently?
 
