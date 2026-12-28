@@ -1,0 +1,180 @@
+// Settings → About → Changelog: the release notes of every version in one
+// scrolling card, newest first.
+
+import { Palette, ScrollView } from "std-widgets.slint";
+
+import { Theme } from "../theme.slint";
+import {
+    LinkButton,
+    PageHeader,
+    SettingsCard,
+    SettingsDivider,
+    SettingsSpacing,
+    ThemeButton,
+} from "components.slint";
+
+// One line of the built-in changelog. Kinds: 0 = subsection heading,
+// 1 = bullet, 2 = paragraph, 3 = version heading with its release date.
+export struct ChangelogLineData {
+    kind: int,
+    text: string,
+    date: string,
+}
+
+component ChangelogLineView inherits VerticalLayout {
+    in property <ChangelogLineData> line;
+    // The first version sits at the top of the card without an extra gap.
+    in property <bool> first: false;
+
+    if (root.line.kind == 0) : VerticalLayout {
+        padding-top: SettingsSpacing.xs;
+
+        Text {
+            text: root.line.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.accent-text;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+    }
+
+    if (root.line.kind == 1) : HorizontalLayout {
+        Text {
+            text: "•";
+            width: SettingsSpacing.lg;
+            font-size: 12px;
+            color: Theme.accent-text;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.line.text;
+            font-size: 12px;
+            color: Palette.foreground;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-role: text;
+        }
+    }
+
+    if (root.line.kind == 2) : Text {
+        text: root.line.text;
+        font-size: 12px;
+        color: Theme.secondary-text;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+
+    if (root.line.kind == 3) : VerticalLayout {
+        padding-top: root.first ? 0px : SettingsSpacing.lg;
+        padding-bottom: SettingsSpacing.xs;
+        spacing: SettingsSpacing.xs;
+
+        HorizontalLayout {
+            spacing: SettingsSpacing.md;
+
+            Text {
+                text: root.line.text;
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.foreground;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+
+            Text {
+                text: root.line.date;
+                font-size: 12px;
+                color: Theme.secondary-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+        }
+
+        SettingsDivider { }
+    }
+}
+
+export component ChangelogPage inherits VerticalLayout {
+    in property <[ChangelogLineData]> lines: [];
+
+    callback back;
+    callback open-url(url: string);
+
+    vertical-stretch: 1;
+    spacing: SettingsSpacing.lg;
+
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: SettingsSpacing.lg;
+        cross-axis-alignment: center;
+
+        PageHeader {
+            title: "Changelog";
+            description: "What changed in each version.";
+            horizontal-stretch: 1;
+        }
+
+        ThemeButton {
+            text: "Back";
+            label: "Back to About";
+            icon: @image-url("../icons/chevron-left.svg");
+            clicked => { root.back(); }
+        }
+    }
+
+    SettingsCard {
+        vertical-stretch: 1;
+
+        // The title and Back stay in place while the notes scroll.
+        VerticalLayout {
+            // Keeps scrolled text clear of the card's edges.
+            padding-top: SettingsSpacing.md;
+            padding-bottom: SettingsSpacing.md;
+
+            notes := ScrollView {
+                min-height: 200px;
+                preferred-height: 200px;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: notes.visible-width;
+                    height: max(self.preferred-height, notes.visible-height);
+                    padding-left: SettingsSpacing.card-padding;
+                    padding-right: SettingsSpacing.card-padding;
+                    alignment: start;
+                    spacing: SettingsSpacing.xs;
+
+                    if (root.lines.length == 0) : Text {
+                        text: "No release notes are available.";
+                        font-size: 12px;
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+
+                    for line[index] in root.lines : ChangelogLineView {
+                        line: line;
+                        first: index == 0;
+                    }
+
+                    HorizontalLayout {
+                        padding-top: SettingsSpacing.lg;
+                        alignment: center;
+
+                        LinkButton {
+                            text: "Read the changelog on GitHub ↗";
+                            clicked => {
+                                root.open-url("https://github.com/Dannyz15/lumenix/blob/main/CHANGELOG.md");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

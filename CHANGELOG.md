@@ -10,7 +10,7 @@ A small update that fixes how Lumenix closes.
 
 ### Improved
 
-- **Changelog:** **Settings → About → What's new** is now called **Changelog**. It has the release notes of every version, and its link opens the full changelog on GitHub.
+- **Changelog:** **Settings → About** has a new **Changelog** page. Click **View** to read the release notes of every version in one list.
 
 ### Fixed
 

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::app::ui::{ChangelogLineData, SettingsWindow};
-use crate::changelog::ChangelogView;
+use crate::changelog;
 use crate::schedule::LocalDateTime;
 
 /// The Lumenix version shown on Settings → About.
@@ -19,34 +19,16 @@ use crate::schedule::LocalDateTime;
 /// version that was built.
 pub const ABOUT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Send the compiled-in release notes to Settings → About.
+/// Send the release notes of every version to the Changelog page.
 pub fn sync_changelog(window: &SettingsWindow) {
-    show_changelog(window, &ChangelogView::new(ABOUT_VERSION));
-}
-
-/// Show the version chosen in Settings → About's Changelog dropdown.
-pub fn select_changelog_version(window: &SettingsWindow, index: i32) {
-    show_changelog(window, &ChangelogView::new(ABOUT_VERSION).select(index));
-}
-
-/// Put one Changelog view into the window's Slint models.
-fn show_changelog(window: &SettingsWindow, view: &ChangelogView) {
-    let versions = view
-        .versions()
-        .iter()
-        .map(|title| SharedString::from(title.as_str()))
-        .collect::<Vec<_>>();
-    let lines = view
-        .lines()
-        .iter()
-        .map(|line| ChangelogLineData {
-            kind: line.kind.index(),
-            text: SharedString::from(line.text.as_str()),
+    let lines = changelog::changelog_rows(changelog::CHANGELOG_TEXT)
+        .into_iter()
+        .map(|row| ChangelogLineData {
+            kind: row.kind.index(),
+            text: SharedString::from(row.text),
+            date: SharedString::from(row.date),
         })
         .collect::<Vec<_>>();
-    window.set_changelog_versions(ModelRc::from(Rc::new(VecModel::from(versions))));
-    window.set_changelog_selected(view.selected());
-    window.set_changelog_date(view.release_date_text().unwrap_or_default().into());
     window.set_changelog_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
 }
 
@@ -247,18 +229,12 @@ mod tests {
     }
 
     #[test]
-    fn the_about_changelog_starts_on_the_running_version() {
-        let view = ChangelogView::new(ABOUT_VERSION);
-        let selected = usize::try_from(view.selected()).unwrap_or(usize::MAX);
-        let label = view
-            .versions()
-            .get(selected)
-            .map(String::as_str)
-            .unwrap_or("");
+    fn the_changelog_starts_with_the_running_version() {
+        let rows = changelog::changelog_rows(changelog::CHANGELOG_TEXT);
 
-        assert!(
-            label == ABOUT_VERSION,
-            "expected {ABOUT_VERSION}, got {label:?}"
+        assert_eq!(
+            rows.first().map(|row| row.text.clone()),
+            Some(format!("Version {ABOUT_VERSION}"))
         );
     }
 
