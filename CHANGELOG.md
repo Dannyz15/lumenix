@@ -1,4 +1,4 @@
-# What's new in Lumenix
+# Lumenix changelog
 
 Every release of Lumenix, newest first. Download the latest version from [Releases](https://github.com/Dannyz15/lumenix/releases/latest).
 
@@ -7,6 +7,10 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 ## [1.0.1] - 2026-12-29
 
 A small update that fixes how Lumenix closes.
+
+### Improved
+
+- **Changelog:** **Settings → About → What's new** is now called **Changelog**. It has the release notes of every version, and its link opens the full changelog on GitHub.
 
 ### Fixed
 

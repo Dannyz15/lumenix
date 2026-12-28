@@ -24,12 +24,12 @@ pub fn sync_changelog(window: &SettingsWindow) {
     show_changelog(window, &ChangelogView::new(ABOUT_VERSION));
 }
 
-/// Show the version chosen in Settings → About's What's new dropdown.
+/// Show the version chosen in Settings → About's Changelog dropdown.
 pub fn select_changelog_version(window: &SettingsWindow, index: i32) {
     show_changelog(window, &ChangelogView::new(ABOUT_VERSION).select(index));
 }
 
-/// Put one What's new view into the window's Slint models.
+/// Put one Changelog view into the window's Slint models.
 fn show_changelog(window: &SettingsWindow, view: &ChangelogView) {
     let versions = view
         .versions()

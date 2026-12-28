@@ -57,7 +57,7 @@ component ChangelogLineView inherits VerticalLayout {
     }
 }
 
-// One version in the What's new dropdown.
+// One version in the Changelog dropdown.
 component VersionOption inherits Rectangle {
     in property <string> text;
     in property <bool> selected: false;
@@ -429,7 +429,7 @@ export component AboutPage inherits VerticalLayout {
         vertical-stretch: 0;
         spacing: SettingsSpacing.section-gap;
 
-        SectionTitle { text: "What's new"; }
+        SectionTitle { text: "Changelog"; }
 
         SettingsCard {
             VerticalLayout {
@@ -497,9 +497,9 @@ export component AboutPage inherits VerticalLayout {
                     alignment: center;
 
                     LinkButton {
-                        text: "View all releases on GitHub ↗";
+                        text: "Read the full changelog on GitHub ↗";
                         clicked => {
-                            root.open-url("https://github.com/Dannyz15/lumenix/releases");
+                            root.open-url("https://github.com/Dannyz15/lumenix/blob/main/CHANGELOG.md");
                         }
                     }
                 }

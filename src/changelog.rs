@@ -1,6 +1,6 @@
 //! Release notes compiled into the app for Settings → About.
 //!
-//! `CHANGELOG.md` is embedded with `include_str!`, so the What's new section
+//! `CHANGELOG.md` is embedded with `include_str!`, so the Changelog section
 //! works without a network request or a Markdown crate. The parser keeps the
 //! small subset of Markdown the changelog uses: version headings, `###`
 //! section headings, bullet points and paragraphs. Bold markers are stripped
@@ -59,7 +59,7 @@ impl ChangelogSection {
     }
 }
 
-/// The What's new view shown on Settings → About: one version at a time.
+/// The Changelog view shown on Settings → About: one version at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangelogView {
     sections: Vec<ChangelogSection>,

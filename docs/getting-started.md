@@ -60,7 +60,7 @@ Open Settings with the **Settings** button in the flyout bottom bar or **Setting
 - **Monitors:** what Lumenix knows about each screen, with **Probe again**, **Report my monitor** and **Report my hub**.
 - **Auto brightness:** the switch and the full setup for sunrise/sunset and schedule mode.
 - **Features:** every optional feature with its own switch, plus options for **Tray scroll** and **Idle dimming**.
-- **About:** the version, updates, the built-in **What's new** release notes, links, third-party licences and the **Built with Slint** card at the bottom.
+- **About:** the version, updates, the built-in **Changelog** with every version's release notes, links, third-party licences and the **Built with Slint** card at the bottom.
 
 Closing Settings hides the window while Lumenix keeps running in the tray. **Ctrl+W** or **Alt+F4** closes it; **Esc** leaves it open.
 
@@ -74,11 +74,11 @@ The **Start hidden in the tray** switch in **Settings → General** keeps the fl
 
 Lumenix checks for a new version once at startup and then every 24 hours. When one is ready, a slim notice at the top of the flyout says **Lumenix vX.Y.Z is available** with **Install**, **Later**, **Skip this version** and **What's new**. Nothing is downloaded or installed until you click **Install**. Lumenix checks the release signature before installing and refuses a tampered or unsigned update.
 
-**Settings → About** shows the version and update status. Use **Check for updates** to check yourself, even when automatic checks are off, and switch **Check for updates automatically** on or off. When a new version is ready, **Install** appears there too. **Check for updates** reports **Lumenix is up to date** when there is nothing new. The built-in **What's new** section shows the release notes compiled into the app. **Check for updates** and **Install update v...** are also in the tray menu.
+**Settings → About** shows the version and update status. Use **Check for updates** to check yourself, even when automatic checks are off, and switch **Check for updates automatically** on or off. When a new version is ready, **Install** appears there too. **Check for updates** reports **Lumenix is up to date** when there is nothing new. The built-in **Changelog** section shows the release notes of every version. **Check for updates** and **Install update v...** are also in the tray menu.
 
 The Microsoft Store version has none of these update controls, because the Store updates it.
 
-![Settings → About with the update check and What's new](media/settings-about.png)
+![Settings → About with the update check and Changelog](media/settings-about.png)
 
 ## Uninstall
 

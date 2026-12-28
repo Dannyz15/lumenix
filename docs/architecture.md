@@ -18,7 +18,7 @@ Lumenix is a Windows tray app written in Rust with a Slint UI. All logic lives i
 | `src/window_style.rs` | Windows 11 flyout styling and positioning (rounded corners, Acrylic, dark mode, taskbar corner). |
 | `src/osd.rs` | On-screen brightness popup: borderless click-through pills, placement maths and fade timer on the UI thread. |
 | `src/settings_window.rs` | Pure helpers for the Settings window: version, update summary text and location date text. |
-| `src/changelog.rs` | Embeds `CHANGELOG.md` and parses it for the built-in **What's new** list. |
+| `src/changelog.rs` | Embeds `CHANGELOG.md` and parses it for the built-in **Changelog** list. |
 | `src/theme.rs` | Resolves light/dark theme and accent colour from the Windows registry, with WCAG contrast maths. |
 | `src/controls.rs` | Turns a worker `MonitorState` into card data and keeps the colour preset / RGB gain rules. No I/O. |
 | `src/monitors_page.rs` | Builds the **Settings → Monitors** rows and report data from worker monitor states. No I/O. |
