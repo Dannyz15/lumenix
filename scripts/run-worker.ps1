@@ -22,7 +22,7 @@
 #>
 param(
     [Parameter(Mandatory)] [int] $Issue,
-    [string] $Model = 'gemini-4-neon-high', # `agy models` lists the others
+    [string] $Model = 'gemini-helium-xhigh', # `agy models` lists the others
     [string] $Extra = '',
     [switch] $Resume
 )
