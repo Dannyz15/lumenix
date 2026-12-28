@@ -100,9 +100,9 @@ pub fn request() -> Result<Coordinates, LocationError> {
 
     // A zero maximum age asks for a fresh fix. The other overload of
     // `GetGeopositionAsync` has no timeout, so use the one that does.
-    let maximum_age = TimeSpan { Duration: 0 };
+    let maximum_age = TimeSpan { duration: 0 };
     let timeout = TimeSpan {
-        Duration: i64::try_from(REQUEST_TIMEOUT.as_nanos() / 100).unwrap_or(i64::MAX),
+        duration: i64::try_from(REQUEST_TIMEOUT.as_nanos() / 100).unwrap_or(i64::MAX),
     };
     let position = locator
         .GetGeopositionAsyncWithAgeAndTimeout(maximum_age, timeout)
