@@ -4,6 +4,23 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
+A small update that fixes how Lumenix closes.
+
+### Fixed
+
+- **Closing when Windows asks:** Lumenix now saves your settings and closes straight away when you uninstall it, when the Microsoft Store updates it, or when you sign out or shut down. Before, uninstalling the Store version while Lumenix was open could hang for about half a minute.
+
+### Good to know
+
+- Coming from 1.0.0? The old version is the one being closed, so the Store may still take a little longer this one time. To avoid it, right-click the tray icon and choose **Quit** first.
+- Your settings, profiles and hotkeys stay as they are.
+
+### Download
+
+Get **`lumenix_1.0.1_x64-setup.exe`** (recommended, no admin needed) or the `.msi` below. To check the download, see [Download](https://github.com/Dannyz15/lumenix#download) in the README.
+
 ## [1.0.0] - 2026-12-27
 
 The first stable version of Lumenix, with a full user guide, a cleaner look and a Microsoft Store version.
