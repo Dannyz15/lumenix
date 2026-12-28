@@ -508,6 +508,8 @@ export component ThemeButton inherits Rectangle {
     // A more specific accessible name, when the visible text is shared by
     // several buttons on the page.
     in property <string> label: "";
+    // An optional small icon before the text.
+    in property <image> icon;
     in property <bool> primary: false;
     in property <bool> enabled: true;
     callback clicked;
@@ -536,8 +538,17 @@ export component ThemeButton inherits Rectangle {
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
+        spacing: 6px;
         alignment: center;
         cross-axis-alignment: center;
+
+        if (root.icon.width > 0) : Image {
+            source: root.icon;
+            width: 10px;
+            height: 10px;
+            colorize: root.enabled ? Palette.foreground : Theme.disabled-text;
+            accessible-role: none;
+        }
 
         Text {
             text: root.text;

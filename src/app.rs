@@ -3633,13 +3633,6 @@ fn connect_settings_callbacks(context: SettingsContext<'_>) {
         open_in_browser(url.as_str());
     });
 
-    let changelog_window = window.as_weak();
-    window.on_changelog_version_selected(move |index| {
-        if let Some(window) = changelog_window.upgrade() {
-            settings_window::select_changelog_version(&window, index);
-        }
-    });
-
     // The master switch follows the same feature flag as the Features page.
     let toggle_settings = Rc::clone(settings);
     let toggle_hotkeys = Rc::clone(hotkeys);

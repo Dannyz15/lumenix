@@ -42,11 +42,11 @@ Windows 10 (version 2004 or later) or Windows 11, 64-bit (x64). Hardware control
 
 ## What's new in this version (≤ 1,500 chars)
 
-First Microsoft Store release of Lumenix (version 1.0.0).
+Version 1.0.1 fixes how Lumenix closes.
 
-Control brightness, colour, picture, input and HDR for monitors of any brand from the notification area. Brightness works with external monitors over DDC/CI, laptop screens, USB monitors, and software dimming as a fallback. Includes linked brightness, profiles, per-app profiles, auto brightness, idle dimming, hotkeys, tray scroll and monitor reports.
+• Lumenix now saves your settings and closes straight away when you uninstall it, when the Store updates it, or when you sign out or shut down. Before, uninstalling it while it was open could hang for about half a minute.
 
-No telemetry, no ads and no account.
+Your settings, profiles and hotkeys stay as they are.
 
 ## Product features (up to 20 lines, each ≤ 200 chars)
 

@@ -127,7 +127,7 @@ The page starts with the Lumenix logo, the app name and version, followed by:
 
 - **Check for updates automatically** (default on): looks for a new version at startup and every 24 hours.
 - **Update status** and **Check for updates**: the status line shows when the last check ran or the result of a manual check. **Check for updates** works even when automatic checks are off. When a newer version is found, an **Install** button appears.
-- **What's new**: the built-in release notes for one version at a time. Choose a version from the dropdown (newest first; it starts on the version you are running). Its release date appears on the right and **View all releases on GitHub ↗** opens the releases page.
+- **Changelog**: click **View** to open a page with the release notes of every version, newest first. They are built into the app, so the page works without the internet. **Read the changelog on GitHub ↗** at the end opens the same notes in your browser, and **Back** returns to About.
 - **Links**: **Website and GitHub**, **Releases**, **Report a problem** and **Licence**.
 - **Third-party licences**: notes on open-source software.
 - **Built with Slint**: the Slint attribution centred in a full-width card at the very bottom of the page.
