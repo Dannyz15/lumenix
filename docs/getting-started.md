@@ -6,11 +6,19 @@ Lumenix is a Windows app that runs in the notification area. There is no account
 
 ## Download and install
 
+There are two ways to get Lumenix. Both are the same app; install only one of them.
+
+### Microsoft Store (recommended)
+
+Open [Lumenix in the Microsoft Store](https://apps.microsoft.com/detail/9NJ3MNNX6399) and click **Install**. The Store keeps it up to date.
+
+### GitHub
+
 1. Open [Releases](https://github.com/Dannyz15/lumenix/releases/latest) and get the latest version.
-2. Download **`lumenix_<version>_x64-setup.exe`**. This is the recommended installer. It installs for your user only and needs no admin rights.
+2. Download **`lumenix_<version>_x64-setup.exe`**. This is the installer most people want. It installs for your user only and needs no admin rights.
 3. Or download **`lumenix_<version>_x64_en-US.msi`** if you prefer a Windows Installer package. It contains the same app.
 
-Lumenix isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info** → **Run anyway** if you trust the download. You can check the file against `SHA256SUMS.txt` from the same release and verify its build provenance:
+The GitHub installers aren't code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info** → **Run anyway** if you trust the download. You can check the file against `SHA256SUMS.txt` from the same release and verify its build provenance:
 
 ```powershell
 Get-FileHash .\lumenix_<version>_x64-setup.exe -Algorithm SHA256

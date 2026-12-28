@@ -29,12 +29,14 @@ Lumenix is a free display control app for Windows. It controls brightness, colou
 
 ## Download
 
-Get the latest installer from [Releases](https://github.com/Dannyz15/lumenix/releases/latest). See [what's new](CHANGELOG.md) in each version.
+**[Get Lumenix from the Microsoft Store](https://apps.microsoft.com/detail/9NJ3MNNX6399)** (recommended): free, with no security warning, and the Store keeps it up to date.
 
-- **`lumenix_<version>_x64-setup.exe`** (recommended): installs for your user only, no admin needed.
+Or get the installer from [GitHub Releases](https://github.com/Dannyz15/lumenix/releases/latest). It's the same app with its own signed updates. Install only one of the two. See [what's new](CHANGELOG.md) in each version.
+
+- **`lumenix_<version>_x64-setup.exe`**: installs for your user only, no admin needed.
 - **`lumenix_<version>_x64_en-US.msi`**: the same app as a Windows Installer package.
 
-Lumenix isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info → Run anyway** if you trust the download. To check it first:
+The GitHub installers aren't code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Click **More info → Run anyway** if you trust the download. To check it first:
 
 ```powershell
 Get-FileHash .\lumenix_<version>_x64-setup.exe -Algorithm SHA256        # compare with SHA256SUMS.txt
