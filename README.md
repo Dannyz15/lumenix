@@ -6,6 +6,11 @@
 
 Lumenix is a free display control app for Windows. It controls brightness, colour, picture, input and HDR for monitors of any brand, from a small Windows 11 style flyout in the taskbar corner.
 
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9NJ3MNNX6399"><img src="docs/media/badge-microsoft-store.svg" alt="Download from the Microsoft Store" height="52"></a>
+  <a href="https://github.com/Dannyz15/lumenix/releases/latest"><img src="docs/media/badge-github.svg" alt="Download from GitHub" height="52"></a>
+</p>
+
 <p align="center"><img src="docs/media/flyout.png" alt="The Lumenix flyout with an MSI monitor and a laptop screen" width="360"></p>
 
 ## Features
