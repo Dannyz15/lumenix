@@ -10,6 +10,7 @@ Lumenix is a display control app for monitors of any brand. It runs in the notif
 - [Troubleshooting](troubleshooting.md): when a monitor isn't detected or has no brightness slider, DDC/CI, Software dimming, hubs, HDR, reports and the command line check.
 - [Supported monitors](supported-monitors.md): how support works, the built-in per-model entries and how to add your own.
 - [USB hubs, docks and adapters](hubs.md): which hubs pass DDC/CI through, and how to add your hub.
+- [What's new](../CHANGELOG.md): the release notes for every version.
 
 ## Using Lumenix
 

@@ -31,7 +31,7 @@ Lumenix is a free display control app for Windows. It controls brightness, colou
 
 **[Get Lumenix from the Microsoft Store](https://apps.microsoft.com/detail/9NJ3MNNX6399)** (recommended): free, with no security warning, and the Store keeps it up to date.
 
-Or get the installer from [GitHub Releases](https://github.com/Dannyz15/lumenix/releases/latest). It's the same app with its own signed updates. Install only one of the two. See [what's new](CHANGELOG.md) in each version.
+Or get the installer from [GitHub Releases](https://github.com/Dannyz15/lumenix/releases/latest). It's the same app with its own signed updates. Install only one of the two.
 
 - **`lumenix_<version>_x64-setup.exe`**: installs for your user only, no admin needed.
 - **`lumenix_<version>_x64_en-US.msi`**: the same app as a Windows Installer package.
@@ -44,6 +44,19 @@ gh attestation verify .\lumenix_<version>_x64-setup.exe --repo Dannyz15/lumenix
 ```
 
 **Requirements:** Windows 10 or 11. For hardware control of an external monitor, turn on **DDC/CI** in the monitor's own menu (if it has that option).
+
+## What's new
+
+Click a version to read its release notes, or see [all release notes](CHANGELOG.md).
+
+| Version | Date | In short |
+|---|---|---|
+| [**1.0.1**](CHANGELOG.md#101---2026-12-29) | 29 Dec 2026 | Closes straight away when you uninstall it, the Store updates it, or Windows shuts down |
+| [**1.0.0**](CHANGELOG.md#100---2026-12-27) | 27 Dec 2026 | First stable version: Microsoft Store, new flyout layout, more picture controls, user guide |
+| [**0.4.0**](CHANGELOG.md#040---2026-12-16) | 16 Dec 2026 | More monitor brands, software dimming, HDR, USB monitors and picture modes |
+| [**0.3.0**](CHANGELOG.md#030---2026-12-14) | 14 Dec 2026 | Settings window, per-app profiles, idle dimming, linked brightness and tray scroll |
+| [**0.2.0**](CHANGELOG.md#020---2026-12-13) | 13 Dec 2026 | Profiles, hotkeys, auto brightness and signed updates |
+| [**0.1.0**](CHANGELOG.md#010---2026-12-12) | 12 Dec 2026 | First public version |
 
 ## Quick start
 
