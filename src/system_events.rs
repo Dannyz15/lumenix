@@ -1,8 +1,11 @@
-//! Sleep, wake and monitor-change notifications.
+//! Sleep, wake, monitor-change and shutdown notifications.
 //!
 //! A hidden window on its own thread receives `WM_POWERBROADCAST`,
-//! `WM_DISPLAYCHANGE` and `WM_DEVICECHANGE`, and forwards a small [`SystemEvent`]
-//! to the UI thread. Waiting is never done on the UI thread.
+//! `WM_DISPLAYCHANGE`, `WM_DEVICECHANGE`, `WM_QUERYENDSESSION`,
+//! `WM_ENDSESSION` and `WM_CLOSE`, and forwards a small [`SystemEvent`] to the
+//! UI thread. Waiting is never done on the UI thread; only `WM_ENDSESSION`
+//! waits on the listener thread, for at most [`QUIT_WAIT_TIMEOUT`], so the UI
+//! thread can finish saving before Windows ends the process.
 //!
 //! The rest of the module is pure: [`RestoreState`] debounces a burst of events
 //! and schedules a few retries, and [`plan_restore`] decides which remembered
@@ -10,6 +13,7 @@
 //! thread, so every write still goes through the usual clamp and safety checks.
 
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, MonitorValues};
@@ -31,7 +35,14 @@ pub const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_
 /// How many refresh-and-restore attempts one burst gets.
 pub const MAX_ATTEMPTS: u8 = 3;
 
-/// A notification from Windows that monitors may need their values back.
+/// How long `WM_ENDSESSION` waits for the UI thread to finish saving.
+///
+/// Windows may end the process as soon as `WM_ENDSESSION` returns, so the
+/// listener thread waits briefly for the save while staying well under
+/// Windows' hang timeout.
+pub const QUIT_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A notification from Windows that monitors need attention or the app should quit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemEvent {
     /// The PC woke from sleep, hibernate or modern standby.
@@ -40,6 +51,77 @@ pub enum SystemEvent {
     DisplayChange,
     /// A device arrived, such as a monitor plugged back in.
     DeviceArrival,
+    /// Windows asked the app to close (uninstall, update, restart, sign-out or shutdown).
+    Quit,
+}
+
+/// One-way signal set once the UI thread has saved and asked to quit.
+///
+/// It only locks a `bool` and never calls back into the window thread or takes
+/// the event sender lock, so waiting on it cannot deadlock.
+#[derive(Debug, Clone, Default)]
+struct QuitAck {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl QuitAck {
+    /// Mark saving as done and wake any waiting `WM_ENDSESSION` handler.
+    fn confirm(&self) {
+        let (lock, ready) = &*self.state;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            ready.notify_all();
+        }
+    }
+
+    /// Wait until [`Self::confirm`] is called or `timeout` elapses.
+    ///
+    /// Returns `true` when confirmed before the timeout.
+    #[cfg(any(windows, test))]
+    fn wait(&self, timeout: Duration) -> bool {
+        let (lock, ready) = &*self.state;
+        let Ok(guard) = lock.lock() else {
+            return false;
+        };
+        match ready.wait_timeout_while(guard, timeout, |done| !*done) {
+            Ok((done, _)) => *done,
+            Err(_) => false,
+        }
+    }
+}
+
+/// What the hidden window should do with a close or end-session message.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageDecision {
+    /// Tell Windows the app can close, without quitting yet.
+    Allow,
+    /// Do nothing and return 0.
+    Ignore,
+    /// Send [`SystemEvent::Quit`] to the UI thread; wait when `wait` is true.
+    Quit { wait: bool },
+    /// Not a close or end-session message; handle it normally.
+    Other,
+}
+
+/// Windows message numbers for closing and ending a session.
+#[cfg(any(windows, test))]
+mod wm {
+    pub const CLOSE: u32 = 0x0010;
+    pub const QUERY_END_SESSION: u32 = 0x0011;
+    pub const END_SESSION: u32 = 0x0016;
+}
+
+/// Decide what the hidden window should do with a close or end-session message.
+#[cfg(any(windows, test))]
+fn decide_close_message(message: u32, wparam: usize) -> MessageDecision {
+    match message {
+        wm::QUERY_END_SESSION => MessageDecision::Allow,
+        wm::END_SESSION if wparam != 0 => MessageDecision::Quit { wait: true },
+        wm::END_SESSION => MessageDecision::Ignore,
+        wm::CLOSE => MessageDecision::Quit { wait: false },
+        _ => MessageDecision::Other,
+    }
 }
 
 /// The Windows listener, or an empty listener when the platform has none.
@@ -48,6 +130,7 @@ pub enum SystemEvent {
 #[derive(Debug)]
 pub struct SystemEvents {
     events: Option<Receiver<SystemEvent>>,
+    quit_ack: QuitAck,
     #[cfg(windows)]
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(windows)]
@@ -55,7 +138,7 @@ pub struct SystemEvents {
 }
 
 impl SystemEvents {
-    /// Start listening for wake and monitor changes.
+    /// Start listening for wake, monitor changes and Windows shutdown requests.
     ///
     /// The returned listener has no events on systems other than Windows.
     #[cfg(windows)]
@@ -63,7 +146,7 @@ impl SystemEvents {
         platform::start()
     }
 
-    /// Start listening for wake and monitor changes.
+    /// Start listening for wake, monitor changes and Windows shutdown requests.
     ///
     /// This is an empty listener on systems other than Windows.
     #[cfg(not(windows))]
@@ -75,6 +158,20 @@ impl SystemEvents {
     pub fn disabled() -> Self {
         Self {
             events: None,
+            quit_ack: QuitAck::default(),
+            #[cfg(windows)]
+            thread: None,
+            #[cfg(windows)]
+            thread_id: None,
+        }
+    }
+
+    /// Build a listener backed by a test receiver.
+    #[cfg(test)]
+    pub(crate) fn from_receiver(events: Receiver<SystemEvent>) -> Self {
+        Self {
+            events: Some(events),
+            quit_ack: QuitAck::default(),
             #[cfg(windows)]
             thread: None,
             #[cfg(windows)]
@@ -87,10 +184,19 @@ impl SystemEvents {
         let events = self.events.as_ref()?;
         events.try_recv().ok()
     }
+
+    /// Tell a waiting `WM_ENDSESSION` handler that settings have been saved.
+    pub fn confirm_quit(&self) {
+        self.quit_ack.confirm();
+    }
 }
 
 impl Drop for SystemEvents {
     fn drop(&mut self) {
+        // Wake any waiting WM_ENDSESSION handler before joining its thread.
+        self.quit_ack.confirm();
+        // Drop the receiver first so a late send fails instead of waiting.
+        self.events.take();
         #[cfg(windows)]
         {
             if let Some(thread_id) = self.thread_id.take() {
@@ -388,28 +494,43 @@ mod platform {
         CreateWindowExW, DBT_DEVICEARRIVAL, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GetMessageW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostQuitMessage,
         PostThreadMessageW, RegisterClassW, TranslateMessage, WM_CLOSE, WM_DESTROY,
-        WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_QUIT, WNDCLASSW, WS_EX_TOOLWINDOW,
-        WS_POPUP,
+        WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+        WM_QUIT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::w;
 
-    use super::{SystemEvent, SystemEvents};
+    use super::{
+        MessageDecision, QUIT_WAIT_TIMEOUT, QuitAck, SystemEvent, SystemEvents,
+        decide_close_message, wm,
+    };
+
+    const _: () = assert!(wm::CLOSE == WM_CLOSE);
+    const _: () = assert!(wm::QUERY_END_SESSION == WM_QUERYENDSESSION);
+    const _: () = assert!(wm::END_SESSION == WM_ENDSESSION);
+
+    struct EventChannel {
+        sender: mpsc::Sender<SystemEvent>,
+        quit_ack: QuitAck,
+    }
 
     /// The window procedure has no user data, so the sender lives here.
-    static SENDER: OnceLock<Mutex<Option<mpsc::Sender<SystemEvent>>>> = OnceLock::new();
+    static SENDER: OnceLock<Mutex<Option<EventChannel>>> = OnceLock::new();
 
     /// Create the hidden window and start its message loop on a new thread.
     pub fn start() -> Result<SystemEvents, String> {
         let (events, receiver) = mpsc::channel();
+        let quit_ack = QuitAck::default();
+        let worker_ack = quit_ack.clone();
         let (ready, is_ready) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("lumenix-system-events".into())
-            .spawn(move || run(events, &ready))
+            .spawn(move || run(events, worker_ack, &ready))
             .map_err(|error| format!("cannot start the system event thread: {error}"))?;
 
         match is_ready.recv() {
             Ok(Ok(thread_id)) => Ok(SystemEvents {
                 events: Some(receiver),
+                quit_ack,
                 thread: Some(thread),
                 thread_id: Some(thread_id),
             }),
@@ -432,8 +553,12 @@ mod platform {
     }
 
     /// The listener thread: create the window, report readiness, then pump.
-    fn run(sender: mpsc::Sender<SystemEvent>, ready: &mpsc::SyncSender<Result<u32, String>>) {
-        let result = create_window(sender);
+    fn run(
+        sender: mpsc::Sender<SystemEvent>,
+        quit_ack: QuitAck,
+        ready: &mpsc::SyncSender<Result<u32, String>>,
+    ) {
+        let result = create_window(sender, quit_ack);
         let (hwnd, thread_id) = match result {
             Ok(value) => value,
             Err(error) => {
@@ -456,9 +581,12 @@ mod platform {
     ///
     /// This is deliberately not a message-only (`HWND_MESSAGE`) window: those
     /// do not receive broadcast messages such as the power and display ones.
-    fn create_window(sender: mpsc::Sender<SystemEvent>) -> Result<(HWND, u32), String> {
+    fn create_window(
+        sender: mpsc::Sender<SystemEvent>,
+        quit_ack: QuitAck,
+    ) -> Result<(HWND, u32), String> {
         if let Ok(mut slot) = sender_slot().lock() {
-            *slot = Some(sender);
+            *slot = Some(EventChannel { sender, quit_ack });
         } else {
             return Err("the system event sender is poisoned".into());
         }
@@ -534,6 +662,16 @@ mod platform {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        match decide_close_message(message, wparam.0) {
+            MessageDecision::Allow => return LRESULT(1),
+            MessageDecision::Ignore => return LRESULT(0),
+            MessageDecision::Quit { wait } => {
+                emit_quit(wait);
+                return LRESULT(0);
+            }
+            MessageDecision::Other => {}
+        }
+
         match message {
             WM_POWERBROADCAST => {
                 let event = wparam.0 as u32;
@@ -553,13 +691,6 @@ mod platform {
                 // SAFETY: all arguments come straight from Windows.
                 unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
-            WM_CLOSE => {
-                // SAFETY: `hwnd` is the window this procedure belongs to.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
-                LRESULT(0)
-            }
             WM_DESTROY => {
                 // SAFETY: ends this thread's message loop.
                 unsafe { PostQuitMessage(0) };
@@ -573,14 +704,43 @@ mod platform {
     /// Send one event to the UI thread. A closed receiver just means the app is
     /// shutting down, so there is nothing left to do.
     fn emit(event: SystemEvent) {
-        if let Ok(slot) = sender_slot().lock()
-            && let Some(sender) = slot.as_ref()
-        {
+        let sender = {
+            let Ok(slot) = sender_slot().lock() else {
+                return;
+            };
+            slot.as_ref().map(|channel| channel.sender.clone())
+        };
+        if let Some(sender) = sender {
             let _ = sender.send(event);
         }
     }
 
-    fn sender_slot() -> &'static Mutex<Option<mpsc::Sender<SystemEvent>>> {
+    /// Tell the UI thread to save and quit.
+    ///
+    /// When `wait` is set (from `WM_ENDSESSION`), wait up to
+    /// [`QUIT_WAIT_TIMEOUT`] after releasing the sender lock. A closed receiver
+    /// returns immediately without waiting.
+    fn emit_quit(wait: bool) {
+        let (sender, ack) = {
+            let Ok(slot) = sender_slot().lock() else {
+                return;
+            };
+            let Some(channel) = slot.as_ref() else {
+                return;
+            };
+            (
+                channel.sender.clone(),
+                wait.then(|| channel.quit_ack.clone()),
+            )
+        };
+        if sender.send(SystemEvent::Quit).is_ok()
+            && let Some(ack) = ack
+        {
+            let _ = ack.wait(QUIT_WAIT_TIMEOUT);
+        }
+    }
+
+    fn sender_slot() -> &'static Mutex<Option<EventChannel>> {
         SENDER.get_or_init(|| Mutex::new(None))
     }
 
@@ -989,5 +1149,70 @@ mod tests {
         assert!(!state.is_waiting());
         assert!(!state.poll(later + QUIET_PERIOD - Duration::from_millis(1)));
         assert!(state.poll(later + QUIET_PERIOD));
+    }
+
+    #[test]
+    fn query_end_session_allows_without_quitting() {
+        assert_eq!(
+            decide_close_message(wm::QUERY_END_SESSION, 0),
+            MessageDecision::Allow
+        );
+        assert_eq!(
+            decide_close_message(wm::QUERY_END_SESSION, 1),
+            MessageDecision::Allow
+        );
+    }
+
+    #[test]
+    fn end_session_true_quits_and_waits() {
+        assert_eq!(
+            decide_close_message(wm::END_SESSION, 1),
+            MessageDecision::Quit { wait: true }
+        );
+    }
+
+    #[test]
+    fn end_session_false_does_nothing() {
+        assert_eq!(
+            decide_close_message(wm::END_SESSION, 0),
+            MessageDecision::Ignore
+        );
+    }
+
+    #[test]
+    fn close_message_quits_without_waiting() {
+        assert_eq!(
+            decide_close_message(wm::CLOSE, 0),
+            MessageDecision::Quit { wait: false }
+        );
+    }
+
+    #[test]
+    fn other_messages_are_left_to_the_window_proc() {
+        assert_eq!(decide_close_message(0x0001, 0), MessageDecision::Other);
+    }
+
+    #[test]
+    fn quit_wait_ends_after_its_timeout_when_nobody_answers() {
+        let ack = QuitAck::default();
+        let timeout = Duration::from_millis(40);
+        let start = Instant::now();
+
+        assert!(!ack.wait(timeout));
+        assert!(start.elapsed() >= Duration::from_millis(25));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn quit_wait_returns_when_confirmed() {
+        let ack = QuitAck::default();
+        let confirmer = ack.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            confirmer.confirm();
+        });
+
+        assert!(ack.wait(QUIT_WAIT_TIMEOUT));
+        assert!(thread.join().is_ok());
     }
 }

@@ -41,7 +41,7 @@ use crate::schedule::{
     self, AutoConfig, AutoMode, LocalDateTime, PausePolicy, PauseState, SchedulePoint, TimeOfDay,
 };
 use crate::settings_window::{self, ABOUT_VERSION, UpdateState, UpdateSummary};
-use crate::system_events::{self, RestoreState, SystemEvents};
+use crate::system_events::{self, RestoreState, SystemEvent, SystemEvents};
 use crate::theme;
 use crate::tray::{Action as TrayAction, Tray};
 use crate::tray_scroll::{self, ScrollStep, ScrollTarget};
@@ -337,7 +337,20 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             drain_events(&worker, &model, &cards, &settings, &restore, &osd);
             poll_wake(&flyout_state.wake, &cards, &worker);
-            poll_system_events(&system_events, &restore, &settings, &worker);
+            if poll_system_events(&system_events, &restore, &settings, &worker) {
+                let window = weak.upgrade();
+                let settings_window = settings_window.upgrade();
+                quit_app(
+                    window.as_ref(),
+                    &flyout_state,
+                    settings_window.as_ref(),
+                    &settings_state,
+                    &osd,
+                    &settings,
+                    &system_events,
+                );
+                return;
+            }
             settings.borrow_mut().save_when_due();
             poll_idle(&worker, &model, &cards, &settings, &auto, &idle);
             let (Some(window), Some(settings_window)) = (weak.upgrade(), settings_window.upgrade())
@@ -449,6 +462,7 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
         let auto = Rc::clone(&auto);
         let updates = Rc::clone(&updates);
         let osd = Rc::clone(&osd);
+        let system_events = Rc::clone(&system_events);
         tray_timer.start(TimerMode::Repeated, POLL_INTERVAL, move || {
             while let Some(action) = tray.poll() {
                 let Some(window) = weak.upgrade() else {
@@ -542,13 +556,16 @@ pub fn run(fake: bool, show: bool, tray_only: bool) -> Result<(), slint::Platfor
                         }
                     }
                     TrayAction::Quit => {
-                        hide_flyout(&window, &state);
-                        if let Some(settings_window) = settings_weak.upgrade() {
-                            hide_settings_window(&settings_window, &settings_state);
-                        }
-                        osd.hide_all();
-                        settings.borrow_mut().save_now();
-                        let _ = slint::quit_event_loop();
+                        let settings_window = settings_weak.upgrade();
+                        quit_app(
+                            Some(&window),
+                            &state,
+                            settings_window.as_ref(),
+                            &settings_state,
+                            &osd,
+                            &settings,
+                            &system_events,
+                        );
                         return;
                     }
                 }
@@ -1010,6 +1027,29 @@ fn hide_settings_window(window: &SettingsWindow, state: &SettingsState) {
     if let Err(error) = window.hide() {
         eprintln!("lumenix: cannot hide the Settings window: {error}");
     }
+}
+
+/// Hide every window, save settings now, quit the event loop and release any
+/// waiting `WM_ENDSESSION` handler.
+fn quit_app(
+    window: Option<&Flyout>,
+    flyout_state: &FlyoutState,
+    settings_window: Option<&SettingsWindow>,
+    settings_state: &SettingsState,
+    osd: &Osd,
+    settings: &RefCell<Settings>,
+    system_events: &SystemEvents,
+) {
+    if let Some(window) = window {
+        hide_flyout(window, flyout_state);
+    }
+    if let Some(settings_window) = settings_window {
+        hide_settings_window(settings_window, settings_state);
+    }
+    osd.hide_all();
+    settings.borrow_mut().save_now();
+    let _ = slint::quit_event_loop();
+    system_events.confirm_quit();
 }
 
 /// Copy the settings and update state to the Settings window.
@@ -6497,15 +6537,14 @@ fn drain_events(
 /// Turn Windows wake and monitor changes into a debounced monitor refresh.
 ///
 /// The listener only passes messages from its own thread into a channel, so
-/// this stays cheap on the UI thread. The refresh also updates each screen's
-/// HDR state. When both restore-on-wake and HDR support are off, any burst in
-/// progress is dropped and events are ignored.
+/// this stays cheap on the UI thread. Returns `true` when Windows asked the
+/// app to quit, even if restore-on-wake and HDR support are both off.
 fn poll_system_events(
     events: &SystemEvents,
     restore: &RefCell<RestoreState>,
     settings: &RefCell<Settings>,
     worker: &WorkerHandle,
-) {
+) -> bool {
     let (restore_enabled, hdr_enabled) = {
         let settings = settings.borrow();
         (
@@ -6517,19 +6556,26 @@ fn poll_system_events(
 
     if !restore_enabled && !hdr_enabled {
         restore.cancel();
-        while events.poll().is_some() {}
-        return;
     }
 
-    while events.poll().is_some() {
-        restore.on_event(Instant::now());
+    while let Some(event) = events.poll() {
+        if event == SystemEvent::Quit {
+            return true;
+        }
+        if restore_enabled || hdr_enabled {
+            restore.on_event(Instant::now());
+        }
     }
 
-    if restore.poll(Instant::now()) && worker.send(Command::Refresh).is_err() {
+    if (restore_enabled || hdr_enabled)
+        && restore.poll(Instant::now())
+        && worker.send(Command::Refresh).is_err()
+    {
         // The worker is gone, so no monitor list can arrive. Count the attempt
         // as finished rather than leaving the state stuck waiting.
         restore.finish(Instant::now(), false);
     }
+    false
 }
 
 /// Run one global hotkey action, whether the flyout is shown or hidden.
@@ -9970,6 +10016,26 @@ mod tests {
         assert_eq!(settings.config.linked.offset(&msi_id()), Some(-30));
         assert_eq!(settings.config.linked.offset(&laptop_id), Some(0));
         wait_for_brightness(&worker, &msi_id(), 55)?;
+        Ok(())
+    }
+
+    #[test]
+    fn system_quit_event_is_handled_when_restore_and_hdr_are_off() -> TestResult {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let events = SystemEvents::from_receiver(receiver);
+        let restore = RefCell::new(RestoreState::default());
+        let mut raw_settings = test_settings(false, PausePolicy::default());
+        features::set_enabled(&mut raw_settings.config, Feature::RestoreOnWake, false);
+        features::set_enabled(&mut raw_settings.config, Feature::HdrSdrBrightness, false);
+        let settings = RefCell::new(raw_settings);
+        let worker = Worker::spawn(vec![Box::new(FakeBackend::user_setup())]);
+
+        sender.send(SystemEvent::Resume)?;
+        assert!(!poll_system_events(&events, &restore, &settings, &worker));
+
+        sender.send(SystemEvent::Resume)?;
+        sender.send(SystemEvent::Quit)?;
+        assert!(poll_system_events(&events, &restore, &settings, &worker));
         Ok(())
     }
 }

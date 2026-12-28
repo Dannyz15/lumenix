@@ -44,7 +44,7 @@ The Slint UI is in `ui/`: `app.slint`, `flyout.slint`, `settings.slint`, `osd.sl
 | `src/app_watch.rs` | Per-app profiles: foreground watcher thread and the rule / restore state machine. |
 | `src/autostart.rs` | **Start with Windows**: the per-user value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, or the `LumenixStartup` startup task in the Store build. |
 | `src/location.rs` | One-shot approximate Windows location request, rounded to two decimals (about 1 km) and run on a background thread. |
-| `src/system_events.rs` | Hidden-window thread for sleep/wake, display and device broadcasts, plus the debounced restore plan. |
+| `src/system_events.rs` | Hidden-window thread for sleep/wake, display, device and shutdown (`WM_QUERYENDSESSION`, `WM_ENDSESSION`, `WM_CLOSE`) broadcasts, plus the debounced restore plan. |
 | `src/updater.rs` | The only network call: background update check and signed installer download/install. Switched off in the Store build. |
 | `src/store_version.rs` | Turns the Cargo version into the four-part version that the Microsoft Store package needs. Pure logic. |
 
@@ -100,7 +100,7 @@ When the app exits, the UI saves the config, sends `Command::Shutdown`, and the 
 | Thread | Job |
 | --- | --- |
 | `lumenix-wmi-events` | Subscribes to `WmiMonitorBrightnessEvent` so Windows-side laptop brightness changes reach the worker. Started by the WMI backend when a panel is enumerated. |
-| `lumenix-system-events` | Hidden Win32 window pumping `WM_POWERBROADCAST`, `WM_DISPLAYCHANGE` and `WM_DEVICECHANGE`; forwards small events to the UI. |
+| `lumenix-system-events` | Hidden Win32 window pumping `WM_POWERBROADCAST`, `WM_DISPLAYCHANGE`, `WM_DEVICECHANGE`, `WM_QUERYENDSESSION`, `WM_ENDSESSION` and `WM_CLOSE`; forwards small events to the UI and waits up to 2 s on `WM_ENDSESSION` for the UI thread to finish saving. |
 | `lumenix-app-watch` | Installs a `SetWinEventHook` foreground watcher while **Per-app profiles** is on and forwards only the executable file name. |
 | `lumenix-software-dim` | Owns the dark overlay windows when software dimming falls back from the gamma ramp; started only when an overlay is first needed. |
 | `lumenix-update-check` | Runs one HTTPS update check and sends the result back. |
