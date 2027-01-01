@@ -4,7 +4,7 @@ Every release of Lumenix, newest first. Download the latest version from [Releas
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-29
+## [1.0.1] - 2027-01-01
 
 A small update that fixes how Lumenix closes.
 
