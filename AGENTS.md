@@ -1,6 +1,6 @@
 # AGENTS.md: rules for AI coding agents
 
-These rules apply to every AI agent working in this repository (opencode workers, Claude, and others). Read them fully before you start.
+These rules apply to every AI agent working in this repository, whichever tool it runs in and whoever started it. Read them fully before you start.
 
 ## What this project is
 
